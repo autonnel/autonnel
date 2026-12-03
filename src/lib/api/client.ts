@@ -1,7 +1,7 @@
 import type { ApiKey, ApiInput, ApiOutput } from '@/contracts';
 
 export class ApiCallError extends Error {
-  constructor(readonly status: number, message: string) {
+  constructor(readonly status: number, message: string, readonly body: Record<string, unknown> = {}) {
     super(message);
   }
 }
@@ -30,8 +30,9 @@ export async function apiCall<K extends ApiKey>(
   }
   const res = await fetch(path, init);
   if (!res.ok) {
-    const body = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new ApiCallError(res.status, body.error ?? `HTTP ${res.status}`);
+    const body = (await res.json().catch(() => ({}))) as { error?: string } & Record<string, unknown>;
+    throw new ApiCallError(res.status, body.error ?? `HTTP ${res.status}`, body);
   }
+  if (res.status === 204) return null as ApiOutput<K>;
   return (await res.json()) as ApiOutput<K>;
 }

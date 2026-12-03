@@ -23,7 +23,7 @@
 ---
 
 Autonnel is a funnel builder you run yourself. It renders the whole money path -
-landing page, order form, order bumps, one-click upsells, thank-you page - runs
+landing page, order form, one-click upsells, thank-you page - runs
 A/B tests across entire funnels, sends server-side conversion postbacks that
 survive iOS tracking loss, and writes every order back to Shopify, WooCommerce or
 [Picocart](https://github.com/autonnel/picocart).
@@ -185,9 +185,10 @@ DEFAULT_CURRENCY=USD                  # optional storefront fallback
 REDIS_URL="redis://..."               # optional, Node only; Workers use KV
 ```
 
-Payment providers, email transport, ecommerce adapter, S3 storage, LLM keys, ad
-platforms, branding and domains are all configured under **Settings** in the
-admin UI, per install. Full reference:
+Payment providers, email transport, ecommerce adapter, S3 storage, LLM keys and ad
+platforms are configured under **Settings** in the admin UI, per install. Domains
+live under **Pages → Domains**, and each domain is its own brand (store name, logo,
+favicon, email sender, custom code, search indexing). Full reference:
 [Configuration](https://autonnel.com/docs/getting-started/configuration).
 
 Ad-platform OAuth, ad spend sync and funnel reconciliation are built in.

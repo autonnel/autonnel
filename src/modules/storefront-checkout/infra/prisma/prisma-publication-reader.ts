@@ -1,6 +1,8 @@
 import type { PrismaClient } from '@prisma/client';
 import type { FunnelStepSnapshot } from '../../application/ports/outbound';
 import type { PublicationReadPort } from '../clients/funnel-snapshot-client';
+import { FunnelSnapshotRef } from '../../domain/value-objects/funnel-snapshot-ref';
+import { firstThankYouOnDomains, standaloneCheckoutPage } from '@/lib/storefront/standalone-checkout';
 
 interface PinnedPageRow {
   stepSlug: string;
@@ -12,6 +14,7 @@ interface PinnedPageRow {
 interface LoadedPage {
   stepSlug: string;
   pageSlug?: string;
+  pageId: string;
   document: unknown;
 }
 
@@ -26,30 +29,34 @@ interface FunnelPublicationRow {
 // Renders a pinned page's published Puck document to static HTML. Lazily imported so the
 // Puck/React config never loads on the checkout-API hot path (only the page-render path needs it).
 // The /n step route serving this HTML never hydrates islands, so prices render as stored.
-type PuckRenderer = (document: unknown) => string;
+type PuckRenderer = (document: unknown, pageId: string) => string;
 
 async function loadPuckRenderer(): Promise<PuckRenderer> {
   const mod = await import('@/lib/puck-ssr');
-  return (document: unknown) => mod.renderPuckToHtmlWithIslands(document as never, undefined, { livePricing: false });
+  return (document: unknown, pageId: string) =>
+    mod.renderPuckToHtmlWithIslands(document as never, undefined, { livePricing: false, metadata: { pageId } });
 }
 
 export class PrismaPublicationReader implements PublicationReadPort {
-  // publishMissing publishes the live funnel owning a step that has no snapshot yet; returns whether it did.
+  // publishMissing publishes the live funnel owning a step on this domain that has no snapshot yet; returns whether it did.
   constructor(
     private readonly prisma: PrismaClient,
-    private readonly publishMissing?: (stepSlug: string) => Promise<boolean>,
+    private readonly publishMissing?: (stepSlug: string, domainId: string) => Promise<boolean>,
   ) {}
 
-  async resolveByStepSlug(stepSlug: string): Promise<FunnelStepSnapshot | null> {
-    const match = await this.findCurrent(stepSlug);
+  async resolveByStepSlug(stepSlug: string, host: string): Promise<FunnelStepSnapshot | null> {
+    const domain = await this.prisma.domain.findFirst({ where: { host }, select: { id: true } });
+    if (!domain) return null;
+    const match = await this.findCurrent(stepSlug, domain.id);
     if (match) return this.assemble(match);
-    if (!this.publishMissing || !(await this.publishMissing(stepSlug))) return null;
-    const published = await this.findCurrent(stepSlug);
+    if (!this.publishMissing || !(await this.publishMissing(stepSlug, domain.id))) return null;
+    const published = await this.findCurrent(stepSlug, domain.id);
     return published ? this.assemble(published) : null;
   }
 
   // Only each live funnel's newest version counts: older versions still list removed steps.
-  private async findCurrent(stepSlug: string): Promise<FunnelPublicationRow | null> {
+  // The step's pinned page must be attached to the host's domain.
+  private async findCurrent(stepSlug: string, domainId: string): Promise<FunnelPublicationRow | null> {
     const rows = (await this.prisma.funnelPublication.findMany({
       orderBy: { createdAt: 'desc' },
     })) as unknown as FunnelPublicationRow[];
@@ -70,7 +77,34 @@ export class PrismaPublicationReader implements PublicationReadPort {
       select: { id: true },
     });
     const liveIds = new Set(live.map((f) => f.id));
-    return candidates.find((c) => liveIds.has(c.funnelId)) ?? null;
+    const liveCandidates = candidates.filter((c) => liveIds.has(c.funnelId));
+    if (liveCandidates.length === 0) return null;
+
+    const stepPageIds = new Map(liveCandidates.map((c) => [c, stepPageIdsOf(c, stepSlug)]));
+    const attached = await this.prisma.pageDomain.findMany({
+      where: { domainId, pageId: { in: [...new Set([...stepPageIds.values()].flat())] } },
+      select: { pageId: true },
+    });
+    const attachedIds = new Set(attached.map((a) => a.pageId));
+    return liveCandidates.find((c) => stepPageIds.get(c)!.some((id) => attachedIds.has(id))) ?? null;
+  }
+
+  async resolveStandalone(stepSlug: string, host: string): Promise<FunnelStepSnapshot | null> {
+    const domain = await this.prisma.domain.findFirst({ where: { host }, select: { id: true } });
+    if (!domain) return null;
+    const page = await standaloneCheckoutPage(this.prisma as never, domain.id, stepSlug);
+    if (!page) return null;
+    const thankYou = await firstThankYouOnDomains(this.prisma as never, [domain.id]);
+    if (!thankYou) return null;
+    const document = { stepSlug, pageId: page.id, document: page.publishedData };
+    return {
+      funnelId: FunnelSnapshotRef.standaloneId(page.id),
+      version: 1,
+      stepSlugs: [...new Set([stepSlug, thankYou.slug])],
+      entryStep: stepSlug,
+      pageHtmlByStep: {},
+      pageCurrencyByStep: pageCurrencies([document]),
+    };
   }
 
   async resolvePinned(funnelId: string, version: number): Promise<FunnelStepSnapshot | null> {
@@ -105,7 +139,7 @@ export class PrismaPublicationReader implements PublicationReadPort {
     const documents = new Map(rows.map((r) => [r.id, r.publishedData]));
     return live
       .filter((p) => documents.has(p.pageId))
-      .map((p) => ({ stepSlug: p.stepSlug, pageSlug: p.pageSlug, document: documents.get(p.pageId) }));
+      .map((p) => ({ stepSlug: p.stepSlug, pageSlug: p.pageSlug, pageId: p.pageId, document: documents.get(p.pageId) }));
   }
 
   private async loadPages(pinned: PinnedPageRow[]): Promise<LoadedPage[]> {
@@ -118,8 +152,8 @@ export class PrismaPublicationReader implements PublicationReadPort {
     if (pages.length === 0) return {};
     const render = await loadPuckRenderer();
     const out: Record<string, string> = {};
-    for (const { stepSlug, document } of pages) {
-      out[stepSlug] = render(document);
+    for (const { stepSlug, pageId, document } of pages) {
+      out[stepSlug] = render(document, pageId);
     }
     return out;
   }
@@ -131,7 +165,7 @@ export class PrismaPublicationReader implements PublicationReadPort {
       select: { document: true },
     })) as { document: unknown } | null;
     if (!page) return null;
-    return { stepSlug: p.stepSlug, pageSlug: p.pageSlug, document: page.document };
+    return { stepSlug: p.stepSlug, pageSlug: p.pageSlug, pageId: p.pageId, document: page.document };
   }
 }
 
@@ -141,6 +175,12 @@ function normalizePinned(value: unknown): PinnedPageRow[] {
     (p): p is PinnedPageRow =>
       !!p && typeof (p as PinnedPageRow).stepSlug === 'string' && typeof (p as PinnedPageRow).pageId === 'string',
   );
+}
+
+function stepPageIdsOf(row: FunnelPublicationRow, stepSlug: string): string[] {
+  return normalizePinned(row.pinnedPages)
+    .filter((p) => p.stepSlug === stepSlug || p.pageSlug === stepSlug)
+    .map((p) => p.pageId);
 }
 
 function pageCurrencies(pages: LoadedPage[]): Record<string, string> {

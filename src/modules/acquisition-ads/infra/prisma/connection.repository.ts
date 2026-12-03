@@ -24,6 +24,8 @@ function toDomain(row: any): AdAccountConnection {
     id: row.id,
     platform: row.platform as PlatformRef,
     externalAccountId: row.externalAccountId,
+    displayName: row.displayName ?? null,
+    credentialKind: row.credentialKind === 'TOKEN' ? 'TOKEN' : 'OAUTH',
     status: row.status,
     refreshToken: tokenFromRow(row.refreshToken),
     accessToken: tokenFromRow(row.accessToken),
@@ -71,6 +73,7 @@ export class PrismaConnectionRepository implements ConnectionRepositoryPort {
       id: conn.id,
       platform: conn.platform,
       externalAccountId: conn.externalAccountId,
+      displayName: conn.displayName,
       status: conn.status,
       accessToken: conn.accessToken.toJSON(),
       refreshToken: conn.refreshToken.toJSON(),
@@ -78,6 +81,7 @@ export class PrismaConnectionRepository implements ConnectionRepositoryPort {
       grantedScopes: conn.grantedScopes,
       requiredScopes: conn.requiredConversionScopes,
       tokenVersion: conn.tokenVersion,
+      credentialKind: conn.credentialKind,
     };
     await this.connDelegate.upsert({ where: { id: conn.id }, create: data, update: data });
 

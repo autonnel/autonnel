@@ -24,9 +24,9 @@ describe('payments ports', () => {
 
   it('PaymentIntentCommandPort.create signature accepts (SaleRef, Money, captureMethod)', () => {
     const fake: PaymentIntentCommandPort = {
-      async create() { return { intentId: 'int_1', clientHandle: { provider: 'STRIPE', kind: 'client_secret', value: 'cs' } }; },
+      async create() { return { intentId: 'int_1', provider: 'STRIPE', clientHandle: { provider: 'STRIPE', kind: 'client_secret', value: 'cs' }, providerIntentId: 'pi_1' }; },
     };
-    void (async () => fake.create({ saleRef: SaleRef.of('s'), amount: Money.of(1, 'USD'), captureMethod: CaptureMethod.AUTOMATIC }));
+    void (async () => fake.create({ domainId: 'd1', saleRef: SaleRef.of('s'), amount: Money.of(1, 'USD'), captureMethod: CaptureMethod.AUTOMATIC }));
     expect(typeof fake.create).toBe('function');
   });
 });

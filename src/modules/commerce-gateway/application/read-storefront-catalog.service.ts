@@ -75,11 +75,7 @@ function resolveVariantComparePrice(variant: CatalogVariantView, query: PriceQue
   return prices.firstCompare();
 }
 
-function toVariantView(
-  variant: CatalogVariantView,
-  productThumbnail: string | null,
-  query: PriceQuery,
-): StorefrontVariantView {
+function toVariantView(variant: CatalogVariantView, query: PriceQuery): StorefrontVariantView {
   const money = resolveVariantPrice(variant, query);
   const compareMoney = resolveVariantComparePrice(variant, query);
   return {
@@ -89,13 +85,13 @@ function toVariantView(
     priceMinor: money ? money.amountMinor : null,
     comparePriceMinor: compareMoney ? compareMoney.amountMinor : null,
     currencyCode: money ? money.currencyCode : null,
-    thumbnail: productThumbnail,
+    thumbnail: variant.imageUrl ?? null,
   };
 }
 
 function toProductView(product: CatalogProductView, query: PriceQuery): StorefrontProductView {
   const thumbnail = product.mediaRefs[0] ?? null;
-  const variants = product.variants.map((v) => toVariantView(v, thumbnail, query));
+  const variants = product.variants.map((v) => toVariantView(v, query));
   const lead = variants.find((v) => v.priceMinor !== null);
   return {
     ref: product.externalProductRef.toString(),

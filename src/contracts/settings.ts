@@ -1,14 +1,10 @@
-import type { FaviconJson, LogoJson } from '@/lib/branding/types';
 import type { LlmModel, LlmModelType } from '@/lib/config/llm-models-types';
 import type { RecallStatsRange } from '@/lib/services/recall-stats.service';
 import type { AdsAppPlatform } from '@/lib/config/ads-apps';
 import type { PluginSettingsField, PluginSettingsValues } from '@/lib/plugins/types';
-
-export interface BrandingDto {
-  name: string | null;
-  favicon: { url: string } | null;
-  logo: { url: string } | null;
-}
+import type { AuditLogPage } from '@/lib/audit/read';
+import type { NoteScope, NoteView } from '@/lib/agent/memory/notes';
+import type { SuggestionView } from '@/lib/agent/memory/suggestions';
 
 // apiKey is masked; never plaintext over the wire.
 export type LlmModelMasked = LlmModel;
@@ -30,32 +26,6 @@ export interface LlmTestInput extends LlmModelInput {}
 export interface LlmTestResult {
   ok: boolean;
   error?: string;
-}
-
-export interface EmailConfigWire {
-  id: string;
-  provider: 'SMTP' | 'RESEND' | 'CLOUDFLARE';
-  name: string;
-  fromEmail: string;
-  fromName: string | null;
-  replyTo: string | null;
-  isActive: boolean;
-  maskedCredentials?: Record<string, unknown>;
-  createdAt?: string;
-  updatedAt?: string;
-}
-
-export interface EmailConfigPutInput {
-  provider?: 'SMTP' | 'RESEND' | 'CLOUDFLARE';
-  credentials?: Record<string, unknown>;
-  fromEmail?: string;
-  fromName?: string;
-  replyTo?: string;
-  isActive?: boolean;
-}
-
-export interface EmailTestInput {
-  to: string;
 }
 
 export interface RecallInterval {
@@ -97,13 +67,32 @@ export interface LocalizationPutInput {
   timezone: string;
 }
 
+export interface CurrencySettingsWire {
+  reportingCurrency: string;
+  mode: 'auto' | 'manual';
+  manualRates: Record<string, number>;
+}
+
+export interface CurrencyRateRowWire {
+  currency: string;
+  rate: number | null;
+  date: string | null;
+}
+
+export interface CurrencyWire {
+  settings: CurrencySettingsWire;
+  rows: CurrencyRateRowWire[];
+}
+
 export interface GoogleMapsWire {
   apiKeyMasked: string;
   hasConfig: boolean;
+  serviceAccountEmail: string;
 }
 
 export interface GoogleMapsPutInput {
-  apiKey: string | null;
+  apiKey?: string | null;
+  serviceAccount?: string | null;
 }
 
 export interface PluginJobRow {
@@ -148,13 +137,6 @@ export interface BrowserRenderingTestResult {
   ok: boolean;
   htmlSize?: number;
   error?: string;
-}
-
-export interface MaintenanceWire {
-  enabled: boolean;
-  message: string;
-  hasPassword: boolean;
-  canEdit: boolean;
 }
 
 export interface MaintenancePatchInput {
@@ -273,20 +255,28 @@ export interface StorageStatusWire {
   configured: boolean;
 }
 
-export interface PaymentConfigWire {
+export interface PaymentAccountDto {
   id: string;
   provider: string;
   name: string;
-  credentials?: Record<string, unknown>;
-  settings?: Record<string, unknown> | null;
+  settings: Record<string, unknown>;
   isActive: boolean;
-  createdAt?: string;
-  updatedAt?: string;
+  boundDomains: { id: string; host: string }[];
+  // Secret values come back as '****'; sending '****' or '' keeps the stored value.
+  credentials: Record<string, string>;
 }
 
-export interface PaymentPutInput {
+export interface PaymentAccountCreateInput {
+  provider: string;
+  name: string;
+  credentials?: Record<string, string>;
+  settings?: Record<string, unknown>;
+  isActive?: boolean;
+}
+
+export interface PaymentAccountPatchInput {
   name?: string;
-  credentials: Record<string, unknown>;
+  credentials?: Record<string, string>;
   settings?: Record<string, unknown>;
   isActive?: boolean;
 }
@@ -321,8 +311,10 @@ export interface EmailTemplateUpsertInput {
 export interface AdsAppConnectionWire {
   id: string;
   externalAccountId: string;
+  displayName: string | null;
   status: string;
   reportingTimezone: string | null;
+  credentialKind: 'OAUTH' | 'TOKEN';
 }
 
 export interface AdsAppPlatformWire {
@@ -355,12 +347,85 @@ export interface EmailTemplateUpsertResult {
   versionId: string;
 }
 
+export interface AgentAccessSettings {
+  mcpEnabled: boolean;
+  restEnabled: boolean;
+  instructions: string;
+  toolNotes: Record<string, string>;
+}
+
+export interface AgentToolInfo {
+  group: string;
+  name: string;
+  title: string;
+  description: string;
+}
+
+// Result of the last tool call test of this exact model configuration; null when never tested.
+export type AgentToolCheckState = 'passed' | 'failed' | null;
+
+export interface AgentUsageTotals {
+  turns: number;
+  tokensIn: number;
+  tokensOut: number;
+}
+
+export interface AgentSettingsWire {
+  model: string | null;
+  effective: { name: string; source: 'tenant' | 'platform' | 'default'; protocol: 'anthropic' | 'openai-compatible' | 'workers-ai'; toolCalling: boolean } | null;
+  textModels: Array<{ name: string; provider: string; toolCheck: AgentToolCheckState }>;
+  usage: { today: AgentUsageTotals; month: AgentUsageTotals };
+  // Set only while the platform model is in use and the platform caps daily tokens.
+  allowance: { dailyTokens: number; usedToday: number } | null;
+  // Which backend render_page uses: the Workers BROWSER binding, the Integrations Browser Rendering key, or none.
+  renderBackend: 'binding' | 'api' | null;
+}
+
+export interface AgentAccessWire extends AgentAccessSettings {
+  tools: AgentToolInfo[];
+}
+
+export interface CoreMemoryView {
+  text: string;
+  updatedAt: string | null;
+  updatedBy: string | null;
+}
+
+export interface MemoryRevisionView {
+  id: string;
+  target: string;
+  before: string | null;
+  after: string | null;
+  authorId: string | null;
+  authorName?: string | null;
+  authorKind: 'person' | 'assistant';
+  reason: string | null;
+  conversationId: string | null;
+  createdAt: string;
+}
+
 export interface SettingsContracts {
-  'GET /api/settings/branding': { input: null; output: BrandingDto };
-  'PUT /api/settings/branding': {
-    input: { name?: string; favicon?: { url: string } | null; logo?: { url: string } | null };
-    output: BrandingDto;
-  };
+  'GET /api/audit-log': { input: null; output: AuditLogPage };
+
+  'GET /api/settings/agent': { input: null; output: AgentSettingsWire };
+  'PUT /api/settings/agent': { input: { model: string | null }; output: AgentSettingsWire };
+  'POST /api/settings/agent/probe-secret': { input: null; output: { rotatedAt: string } };
+
+  'GET /api/settings/agent-memory/core': { input: null; output: { memory: CoreMemoryView; limit: number } };
+  'PUT /api/settings/agent-memory/core': { input: { text: string }; output: { memory: CoreMemoryView; limit: number } };
+  'GET /api/settings/agent-memory/revisions': { input: null; output: { revisions: MemoryRevisionView[] } };
+  'POST /api/settings/agent-memory/revisions/:id/restore': { input: null; output: { ok: true } };
+  'GET /api/settings/agent-memory/notes': { input: null; output: { notes: NoteView[]; nextCursor: string | null } };
+  'POST /api/settings/agent-memory/notes': { input: { title: string; summary: string; body: string; scope: NoteScope }; output: { note: NoteView } };
+  'GET /api/settings/agent-memory/notes/:id': { input: null; output: { note: NoteView } };
+  'PUT /api/settings/agent-memory/notes/:id': { input: { title?: string; summary?: string; body?: string; archived?: false }; output: { note: NoteView } };
+  'DELETE /api/settings/agent-memory/notes/:id': { input: null; output: { note: NoteView } };
+  'GET /api/settings/agent-memory/guides': { input: null; output: { guides: Array<{ key: string; title: string; summary: string; body: string }> } };
+  'GET /api/settings/agent-memory/suggestions': { input: null; output: { suggestions: Array<SuggestionView & { authorName: string | null }> } };
+  'POST /api/settings/agent-memory/suggestions/:id': { input: { decision: 'accept' | 'dismiss' }; output: { suggestion: SuggestionView } };
+
+  'GET /api/settings/agent-access': { input: null; output: AgentAccessWire };
+  'PUT /api/settings/agent-access': { input: AgentAccessSettings; output: AgentAccessWire };
 
   'GET /api/settings/llm': { input: null; output: { models: LlmModelMasked[] } };
   'POST /api/settings/llm': { input: LlmModelInput; output: { models: LlmModelMasked[] } };
@@ -368,17 +433,15 @@ export interface SettingsContracts {
   'DELETE /api/settings/llm': { input: null; output: { models: LlmModelMasked[] } };
   'POST /api/settings/llm/test': { input: LlmTestInput; output: LlmTestResult };
 
-  'GET /api/settings/email': { input: null; output: EmailConfigWire | null };
-  'PUT /api/settings/email': { input: EmailConfigPutInput; output: EmailConfigWire };
-  'DELETE /api/settings/email': { input: null; output: { success: true } };
-  'POST /api/settings/email/test': { input: EmailTestInput; output: NotificationTestResult };
-
   'GET /api/settings/recall': { input: null; output: RecallConfigWire };
   'PUT /api/settings/recall': { input: RecallPutInput; output: RecallPutResult };
   'GET /api/settings/recall/stats': { input: null; output: RecallStatsWire };
 
   'GET /api/settings/localization': { input: null; output: LocalizationWire };
   'PUT /api/settings/localization': { input: LocalizationPutInput; output: LocalizationWire };
+
+  'GET /api/analytics/currency': { input: null; output: CurrencyWire };
+  'PUT /api/analytics/currency': { input: { settings: CurrencySettingsWire }; output: CurrencyWire };
 
   'GET /api/settings/google-maps': { input: null; output: GoogleMapsWire };
   'PUT /api/settings/google-maps': { input: GoogleMapsPutInput; output: GoogleMapsWire };
@@ -393,8 +456,7 @@ export interface SettingsContracts {
   'GET /api/settings/ads': { input: null; output: AdsAppsWire };
   'PUT /api/settings/ads': { input: AdsAppsPutInput; output: AdsAppsWire };
 
-  // maintenance (GET stays a raw withAuth APIRoute; only PATCH is panel-wired)
-  'PATCH /api/settings/maintenance': { input: MaintenancePatchInput; output: MaintenancePatchResult };
+  'PATCH /api/settings/domains/:id/maintenance': { input: MaintenancePatchInput; output: MaintenancePatchResult };
 
   'GET /api/settings/ai-conversion-analysis': { input: null; output: AiConversionAnalysisWire };
   'PUT /api/settings/ai-conversion-analysis': {
@@ -417,9 +479,11 @@ export interface SettingsContracts {
   'DELETE /api/settings/storage': { input: null; output: { success: true } };
   'GET /api/settings/storage/status': { input: null; output: StorageStatusWire };
 
-  'GET /api/settings/payment/:provider': { input: null; output: PaymentConfigWire | null };
-  'PUT /api/settings/payment/:provider': { input: PaymentPutInput; output: PaymentConfigWire };
-  'DELETE /api/settings/payment/:provider': { input: null; output: { success: true } };
+  'GET /api/settings/payment/accounts': { input: null; output: PaymentAccountDto[] };
+  'POST /api/settings/payment/accounts': { input: PaymentAccountCreateInput; output: PaymentAccountDto };
+  'GET /api/settings/payment/accounts/:id': { input: null; output: PaymentAccountDto };
+  'PATCH /api/settings/payment/accounts/:id': { input: PaymentAccountPatchInput; output: PaymentAccountDto };
+  'DELETE /api/settings/payment/accounts/:id': { input: null; output: null };
 
   'GET /api/ecommerce/config': { input: null; output: EcommerceConfigWire | null };
   'PUT /api/ecommerce/config': { input: EcommercePutInput; output: EcommerceConfigWire };

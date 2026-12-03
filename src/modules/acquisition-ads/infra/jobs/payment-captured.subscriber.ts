@@ -7,6 +7,7 @@ export interface PaymentCapturedEvent {
   funnelId: string;
   capturedTotal: { amountMinor: number; currencyCode: string };
   capturedAtMs: number;
+  sourceUrl?: string;
   contactHandle?: { emailSha256?: string; phoneSha256?: string };
   consentLevel?: 'GRANTED' | 'DENIED' | 'UNKNOWN';
 }
@@ -22,6 +23,7 @@ export async function handlePaymentCaptured(
     funnelId: event.funnelId,
     eventTimeMs: event.capturedAtMs,
     value: Money.of(event.capturedTotal.amountMinor, event.capturedTotal.currencyCode),
+    sourceUrl: event.sourceUrl,
     consentLevel: event.consentLevel ?? 'UNKNOWN',
     contactHandle: event.contactHandle,
   });

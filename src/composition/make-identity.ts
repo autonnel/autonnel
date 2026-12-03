@@ -24,6 +24,7 @@ import { PrismaSessionStore } from '@/modules/identity/infra/prisma/prisma-sessi
 import { OssHostTenantResolver } from '@/modules/identity/infra/host-tenant-resolver';
 import { NoopDomainEventPublisher, NoopNotificationPort } from '@/modules/identity/infra/noop-adapters';
 import { WorkersClock } from '@/modules/identity/infra/clock';
+import { PermissionCacheEventPublisher } from '@/modules/identity/infra/permission-cache-publisher';
 
 export interface IdentityDeps {
   rawPrisma: any;
@@ -37,7 +38,7 @@ export function makeIdentity(deps: IdentityDeps) {
   const signer = new JwsTokenSigner(deps.sessionSecret);
   const secrets = new WebCryptoSecretGenerator();
   const catalog = new StaticFeatureCatalog();
-  const events = new NoopDomainEventPublisher();
+  const events = new PermissionCacheEventPublisher(new NoopDomainEventPublisher());
   const notify = new NoopNotificationPort();
 
   const users = new PrismaUserRepository(deps.rawPrisma);
@@ -48,7 +49,7 @@ export function makeIdentity(deps: IdentityDeps) {
   const sessions = new PrismaSessionStore(deps.rawPrisma);
 
   const authentication = new AuthenticationService(users, memberships, roles, sessions, hasher, signer, clock);
-  const apiAuth = new ApiAuthenticationService(apiKeys, secrets, clock);
+  const apiAuth = new ApiAuthenticationService(apiKeys, secrets, clock, users, memberships, roles);
   const tenantContext = new TenantContextService(authentication, apiAuth, new OssHostTenantResolver());
 
   const registration = new RegistrationService(users, hasher, events, clock);

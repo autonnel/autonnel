@@ -1,27 +1,44 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { createColorField } from '../ColorField';
 import { createTextField, scaledFontSize, type TextFieldValue } from '../TextField';
-import { useTranslation } from '../LanguageContext';
-import { SectionTitle, titleIconField, type TitleIconType } from '../SectionTitle';
+import { useLanguage, useTranslation } from '../LanguageContext';
+import { SectionTitle, titleCheckField, type TitleIconType } from '../SectionTitle';
 import {
   EMAIL_REGEX,
   PO_BOX_REGEX,
   emptyAddressData,
   isBrowser,
   type AddressData,
-  type Prediction,
 } from './ShippingAddressForm.parts/data';
+import type { FilledAddress, PlaceSuggestion } from './places-autocomplete';
 import { buildStyles, makeFieldStyle } from './ShippingAddressForm.parts/styles';
 import { ContactFields } from './ShippingAddressForm.parts/ContactFields';
 import { AddressFields } from './ShippingAddressForm.parts/AddressFields';
+import { countryOptions, defaultCountry, parseAllowedCountries, requiredForCountry } from './address-countries';
+import {
+  addressRequiredFields,
+  addressRequirementDefaults,
+  addressRequirementFields,
+  allowedCountriesField,
+  requiredToggle,
+  useRequiredCheckoutFields,
+  type AddressRequirementProps,
+} from './checkout-field-requirements';
+import type { CheckoutField } from '@/scripts/checkout-fields';
 
-export interface ShippingAddressFormProps {
+export interface ShippingAddressFormProps extends AddressRequirementProps {
   sectionTitle?: string | TextFieldValue;
   titleIcon?: TitleIconType;
+  titleCheck?: boolean;
   type?: 'shipping' | 'billing' | 'both';
   showPhone?: boolean;
   showEmail?: boolean;
   showAddress?: boolean;
+  requireName?: boolean;
+  requirePhone?: boolean;
+  nameField?: 'split' | 'full';
+  // Comma-separated ISO country codes; empty offers the default list.
+  allowedCountries?: string;
   useGoogleAutocomplete?: boolean;
   googleApiKey?: string;
   backgroundColor?: string;
@@ -40,15 +57,23 @@ export interface ShippingAddressFormProps {
   // 'always' (default) shows every address field up front; 'on-focus' shows a single
   // collapsed line that expands to the full fields on focus (matches autocomplete-style designs).
   addressDisclosure?: 'always' | 'on-focus';
+  puck?: { isEditing?: boolean };
 }
 
 export function ShippingAddressForm({
   sectionTitle = { text: 'Shipping Address', color: '#1a1a1a', fontSize: 16 } as any,
-  titleIcon = 'checkmark',
+  titleCheck = false,
   type = 'shipping',
   showPhone = true,
   showEmail = true,
   showAddress = true,
+  requireName = true,
+  requirePhone = true,
+  nameField = 'split',
+  allowedCountries,
+  requireCity = true,
+  requireState = false,
+  requirePostalCode = true,
   useGoogleAutocomplete = true,
   googleApiKey = '',
   backgroundColor = '#ffffff',
@@ -65,26 +90,43 @@ export function ShippingAddressForm({
   detailGroupPadding = 16,
   addressPlaceholder = 'Start typing your address…',
   addressDisclosure = 'always',
+  puck,
 }: ShippingAddressFormProps) {
   const t = useTranslation();
+  const language = useLanguage();
   const scope = 'aaf-' + React.useId().replace(/:/g, '');
+  const allowed = parseAllowedCountries(allowedCountries);
+  const countries = countryOptions(language, allowed);
+  const fallbackCountry = defaultCountry(language, allowed);
 
-  const [formData, setFormData] = useState<AddressData>(emptyAddressData);
-  const [billingData, setBillingData] = useState<AddressData>(emptyAddressData);
+  const [formData, setFormData] = useState<AddressData>(() => emptyAddressData(fallbackCountry));
+  const [billingData, setBillingData] = useState<AddressData>(() => emptyAddressData(fallbackCountry));
   const [showDetailedAddress, setShowDetailedAddress] = useState(false);
   const [showDetailedBilling, setShowDetailedBilling] = useState(false);
   const [sameAsBilling, setSameAsBilling] = useState(true);
-  const [googleMapsAvailable, setGoogleMapsAvailable] = useState(false);
-  const [predictions, setPredictions] = useState<Prediction[]>([]);
-  const [billingPredictions, setBillingPredictions] = useState<Prediction[]>([]);
-  const [showPredictions, setShowPredictions] = useState(false);
-  const [showBillingPredictions, setShowBillingPredictions] = useState(false);
   const [validationErrors, setValidationErrors] = useState<Set<string>>(new Set());
   const [formatErrors, setFormatErrors] = useState<Set<string>>(new Set());
   const [poBoxFields, setPoBoxFields] = useState<Set<string>>(new Set());
 
-  const searchInputRef = useRef<HTMLInputElement>(null);
-  const billingSearchInputRef = useRef<HTMLInputElement>(null);
+  const addressRequired = requiredForCountry(
+    addressRequiredFields({ requireCity, requireState, requirePostalCode }),
+    formData.country,
+  );
+  const requiredFields: CheckoutField[] = [
+    ...(showEmail ? (['email'] as const) : []),
+    ...(requireName ? (nameField === 'full' ? (['firstName'] as const) : (['firstName', 'lastName'] as const)) : []),
+    ...(showPhone && requirePhone ? (['phone'] as const) : []),
+    ...(showAddress ? addressRequired : []),
+  ];
+  useRequiredCheckoutFields(requiredFields);
+
+  const countryKey = countries.map((c) => c.value).join(',');
+  useEffect(() => {
+    const keep = (prev: AddressData) =>
+      countries.some((c) => c.value === prev.country) ? prev : { ...prev, country: fallbackCountry, state: '' };
+    setFormData(keep);
+    setBillingData(keep);
+  }, [countryKey, fallbackCountry]);
 
   useEffect(() => {
     if (!isBrowser) return;
@@ -94,13 +136,13 @@ export function ShippingAddressForm({
       setValidationErrors(new Set(fields));
       setShowDetailedAddress(true);
       const first = fields[0];
-      if (first) {
-        const el = document.querySelector(`[name="${first}"]`) as HTMLElement | null;
-        if (el) {
-          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          el.focus();
-        }
-      }
+      if (!first) return;
+      window.setTimeout(() => {
+        const el = (document.querySelector(`[data-field="${first}"]`) ??
+          document.querySelector(`[name="${first}"]`)) as HTMLElement | null;
+        el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        el?.focus();
+      }, 100);
     };
     window.addEventListener('autonnel:formValidationError', handler);
     return () => window.removeEventListener('autonnel:formValidationError', handler);
@@ -114,45 +156,6 @@ export function ShippingAddressForm({
       }),
     );
   }, [type, formData, billingData, sameAsBilling]);
-
-  useEffect(() => {
-    if (!isBrowser) return;
-    if (!useGoogleAutocomplete || !googleApiKey) {
-      if (addressDisclosure === 'always') {
-        setShowDetailedAddress(true);
-        setShowDetailedBilling(true);
-      }
-      return;
-    }
-    let cancelled = false;
-    const win = window as unknown as { google?: { maps?: unknown } };
-    const markReady = () => {
-      if (!cancelled) setGoogleMapsAvailable(true);
-    };
-    if (win.google?.maps) {
-      markReady();
-      return;
-    }
-    const existing = document.querySelector<HTMLScriptElement>('script[data-autonnel-gmaps]');
-    if (existing) {
-      existing.addEventListener('load', markReady);
-      return () => {
-        cancelled = true;
-        existing.removeEventListener('load', markReady);
-      };
-    }
-    const script = document.createElement('script');
-    script.src = `https://maps.googleapis.com/maps/api/js?key=${googleApiKey}&libraries=places`;
-    script.async = true;
-    script.defer = true;
-    script.dataset.autonnelGmaps = 'true';
-    script.addEventListener('load', markReady);
-    document.head.appendChild(script);
-    return () => {
-      cancelled = true;
-      script.removeEventListener('load', markReady);
-    };
-  }, [useGoogleAutocomplete, googleApiKey, addressDisclosure]);
 
   const { inputStyle, labelStyle, errorMsgStyle } = buildStyles(borderColor, {
     radius: fieldRadius,
@@ -189,28 +192,18 @@ export function ShippingAddressForm({
     setData((prev) => ({ ...prev, [name]: value }));
   };
 
-  const onShippingSearchChange = (value: string) => {
-    updateField(setFormData, 'addressSearch', value);
-    setShowPredictions(value.length > 0);
-  };
-
-  const onBillingSearchChange = (value: string) => {
-    updateField(setBillingData, 'addressSearch', value);
-    setShowBillingPredictions(value.length > 0);
-  };
-
-  const selectShippingPrediction = (prediction: Prediction) => {
-    setShowPredictions(false);
-    setShowDetailedAddress(true);
-    setPredictions([]);
-    void prediction;
-  };
-
-  const selectBillingPrediction = (prediction: Prediction) => {
-    setShowBillingPredictions(false);
-    setShowDetailedBilling(true);
-    setBillingPredictions([]);
-    void prediction;
+  const fillFrom = (
+    setData: React.Dispatch<React.SetStateAction<AddressData>>,
+    setShowDetailed: (value: boolean) => void,
+  ) => (filled: FilledAddress, suggestion: PlaceSuggestion) => {
+    setData((prev) => ({ ...prev, ...filled, addressSearch: suggestion.mainText }));
+    setShowDetailed(true);
+    validatePoBox('address1', filled.address1);
+    setValidationErrors((prev) => {
+      const next = new Set(prev);
+      for (const [name, value] of Object.entries(filled)) if (value) next.delete(name);
+      return next;
+    });
   };
 
   return (
@@ -222,11 +215,14 @@ export function ShippingAddressForm({
       {placeholderColor ? (
         <style>{`.${scope} input::placeholder{color:${placeholderColor};opacity:1}`}</style>
       ) : null}
-      <SectionTitle title={sectionTitle ?? ''} titleIcon={titleIcon} />
+      <SectionTitle title={sectionTitle ?? ''} check={titleCheck} />
 
       <ContactFields
         showEmail={showEmail}
         showPhone={showPhone}
+        requireName={requireName}
+        requirePhone={requirePhone}
+        nameField={nameField}
         formData={formData}
         labelStyle={labelStyle}
         errorMsgStyle={errorMsgStyle}
@@ -236,6 +232,7 @@ export function ShippingAddressForm({
         updateField={updateField}
         setFormData={setFormData}
         validateEmail={validateEmail}
+        detectPhoneCountry={!puck?.isEditing}
         t={t}
       />
 
@@ -243,17 +240,13 @@ export function ShippingAddressForm({
         <AddressFields
           data={formData}
           setData={setFormData}
-          onSearchChange={onShippingSearchChange}
-          inputRef={searchInputRef}
           showDetailed={showDetailedAddress}
           setShowDetailed={setShowDetailedAddress}
-          isGoogleMapsAvailable={googleMapsAvailable}
-          predictionList={predictions}
-          showPredictionsList={showPredictions}
-          onSelectPrediction={selectShippingPrediction}
+          googleApiKey={googleApiKey}
+          onFill={fillFrom(setFormData, setShowDetailedAddress)}
           inputStyle={inputStyle}
           borderColor={borderColor}
-          useGoogleAutocomplete={useGoogleAutocomplete}
+          useGoogleAutocomplete={useGoogleAutocomplete && !puck?.isEditing}
           labelStyle={labelStyle}
           errorMsgStyle={errorMsgStyle}
           getFieldStyle={getFieldStyle}
@@ -265,6 +258,8 @@ export function ShippingAddressForm({
           detailGroupPadding={detailGroupPadding}
           addressPlaceholder={addressPlaceholder}
           addressDisclosure={addressDisclosure}
+          requiredFields={addressRequired}
+          countries={countries}
           t={t}
         />
       )}
@@ -322,17 +317,13 @@ export function ShippingAddressForm({
               <AddressFields
                 data={billingData}
                 setData={setBillingData}
-                onSearchChange={onBillingSearchChange}
-                inputRef={billingSearchInputRef}
                 showDetailed={showDetailedBilling}
                 setShowDetailed={setShowDetailedBilling}
-                isGoogleMapsAvailable={googleMapsAvailable}
-                predictionList={billingPredictions}
-                showPredictionsList={showBillingPredictions}
-                onSelectPrediction={selectBillingPrediction}
+                googleApiKey={googleApiKey}
+                onFill={fillFrom(setBillingData, setShowDetailedBilling)}
                 inputStyle={inputStyle}
                 borderColor={borderColor}
-                useGoogleAutocomplete={useGoogleAutocomplete}
+                useGoogleAutocomplete={useGoogleAutocomplete && !puck?.isEditing}
                 labelStyle={labelStyle}
                 errorMsgStyle={errorMsgStyle}
                 getFieldStyle={getFieldStyle}
@@ -344,6 +335,8 @@ export function ShippingAddressForm({
                 detailGroupPadding={detailGroupPadding}
                 addressPlaceholder={addressPlaceholder}
                 addressDisclosure={addressDisclosure}
+                requiredFields={addressRequired}
+                countries={countries}
                 t={t}
               />
             </div>
@@ -362,7 +355,7 @@ export const ShippingAddressFormConfig = {
       defaultColor: '#1a1a1a',
       defaultFontSize: 16,
     }),
-    titleIcon: titleIconField,
+    titleCheck: titleCheckField,
     type: {
       type: 'radio' as const,
       label: 'Address Type',
@@ -396,6 +389,18 @@ export const ShippingAddressFormConfig = {
         { label: 'No', value: false },
       ],
     },
+    nameField: {
+      type: 'radio' as const,
+      label: 'Name Fields',
+      options: [
+        { label: 'First + last name', value: 'split' },
+        { label: 'One full-name field', value: 'full' },
+      ],
+    },
+    requireName: requiredToggle('Name'),
+    requirePhone: requiredToggle('Phone'),
+    ...addressRequirementFields,
+    allowedCountries: allowedCountriesField,
     useGoogleAutocomplete: {
       type: 'radio' as const,
       label: 'Use Google Address Autocomplete',
@@ -438,11 +443,15 @@ export const ShippingAddressFormConfig = {
   },
   defaultProps: {
     sectionTitle: { text: 'Shipping Address', color: '#1a1a1a', fontSize: 16 },
-    titleIcon: 'checkmark',
+    titleCheck: false,
     type: 'shipping',
     showPhone: true,
     showEmail: true,
     showAddress: true,
+    nameField: 'split',
+    requireName: true,
+    requirePhone: true,
+    ...addressRequirementDefaults,
     useGoogleAutocomplete: true,
     backgroundColor: '#ffffff',
     borderColor: '#e5e7eb',

@@ -1,0 +1,73 @@
+---
+import DashboardLayout from '@/layouts/DashboardLayout.astro';
+import { WHITE_LABEL } from '@/lib/dashboard/white-label';
+import { checkAuth } from '@/lib/auth/middleware';
+import { userHasFeature, FEATURES } from '@/lib/rbac';
+import { getProviderByDbKey, isSecretField } from '@/lib/adapters/payment/registry';
+import '@/lib/adapters/payment/providers';
+import { getPaymentAccount, getPaymentAccountCredentials } from '@/lib/payments/accounts';
+import PaymentProviderForm from '@/components/settings/payment/PaymentProviderForm';
+
+const auth = await checkAuth(Astro);
+if (!auth.authenticated || !auth.user) {
+  return Astro.redirect('/login');
+}
+
+if (!(await userHasFeature(auth.user.id, FEATURES.PAYMENT))) {
+  return Astro.redirect('/');
+}
+const canEdit = await userHasFeature(auth.user.id, FEATURES.SETTINGS_PAYMENT);
+
+const account = await getPaymentAccount(Astro.params.id || '');
+if (!account) {
+  return new Response('Not Found', { status: 404 });
+}
+const entry = getProviderByDbKey(account.provider);
+const formFields = entry?.formFields ?? [];
+const credentials = (await getPaymentAccountCredentials(account.id)) ?? {};
+const visibleValues: Record<string, string> = {};
+for (const field of formFields) {
+  if (!isSecretField(field) && credentials[field.key]) visibleValues[field.key] = credentials[field.key];
+}
+const isFormField = formFields.some((f) => f.key === 'siteId');
+const legacySiteId = !isFormField && credentials.siteId ? credentials.siteId : undefined;
+const displayName = entry?.displayName ?? account.provider;
+
+const breadcrumbs = [
+  ...(WHITE_LABEL ? [] : [{ label: 'Autonnel', href: '/' }]),
+  { label: 'Payment', href: `/payment#${account.provider.toLowerCase()}` },
+  { label: account.name },
+];
+---
+
+<DashboardLayout title={account.name} activeNav="payment.payment" breadcrumbs={breadcrumbs}>
+  <div class="max-w-3xl">
+    {!entry && (
+      <div class="mb-4 text-[12.5px] text-ds-muted">
+        The {account.provider} provider is not registered (its plugin may be disabled), so its fields cannot be edited here.
+      </div>
+    )}
+    <div class="bg-ds-card border border-ds-line rounded-[10px] shadow-[0_1px_2px_rgba(17,24,39,.04)] px-6 py-5">
+      <div class="mb-4 text-[12px] text-ds-muted">{displayName}</div>
+      <PaymentProviderForm
+        accountId={account.id}
+        providerId={account.provider}
+        displayName={displayName}
+        formFields={formFields}
+        settingsToggles={entry?.settingsToggles ?? []}
+        modeless={entry?.modeless}
+        existing={{
+          name: account.name,
+          isActive: account.isActive,
+          mode: typeof account.settings.mode === 'string' ? account.settings.mode : 'sandbox',
+          values: visibleValues,
+          settings: account.settings,
+          boundDomains: account.boundDomains,
+          legacySiteId,
+        }}
+        canEdit={canEdit && !!entry}
+        client:load
+      />
+    </div>
+  </div>
+</DashboardLayout>

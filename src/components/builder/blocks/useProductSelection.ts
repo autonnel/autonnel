@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { apiCall } from '@/lib/api/client';
+import { apiCall, ApiCallError } from '@/lib/api/client';
 import type {
   ShopProductDto,
   ShopProductListDto,
@@ -181,7 +181,11 @@ export function useProductSelection(props: UseProductSelectionProps) {
       } catch (err) {
         if (ticket !== requestSeq.current) return;
         console.error('Failed to fetch products:', err);
-        setError('Failed to connect to product API. Please check your configuration.');
+        setError(
+          err instanceof ApiCallError && err.status < 500
+            ? err.message
+            : 'Failed to connect to product API. Please check your configuration.',
+        );
       } finally {
         if (ticket === requestSeq.current) setLoading(false);
       }

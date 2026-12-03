@@ -1,4 +1,5 @@
 import { readEnv } from '@/lib/runtime/env';
+import { getPublicPluginPaths, getPublicPluginPrefixes } from '@/lib/plugins/registry';
 
 // ADMIN_DOMAIN accepts a comma-separated list; each entry may use '*' as a
 // single-label wildcard (e.g. "*.example.com" matches "admin.example.com" but
@@ -72,5 +73,7 @@ export const PUBLIC_STOREFRONT_PREFIXES: string[] = [
 // rather than pass through to the admin index page.
 export function isPublicStorefrontPath(pathname: string): boolean {
   if (PUBLIC_STOREFRONT_PREFIXES.some((prefix) => pathname.startsWith(prefix))) return true;
+  if (getPublicPluginPrefixes().some((prefix) => pathname.startsWith(prefix))) return true;
+  if (getPublicPluginPaths().some((path) => pathname === path || pathname.startsWith(`${path}/`))) return true;
   return /\.[a-z0-9]+$/i.test(pathname);
 }

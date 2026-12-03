@@ -42,6 +42,7 @@ export class Funnel {
   }
 
   get id() { return this.state.id; }
+  get name() { return this.state.name; }
   get entryStepSlug() { return this.state.steps[0]?.stepSlug ?? null; }
   get steps(): readonly Step[] { return this.state.steps; }
   get transitions(): readonly Transition[] { return this.state.transitions; }

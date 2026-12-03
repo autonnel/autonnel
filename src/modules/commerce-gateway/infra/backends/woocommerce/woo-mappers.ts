@@ -116,6 +116,7 @@ export function mapVariation(node: WooVariation, currency: string, now: Date): C
       mapPolicy(node.manage_stock),
       now,
     ),
+    imageUrl: node.image?.src || undefined,
   });
 }
 

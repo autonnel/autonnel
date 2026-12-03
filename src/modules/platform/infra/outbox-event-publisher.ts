@@ -40,6 +40,13 @@ interface OutboxRow {
   claimedAt?: Date | null;
 }
 
+export interface DrainOptions {
+  // Rows matching this go first, so a buyer waiting on their own sale is not queued behind the backlog.
+  prioritize?: (row: { type: string; payload: unknown; correlation: EventCorrelation }) => boolean;
+  // Checked after each delivered row; true ends the pass and leaves the rest for the next drain.
+  stopWhen?: () => Promise<boolean>;
+}
+
 export class OutboxDrainService {
   constructor(
     private readonly db: any,
@@ -54,7 +61,7 @@ export class OutboxDrainService {
   // not ownership: each row must be claimed with a conditional update before any handler or
   // notification fan-out runs, or Slack/webhook destinations get contacted twice. The claim is
   // leased so an isolate that dies mid-delivery does not strand the row forever.
-  async drain(): Promise<number> {
+  async drain(options: DrainOptions = {}): Promise<number> {
     const now = this.clock();
     const leaseCutoff = new Date(now.getTime() - this.claimLeaseMs);
     const rows: OutboxRow[] = await this.db.jobOutbox.findMany({
@@ -67,8 +74,10 @@ export class OutboxDrainService {
       orderBy: { createdAt: "asc" },
       take: this.batchSize,
     });
+    const { prioritize, stopWhen } = options;
+    const ordered = prioritize ? [...rows.filter(prioritize), ...rows.filter((r) => !prioritize(r))] : rows;
     let delivered = 0;
-    for (const r of rows) {
+    for (const r of ordered) {
       const claim = await this.db.jobOutbox.updateMany({
         where: {
           eventId: r.eventId,
@@ -92,6 +101,7 @@ export class OutboxDrainService {
       } catch (error) {
         await this.recordFailure(r, error, now);
       }
+      if (stopWhen && (await stopWhen())) break;
     }
     return delivered;
   }

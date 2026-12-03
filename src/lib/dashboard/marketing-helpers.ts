@@ -96,21 +96,17 @@ export function platformShort(p: string): string {
   }
 }
 
-export function authModeLabel(credentials: Record<string, any> | null | undefined): 'OAuth' | 'Token' {
-  if (credentials && (credentials.mode === 'oauth' || credentials.refreshToken)) return 'OAuth';
-  return 'Token';
+export type AdAuthMode = 'oauth' | 'token';
+
+const TOKEN_EXPIRY_THRESHOLD_MS = 10 * 365 * 24 * 60 * 60 * 1000;
+
+// Token connections are stored with a ~100-year expiry; OAuth tokens expire within months.
+export function adAuthMode(accessTokenExpiresAt: Date, now: Date = new Date()): AdAuthMode {
+  return accessTokenExpiresAt.getTime() - now.getTime() > TOKEN_EXPIRY_THRESHOLD_MS ? 'token' : 'oauth';
 }
 
-export function accountIdentifier(credentials: Record<string, any> | null | undefined): string {
-  if (!credentials) return '—';
-  return (
-    credentials.adAccountId ||
-    credentials.pixelId ||
-    credentials.advertiserId ||
-    credentials.customerId ||
-    credentials.accountId ||
-    '—'
-  );
+export function authModeLabel(mode: AdAuthMode): 'OAuth' | 'Token' {
+  return mode === 'oauth' ? 'OAuth' : 'Token';
 }
 
 export function truncate(s: string | null | undefined, max = 80): string {
@@ -125,11 +121,14 @@ export function parseMarketingTab(value: string | null | undefined): MarketingTa
   return 'platforms';
 }
 
-export function marketingTabs(): Array<{ id: MarketingTab; label: string }> {
+export type MarketingNavTab = MarketingTab | 'ads';
+
+export function marketingTabs(): Array<{ id: MarketingNavTab; label: string; href: string }> {
   return [
-    { id: 'platforms', label: 'Platforms' },
-    { id: 'postbacks', label: 'Postbacks' },
-    { id: 'bindings',  label: 'Bindings' },
+    { id: 'platforms', label: 'Platforms', href: '/marketing?tab=platforms' },
+    { id: 'ads', label: 'Ad spend', href: '/marketing/ads' },
+    { id: 'postbacks', label: 'Postbacks', href: '/marketing?tab=postbacks' },
+    { id: 'bindings', label: 'Bindings', href: '/marketing?tab=bindings' },
   ];
 }
 

@@ -1,5 +1,4 @@
 import { registerPaymentProvider, type PaymentProviderRegistration, type StatsColumnDef } from './registry';
-import { readEnv } from '@/lib/runtime/env';
 
 type StatRow = [StatsColumnDef['category'], string, string, string, string];
 
@@ -43,7 +42,15 @@ const paypal: PaymentProviderRegistration = {
       label: 'Soft Descriptor',
       type: 'text',
       placeholder: 'e.g. MYBRAND.COM',
-      hint: 'Shown on the cardholder’s statement. Max 22 chars; letters, digits, space, "-", ".", "*". Leave blank to auto-derive from your primary domain.',
+      hint: 'Shown on the cardholder’s statement. Max 22 chars; letters, digits, space, "-", ".", "*". Leave blank to auto-derive from your fallback default domain.',
+    },
+  ],
+
+  settingsToggles: [
+    {
+      key: 'enableCardFields',
+      label: 'Credit / debit card form',
+      hint: 'Adds a card tab paid through PayPal Advanced Card Processing, which PayPal must enable on this account. Without it the tab shows that card payment is unavailable.',
     },
   ],
 
@@ -63,9 +70,8 @@ const paypal: PaymentProviderRegistration = {
   ]),
 
   getPublicConfig(credentials, settings) {
-    const fallbackClientId = readEnv('PAYPAL_APP_CLIENT_ID') || '';
     return {
-      clientId: credentials.clientId || credentials.client_id || fallbackClientId,
+      clientId: credentials.clientId || credentials.client_id || '',
       merchantId: credentials.merchantIdInPayPal || '',
       mode: credentials.mode || settings.mode || 'sandbox',
       currency: settings.currency || 'USD',

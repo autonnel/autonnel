@@ -33,6 +33,8 @@ export class PrismaActivityEventStore implements ActivityEventStorePort {
       referrer: e.referrer,
       metadata: e.metadata ?? undefined,
       occurredAt: e.occurredAt,
+      country: e.country,
+      asn: e.asn,
     };
   }
 }

@@ -1,6 +1,8 @@
 ---
+import '@/lib/adapters/payment/providers';
 import DashboardLayout from '@/layouts/DashboardLayout.astro';
 import OrderMetadataPanel from '@/components/orders/OrderMetadataPanel.astro';
+import EmailBodyDrawer from '@/components/primitives/ds/EmailBodyDrawer';
 import { checkAuth } from '@/lib/auth/middleware';
 import { userHasFeature, FEATURES } from '@/lib/rbac';
 import { loadOrderDetail, loadOrderPayment, loadOrderPostbacks, loadOrderActivity, loadOrderTransactions } from '@/lib/dashboard/orders-data';
@@ -10,10 +12,15 @@ import {
   formatMoneyMinor,
   summarizeMetadata,
 } from '@/lib/dashboard/orders-helpers';
+import { getPaymentDisplayByProvider } from '@/lib/adapters/payment/registry';
+import { loadPluginOrderFacts } from '@/lib/plugins/order-facts';
 import { relativeTime } from '@/lib/dashboard/overview-helpers';
 import { formatDateTimeInTimezone, timezoneLabel, DEFAULT_TIMEZONE } from '@/lib/constants/timezone';
 import { getSiteTimezone } from '@/lib/config/keys';
 import { cn } from '@/lib/utils';
+import OrderTagsEditor from '@/components/orders/OrderTagsEditor';
+import { makeOrderFulfillment } from '@/composition/make-order-fulfillment';
+import { buildOrderFulfillmentDeps } from '@/composition/order-fulfillment-deps';
 import { dsTextareaClass, dsFieldClass, dsSelectClass, dsFieldLabelClass } from '@/components/primitives/field-styles';
 
 const auth = await checkAuth(Astro);
@@ -28,6 +35,7 @@ if (!hasAccess) {
 const { orderId } = Astro.params;
 const now = new Date();
 const tz = await getSiteTimezone().catch(() => DEFAULT_TIMEZONE);
+const tagSuggestions = await makeOrderFulfillment(buildOrderFulfillmentDeps(Astro.locals)).orderTags.list().catch(() => [] as string[]);
 
 let order: Awaited<ReturnType<typeof loadOrderDetail>> = null;
 try {
@@ -44,6 +52,10 @@ const ledger = await loadOrderTransactions(order.saleRef);
 const postbacks = await loadOrderPostbacks(order.saleRef, order.attributionSessionId);
 const activity = await loadOrderActivity(order.attributionVisitorId, order.attributionSessionId);
 
+const effectiveProvider = order.paymentProvider ?? payment?.provider ?? null;
+const paymentBadge = getPaymentDisplayByProvider(effectiveProvider);
+const orderFacts = await loadPluginOrderFacts({ saleRef: order.saleRef, paymentProvider: effectiveProvider }, Astro.locals);
+
 const capturedMinor = order.capturedTotalMinor - order.refundedMinor;
 
 const canRefund = await userHasFeature(auth.user.id, FEATURES.ORDERS_REFUND);
@@ -55,6 +67,7 @@ const shortRef = (s: string | null) => (s ? (s.length > 14 ? s.slice(0, 14) + 'â
 
 <DashboardLayout
   title={`Order ${order.orderNumber}`}
+  agentContext={{ kind: 'order', id: order.id, label: order.orderNumber }}
   activeNav="orders.orders"
   breadcrumbs={[
     { label: 'Autonnel', href: '/' },
@@ -159,6 +172,20 @@ const shortRef = (s: string | null) => (s ? (s.length > 14 ? s.slice(0, 14) + 'â
             <div class="text-[11.5px] uppercase tracking-[0.02em] text-ds-muted mb-0.5">Phone</div>
             <div class="font-ds-mono tabular text-ds-ink">{order.customerPhone || 'â€”'}</div>
           </div>
+          <div>
+            <div class="text-[11.5px] uppercase tracking-[0.02em] text-ds-muted mb-0.5">Domain</div>
+            <div class="font-ds-mono tabular text-ds-ink break-all" data-order-domain>{order.storefrontHost || '-'}</div>
+          </div>
+          <div class="md:col-span-2">
+            <div class="text-[11.5px] uppercase tracking-[0.02em] text-ds-muted mb-0.5">Shipping address</div>
+            {order.shippingAddress.length > 0 ? (
+              <div class="text-ds-ink break-words" data-order-address>
+                {order.shippingAddress.map((line) => <div>{line}</div>)}
+              </div>
+            ) : (
+              <div class="text-ds-ink" data-order-address>-</div>
+            )}
+          </div>
           {order.attributionUtm.length > 0 && (
             <div class="md:col-span-2">
               <div class="text-[11.5px] uppercase tracking-[0.02em] text-ds-muted mb-1">Traffic source (UTM)</div>
@@ -187,6 +214,12 @@ const shortRef = (s: string | null) => (s ? (s.length > 14 ? s.slice(0, 14) + 'â
           <div class="text-[12.5px] text-ds-muted mt-0.5">Capture &amp; refund totals</div>
         </div>
         <div class="px-6 pb-5 grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-3 text-[13px]">
+          {paymentBadge && (
+            <div>
+              <div class="text-[11.5px] uppercase tracking-[0.02em] text-ds-muted mb-0.5">Provider</div>
+              <span class={`inline-flex items-center rounded-full border px-2 py-[3px] text-[11.5px] font-medium leading-none ${paymentBadge.badgeClass}`}>{paymentBadge.label}</span>
+            </div>
+          )}
           {payment && (
             <div>
               <div class="text-[11.5px] uppercase tracking-[0.02em] text-ds-muted mb-0.5">Method</div>
@@ -425,6 +458,15 @@ const shortRef = (s: string | null) => (s ? (s.length > 14 ? s.slice(0, 14) + 'â
 
       <div class="bg-ds-card border border-ds-line rounded-[10px] shadow-[0_1px_2px_rgba(17,24,39,.04)]">
         <div class="px-6 pt-5 pb-3">
+          <div class="text-[14px] font-semibold text-ds-ink">Tags</div>
+        </div>
+        <div class="px-6 pb-5">
+          <OrderTagsEditor client:load orderId={order.id} initial={order.tags} suggestions={tagSuggestions} />
+        </div>
+      </div>
+
+      <div class="bg-ds-card border border-ds-line rounded-[10px] shadow-[0_1px_2px_rgba(17,24,39,.04)]">
+        <div class="px-6 pt-5 pb-3">
           <div class="text-[14px] font-semibold text-ds-ink">Note</div>
         </div>
         <div class="px-6 pb-5 flex flex-col gap-2">
@@ -462,15 +504,24 @@ const shortRef = (s: string | null) => (s ? (s.length > 14 ? s.slice(0, 14) + 'â
                     <div class="text-[13px] text-ds-ink truncate min-w-0">
                       {prettyTemplateType(e.templateKey)}
                     </div>
-                    <span class={`inline-flex items-center gap-1.5 rounded-full border px-2 py-[3px] text-[11px] font-medium leading-none shrink-0 ${statusBadgeClasses(e.status)}`}>
-                      {e.status}
-                    </span>
+                    <div class="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        data-email-body-id={e.id}
+                        class="text-[12px] text-ds-accent hover:underline"
+                      >
+                        View
+                      </button>
+                      <span class={`inline-flex items-center gap-1.5 rounded-full border px-2 py-[3px] text-[11px] font-medium leading-none ${statusBadgeClasses(e.status)}`}>
+                        {e.status}
+                      </span>
+                    </div>
                   </div>
                   {e.subject && (
                     <div class="text-[11.5px] text-ds-muted font-ds-mono tabular truncate" title={e.subject}>{e.subject}</div>
                   )}
                   <div class="text-[11px] text-ds-faint mt-0.5 font-ds-mono tabular">
-                    to {e.recipient} Â· <span title={`${formatDateTimeInTimezone(e.createdAt, tz)} ${timezoneLabel(tz)}`}>{relativeTime(e.createdAt, now)}</span>
+                    to {e.recipient}{e.senderHost && <> Â· from {e.senderHost}</>} Â· <span title={`${formatDateTimeInTimezone(e.createdAt, tz)} ${timezoneLabel(tz)}`}>{relativeTime(e.createdAt, now)}</span>
                   </div>
                   {e.lastError && (
                     <div class="text-[11px] text-ds-bad truncate mt-0.5" title={e.lastError}>{e.lastError}</div>
@@ -523,11 +574,14 @@ const shortRef = (s: string | null) => (s ? (s.length > 14 ? s.slice(0, 14) + 'â
         trackingCarrier={order.trackingCarrier}
         trackingNumber={order.trackingNumber}
         backendOrderRef={order.backendOrderRef}
+        facts={orderFacts}
       />
     </div>
   </div>
 
   <div id="order-actions" data-order-id={order.id} hidden></div>
+
+  <EmailBodyDrawer client:load />
 
   <script>
     import '../../scripts/order-actions';

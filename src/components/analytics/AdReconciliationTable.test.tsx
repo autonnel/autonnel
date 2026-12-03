@@ -14,6 +14,7 @@ function baseRow(overrides: Partial<ReconciliationRowVM> = {}): ReconciliationRo
     accountTimezone: 'UTC',
     siteTimezone: 'UTC',
     timezoneAligned: true,
+    spendRecut: false,
     spendMinor: 100000,
     impressions: 5000,
     linkClicks: 250,
@@ -28,6 +29,10 @@ function baseRow(overrides: Partial<ReconciliationRowVM> = {}): ReconciliationRo
     revenueDiff: computeDiff({ metric: 'revenueMinor', platform: 400000, onsite: 390000 }),
     clicksDiff: computeDiff({ metric: 'clicks', platform: 250, onsite: 280 }),
     onsiteClicks: 280,
+    onsitePreview: 300,
+    onsitePromote: 120,
+    paymentAttempts: 24,
+    paymentSucceeded: 18,
     reasons: [],
     creatives: [],
     ...overrides,
@@ -45,11 +50,6 @@ describe('AdReconciliationTable', () => {
     expect(screen.getByText('Glow Funnel')).toBeTruthy();
     expect(screen.getByText('META')).toBeTruthy();
     expect(screen.getByText('act_1')).toBeTruthy();
-  });
-
-  it('renders a not-compared note when the platform reports no checkout starts', () => {
-    render(<AdReconciliationTable rows={[baseRow({ platformCheckoutInit: null, checkoutInitDiff: null })]} currency="USD" />);
-    expect(screen.getAllByText('Not compared').length).toBeGreaterThan(0);
   });
 
   it('shows a timezone badge only when the account zone differs from the site zone', () => {
@@ -73,6 +73,24 @@ describe('AdReconciliationTable', () => {
     const wrapper = badge.closest('span[title]');
     expect(wrapper?.getAttribute('title')).toContain('3 conversion postback(s) failed');
     expect(wrapper?.getAttribute('title')).toContain('Platform attribution windows');
+  });
+
+  it('shows each landing step with its share of the previous step and the payment success rate', () => {
+    render(<AdReconciliationTable rows={[baseRow()]} currency="USD" />);
+    expect(screen.getByText('300')).toBeTruthy();
+    expect(screen.getByText('120')).toBeTruthy();
+    expect(screen.getByText('40%')).toBeTruthy();
+    expect(screen.getByText('55')).toBeTruthy();
+    expect(screen.getByText('46%')).toBeTruthy();
+    expect(screen.getByText('platform 60')).toBeTruthy();
+    expect(screen.getByText('75%')).toBeTruthy();
+    expect(screen.getByText('18 / 24')).toBeTruthy();
+  });
+
+  it('measures checkout against Preview when the funnel has no Promote step', () => {
+    render(<AdReconciliationTable rows={[baseRow({ onsitePromote: null, platformCheckoutInit: null, checkoutInitDiff: null })]} currency="USD" />);
+    expect(screen.getByText('18%')).toBeTruthy();
+    expect(screen.queryByText(/^platform /)).toBeNull();
   });
 
   it('renders "Not compared" instead of a diff when revenueDiff is null (REVENUE_CURRENCY_UNAVAILABLE)', () => {

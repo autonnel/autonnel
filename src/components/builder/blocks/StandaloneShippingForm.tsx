@@ -1,16 +1,37 @@
 import React, { useEffect, useState } from 'react';
 import { createColorField } from '../ColorField';
 import { createTextField, scaledFontSize, type TextFieldValue } from '../TextField';
-import { SectionTitle, titleIconField, type TitleIconType } from '../SectionTitle';
-import { useTranslation } from '../LanguageContext';
+import { SectionTitle, type TitleIconType } from '../SectionTitle';
+import { useLanguage, useTranslation } from '../LanguageContext';
+import {
+  addressRequiredFields,
+  addressRequirementDefaults,
+  addressRequirementFields,
+  allowedCountriesField,
+  useRequiredCheckoutFields,
+  type AddressRequirementProps,
+} from './checkout-field-requirements';
+import { PlacesAddressInput } from './PlacesAddressInput';
+import type { FilledAddress } from './places-autocomplete';
+import {
+  countryOptions,
+  defaultCountry,
+  formatPostalCode,
+  parseAllowedCountries,
+  regionRule,
+  requiredForCountry,
+} from './address-countries';
 
-export interface StandaloneShippingFormProps {
+export interface StandaloneShippingFormProps extends AddressRequirementProps {
   sectionTitle?: string | TextFieldValue;
   titleIcon?: TitleIconType;
   type?: 'shipping' | 'billing' | 'both';
   backgroundColor?: string;
   borderColor?: string;
   padding?: number;
+  // Comma-separated ISO country codes; empty offers the default list.
+  allowedCountries?: string;
+  puck?: { isEditing?: boolean };
 }
 
 interface AddressData {
@@ -22,103 +43,19 @@ interface AddressData {
   country: string;
 }
 
-type Option = { code: string; name: string };
-
-const COUNTRIES: Option[] = [
-  ['US', 'United States'],
-  ['CA', 'Canada'],
-  ['GB', 'United Kingdom'],
-  ['AU', 'Australia'],
-  ['DE', 'Germany'],
-  ['FR', 'France'],
-  ['IT', 'Italy'],
-  ['ES', 'Spain'],
-  ['NL', 'Netherlands'],
-  ['BE', 'Belgium'],
-  ['AT', 'Austria'],
-  ['CH', 'Switzerland'],
-  ['SE', 'Sweden'],
-  ['NO', 'Norway'],
-  ['DK', 'Denmark'],
-  ['FI', 'Finland'],
-  ['IE', 'Ireland'],
-  ['NZ', 'New Zealand'],
-  ['JP', 'Japan'],
-  ['SG', 'Singapore'],
-  ['HK', 'Hong Kong'],
-  ['MX', 'Mexico'],
-  ['BR', 'Brazil'],
-].map(([code, name]) => ({ code, name }));
-
-const US_STATES: Option[] = [
-  ['AL', 'Alabama'],
-  ['AK', 'Alaska'],
-  ['AZ', 'Arizona'],
-  ['AR', 'Arkansas'],
-  ['CA', 'California'],
-  ['CO', 'Colorado'],
-  ['CT', 'Connecticut'],
-  ['DE', 'Delaware'],
-  ['FL', 'Florida'],
-  ['GA', 'Georgia'],
-  ['HI', 'Hawaii'],
-  ['ID', 'Idaho'],
-  ['IL', 'Illinois'],
-  ['IN', 'Indiana'],
-  ['IA', 'Iowa'],
-  ['KS', 'Kansas'],
-  ['KY', 'Kentucky'],
-  ['LA', 'Louisiana'],
-  ['ME', 'Maine'],
-  ['MD', 'Maryland'],
-  ['MA', 'Massachusetts'],
-  ['MI', 'Michigan'],
-  ['MN', 'Minnesota'],
-  ['MS', 'Mississippi'],
-  ['MO', 'Missouri'],
-  ['MT', 'Montana'],
-  ['NE', 'Nebraska'],
-  ['NV', 'Nevada'],
-  ['NH', 'New Hampshire'],
-  ['NJ', 'New Jersey'],
-  ['NM', 'New Mexico'],
-  ['NY', 'New York'],
-  ['NC', 'North Carolina'],
-  ['ND', 'North Dakota'],
-  ['OH', 'Ohio'],
-  ['OK', 'Oklahoma'],
-  ['OR', 'Oregon'],
-  ['PA', 'Pennsylvania'],
-  ['RI', 'Rhode Island'],
-  ['SC', 'South Carolina'],
-  ['SD', 'South Dakota'],
-  ['TN', 'Tennessee'],
-  ['TX', 'Texas'],
-  ['UT', 'Utah'],
-  ['VT', 'Vermont'],
-  ['VA', 'Virginia'],
-  ['WA', 'Washington'],
-  ['WV', 'West Virginia'],
-  ['WI', 'Wisconsin'],
-  ['WY', 'Wyoming'],
-  ['DC', 'District of Columbia'],
-].map(([code, name]) => ({ code, name }));
-
 const PO_BOX_REGEX =
   /(?:^|\s|,)(?:p\.?\s*o\.?\s*box|p\.?\s*o\.?\s*b\.?(?:\s|$|[0-9#])|post\s+office\s+box)/i;
-
-const REQUIRED_FIELDS = ['address1', 'city', 'postalCode'] as const;
 
 const DANGER = '#ef4444';
 const INK = '#333333';
 
-const blankAddress = (): AddressData => ({
+const blankAddress = (country: string): AddressData => ({
   address1: '',
   address2: '',
   city: '',
   state: '',
   postalCode: '',
-  country: 'US',
+  country,
 });
 
 const withAlpha = (set: Set<string>, key: string, add: boolean): Set<string> => {
@@ -138,16 +75,29 @@ const focusByName = (name: string) => {
 export function StandaloneShippingForm(props: StandaloneShippingFormProps) {
   const {
     sectionTitle = { text: 'Shipping Address', color: INK, fontSize: 15 },
-    titleIcon = 'none',
     type = 'shipping',
     backgroundColor = '#ffffff',
     borderColor = '#cccccc',
     padding = 24,
   } = props;
-
   const t = useTranslation();
-  const [shipping, setShipping] = useState<AddressData>(blankAddress);
-  const [billing, setBilling] = useState<AddressData>(blankAddress);
+  const language = useLanguage();
+  const allowed = parseAllowedCountries(props.allowedCountries);
+  const countries = countryOptions(language, allowed);
+  const fallbackCountry = defaultCountry(language, allowed);
+  const [shipping, setShipping] = useState<AddressData>(() => blankAddress(fallbackCountry));
+  const [billing, setBilling] = useState<AddressData>(() => blankAddress(fallbackCountry));
+
+  const requiredFields = requiredForCountry(addressRequiredFields(props), shipping.country);
+  useRequiredCheckoutFields(requiredFields);
+
+  const countryKey = countries.map((c) => c.value).join(',');
+  useEffect(() => {
+    const keep = (prev: AddressData) =>
+      countries.some((c) => c.value === prev.country) ? prev : { ...prev, country: fallbackCountry, state: '' };
+    setShipping(keep);
+    setBilling(keep);
+  }, [countryKey, fallbackCountry]);
   const [reuseShipping, setReuseShipping] = useState(true);
   const [errors, setErrors] = useState<Set<string>>(new Set());
   const [poBoxHits, setPoBoxHits] = useState<Set<string>>(new Set());
@@ -160,8 +110,8 @@ export function StandaloneShippingForm(props: StandaloneShippingFormProps) {
       if (detail.poBox) {
         found.add('address1');
       } else {
-        REQUIRED_FIELDS.forEach((field) => {
-          if (!String(shipping[field] ?? '').trim()) found.add(field);
+        requiredFields.forEach((field) => {
+          if (!String(shipping[field as keyof AddressData] ?? '').trim()) found.add(field);
         });
       }
 
@@ -177,7 +127,7 @@ export function StandaloneShippingForm(props: StandaloneShippingFormProps) {
     const evt = 'autonnel:formValidationError';
     window.addEventListener(evt, onValidationError);
     return () => window.removeEventListener(evt, onValidationError);
-  }, [shipping]);
+  }, [shipping, requiredFields.join(',')]);
 
   useEffect(() => {
     const billingPayload =
@@ -203,13 +153,30 @@ export function StandaloneShippingForm(props: StandaloneShippingFormProps) {
     setErrors((prev) => (prev.has(name) ? withAlpha(prev, name, false) : prev));
 
     if (name === 'address1' || name === 'address2') {
-      const isPoBox = PO_BOX_REGEX.test(value);
-      console.log('[StandaloneShippingForm] PO box check', { name, value, isPoBox });
-      setPoBoxHits((prev) => withAlpha(prev, name, isPoBox));
+      setPoBoxHits((prev) => withAlpha(prev, name, PO_BOX_REGEX.test(value)));
     }
 
     const apply = forBilling ? setBilling : setShipping;
-    apply((prev) => ({ ...prev, [name]: value }));
+    apply((prev) => (name === 'country' ? { ...prev, country: value, state: '' } : { ...prev, [name]: value }));
+  };
+
+  const normalizePostal = (forBilling: boolean) => {
+    const apply = forBilling ? setBilling : setShipping;
+    apply((prev) => {
+      const postalCode = formatPostalCode(prev.country, prev.postalCode);
+      return postalCode === prev.postalCode ? prev : { ...prev, postalCode };
+    });
+  };
+
+  const fillAddress = (filled: FilledAddress, forBilling: boolean) => {
+    setErrors((prev) => {
+      const next = new Set(prev);
+      for (const [name, value] of Object.entries(filled)) if (value) next.delete(name);
+      return next;
+    });
+    setPoBoxHits((prev) => withAlpha(prev, 'address1', PO_BOX_REGEX.test(filled.address1)));
+    const apply = forBilling ? setBilling : setShipping;
+    apply((prev) => ({ ...prev, ...filled }));
   };
 
   const baseInput: React.CSSProperties = {
@@ -250,20 +217,27 @@ export function StandaloneShippingForm(props: StandaloneShippingFormProps) {
 
   const fieldError = (message: string) => <p style={errorText}>{message}</p>;
 
+  const stateRequired = (country: string) => {
+    const rule = regionRule(country);
+    if (rule.kind === 'none') return false;
+    return rule.kind === 'select' && rule.required === true ? true : requiredFields.includes('state');
+  };
+
   const stateControl = (data: AddressData, onChange: AddressHandler) => {
-    if (data.country === 'US') {
+    const rule = regionRule(data.country);
+    if (rule.kind === 'select') {
       return (
         <select
           name="state"
           value={data.state}
           onChange={onChange}
-          required
-          style={baseInput}
+          required={stateRequired(data.country)}
+          style={requiredInput('state')}
         >
-          <option value="">{t('address.selectState')}</option>
-          {US_STATES.map((s) => (
-            <option key={s.code} value={s.code}>
-              {s.name}
+          <option value="">{t(rule.promptKey)}</option>
+          {rule.options.map((s) => (
+            <option key={s.value} value={s.value}>
+              {s.label}
             </option>
           ))}
         </select>
@@ -276,12 +250,13 @@ export function StandaloneShippingForm(props: StandaloneShippingFormProps) {
         value={data.state}
         onChange={onChange}
         placeholder={t('address.stateProvince')}
-        style={baseInput}
+        required={stateRequired(data.country)}
+        style={requiredInput('state')}
       />
     );
   };
 
-  const addressFields = (data: AddressData, onChange: AddressHandler) => {
+  const addressFields = (data: AddressData, onChange: AddressHandler, forBilling: boolean) => {
     const a1HasPoBox = poBoxHits.has('address1');
     const a2HasPoBox = poBoxHits.has('address2');
     const poBoxMessage = t('validation.poBoxNotAllowed');
@@ -291,14 +266,19 @@ export function StandaloneShippingForm(props: StandaloneShippingFormProps) {
       <>
         <div style={{ marginBottom: 12 }}>
           <label style={labelText}>{t('address.streetLabel')}</label>
-          <input
-            type="text"
-            name="address1"
+          <PlacesAddressInput
             value={data.address1}
+            country={data.country}
+            enabled={!props.puck?.isEditing}
+            borderColor={borderColor}
             onChange={onChange}
-            placeholder={t('address.streetPlaceholder')}
-            required
-            style={requiredInput('address1')}
+            onFill={(filled) => fillAddress(filled, forBilling)}
+            inputProps={{
+              name: 'address1',
+              placeholder: t('address.streetPlaceholder'),
+              required: true,
+              style: requiredInput('address1'),
+            }}
           />
           {a1HasPoBox && fieldError(poBoxMessage)}
           {errors.has('address1') && !a1HasPoBox && fieldError(requiredMessage)}
@@ -326,15 +306,18 @@ export function StandaloneShippingForm(props: StandaloneShippingFormProps) {
               value={data.city}
               onChange={onChange}
               placeholder={t('address.cityPlaceholder')}
-              required
+              required={requiredFields.includes('city')}
               style={requiredInput('city')}
             />
             {errors.has('city') && fieldError(requiredMessage)}
           </div>
-          <div>
-            <label style={labelText}>{t('address.stateLabel')}</label>
-            {stateControl(data, onChange)}
-          </div>
+          {regionRule(data.country).kind !== 'none' && (
+            <div>
+              <label style={labelText}>{t(regionLabelKey(data.country))}</label>
+              {stateControl(data, onChange)}
+              {errors.has('state') && fieldError(requiredMessage)}
+            </div>
+          )}
         </div>
 
         <div className="autonnel-form-grid-2">
@@ -345,8 +328,9 @@ export function StandaloneShippingForm(props: StandaloneShippingFormProps) {
               name="postalCode"
               value={data.postalCode}
               onChange={onChange}
+              onBlur={() => normalizePostal(forBilling)}
               placeholder={t('address.zipPlaceholder')}
-              required
+              required={requiredFields.includes('postalCode')}
               style={requiredInput('postalCode')}
             />
             {errors.has('postalCode') && fieldError(requiredMessage)}
@@ -360,9 +344,9 @@ export function StandaloneShippingForm(props: StandaloneShippingFormProps) {
               required
               style={baseInput}
             >
-              {COUNTRIES.map((c) => (
-                <option key={c.code} value={c.code}>
-                  {c.name}
+              {countries.map((c) => (
+                <option key={c.value} value={c.value}>
+                  {c.label}
                 </option>
               ))}
             </select>
@@ -388,11 +372,11 @@ export function StandaloneShippingForm(props: StandaloneShippingFormProps) {
             borderBottom: '1px solid ' + borderColor,
           }}
         >
-          <SectionTitle title={sectionTitle} titleIcon={titleIcon} marginBottom={0} />
+          <SectionTitle title={sectionTitle} marginBottom={0} />
         </div>
       )}
 
-      {addressFields(shipping, (e) => editField(e, false))}
+      {addressFields(shipping, (e) => editField(e, false), false)}
 
       {showBilling && (
         <div style={{ marginTop: 16 }}>
@@ -440,13 +424,18 @@ export function StandaloneShippingForm(props: StandaloneShippingFormProps) {
               >
                 {t('address.billingAddress')}
               </span>
-              {addressFields(billing, (e) => editField(e, true))}
+              {addressFields(billing, (e) => editField(e, true), true)}
             </div>
           )}
         </div>
       )}
     </div>
   );
+}
+
+function regionLabelKey(country: string) {
+  const rule = regionRule(country);
+  return rule.kind === 'select' ? rule.labelKey : 'address.stateLabel';
 }
 
 type AddressHandler = (
@@ -461,7 +450,6 @@ export const StandaloneShippingFormConfig = {
       defaultColor: '#333333',
       defaultFontSize: 15,
     }),
-    titleIcon: titleIconField,
     type: {
       type: 'radio' as const,
       label: 'Address Type',
@@ -474,14 +462,16 @@ export const StandaloneShippingFormConfig = {
     backgroundColor: createColorField({ label: 'Background Color' }),
     borderColor: createColorField({ label: 'Border Color' }),
     padding: { type: 'number' as const, label: 'Padding', min: 0, max: 64 },
+    ...addressRequirementFields,
+    allowedCountries: allowedCountriesField,
   },
   defaultProps: {
     sectionTitle: { text: 'Shipping Address', color: '#333333', fontSize: 15 },
-    titleIcon: 'none',
     type: 'shipping',
     backgroundColor: '#ffffff',
     borderColor: '#cccccc',
     padding: 24,
+    ...addressRequirementDefaults,
   },
   render: StandaloneShippingForm,
 };

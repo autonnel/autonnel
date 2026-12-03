@@ -62,6 +62,33 @@ describe('ProcessDueTouchService (H3)', () => {
     expect(res.processed).toBe(1);
   });
 
+  it('skips the touch and keeps the attempt active when there is no resume url', async () => {
+    const d = deps({ resume: { buildResumeLink: vi.fn().mockResolvedValue(null) } });
+    const res = await svcFrom(d).processDueBatch(50);
+    expect(d.messaging.sendTouch).not.toHaveBeenCalled();
+    expect(d.events.publish).not.toHaveBeenCalled();
+    const saved = d.attemptRepo.save.mock.calls[0][0];
+    expect(saved.status.value).toBe('active');
+    expect(saved.touches).toHaveLength(0);
+    expect(res.processed).toBe(1);
+  });
+
+  it('goes cold instead of retrying when the skip happens past the recall window', async () => {
+    const attempt = makeAttempt();
+    (attempt as any).enrolledAt = new Date('2026-05-01T00:00:00Z');
+    const d = deps({
+      resume: { buildResumeLink: vi.fn().mockResolvedValue(null) },
+      attemptRepo: { claimDueBatch: vi.fn().mockResolvedValue([attempt]), save: vi.fn().mockImplementation(async (a) => a) },
+      appConfig: { getRecallConfig: vi.fn().mockResolvedValue({ enabled: true, quietHours: null, attributionWindowHours: 48 }) },
+    });
+    const svc = svcFrom(d);
+    const fire = (svc as any).fire.bind(svc);
+    await fire(attempt, campaign.steps[0], 0, new Date('2026-06-04T10:00:00Z'), (attempt as any).enrolledAt, 168);
+    expect(d.messaging.sendTouch).not.toHaveBeenCalled();
+    expect(attempt.status.value).toBe('cold');
+    expect(d.events.publish).toHaveBeenCalledWith({ type: 'RecallAttemptCold', payload: { checkoutRef: 'sess_1' } });
+  });
+
   it('H3: paid wins the race — does NOT send, suppresses the attempt', async () => {
     const d = deps({ paymentStatus: { getStatus: vi.fn().mockResolvedValue({ paid: true, voided: false }) } });
     await svcFrom(d).processDueBatch(50);

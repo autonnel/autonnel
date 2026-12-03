@@ -40,7 +40,7 @@ export const POST: APIRoute = async ({ request, locals }) => {
         }
         return json({ success: true, status: 'succeeded', orderId, redirectUrl: '' });
       }
-      return json({ success: false, error: result.error, orderId });
+      return json({ success: false, error: result.error, orderId, ...(result.message ? { message: result.message } : {}), ...(result.previousOrderUrl ? { previousOrderUrl: result.previousOrderUrl } : {}) });
     } catch (err) {
       logger.error('PayPal capture failed', { error: err, orderId });
       return json({ success: false, error: 'payment_error', orderId });

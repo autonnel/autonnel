@@ -30,4 +30,12 @@ describe("CommerceGatewayFulfillmentReader", () => {
     expect(out.status).toBe(FulfillmentStatus.UNKNOWN);
     expect(out.tracking).toBeUndefined();
   });
+
+  it("passes the backend order number through", async () => {
+    const reader = new CommerceGatewayFulfillmentReader({
+      readFulfillmentStatus: async () => ({ status: "unfulfilled" }),
+      readOrderNumber: async (ref: string) => (ref === "gid://o/3" ? "1015" : null),
+    });
+    expect(await reader.readOrderNumber("gid://o/3")).toBe("1015");
+  });
 });

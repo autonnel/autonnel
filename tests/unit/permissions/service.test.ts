@@ -112,15 +112,18 @@ describe('permissions/service — admin access', () => {
 describe('permissions/service — navigation derivation', () => {
   it('deriveAccessibleNavIds returns nav ids for which any feature is present', () => {
     const nav = deriveAccessibleNavIds([FEATURES.PAGES, FEATURES.ORDERS], 'u');
-    expect(nav).toContain('pages');
-    expect(nav).toContain('orders');
-    expect(nav).not.toContain('funnels');
+    expect(nav).toContain('funnels.pages');
+    expect(nav).toContain('funnels');
+    expect(nav).toContain('orders.orders');
+    expect(nav).not.toContain('funnels.funnels');
+    expect(nav).not.toContain('overview');
   });
 
-  it('deriveAccessibleNavIds appends "permissions" when user is an admin', () => {
+  it('deriveAccessibleNavIds shows Roles & Permissions to env-listed admins', () => {
     env.PERMISSIONS_ADMIN_USER_IDS = 'u_admin';
     const nav = deriveAccessibleNavIds([FEATURES.PAGES], 'u_admin');
-    expect(nav).toContain('permissions');
+    expect(nav).toContain('settings.permissions');
+    expect(nav).toContain('settings');
   });
 
   it('getAccessibleNavIds and getNavMenuForUser delegate to deriveAccessibleNavIds', async () => {
@@ -130,6 +133,6 @@ describe('permissions/service — navigation derivation', () => {
     const a = await getAccessibleNavIds('u1');
     const b = await getNavMenuForUser('u1');
     expect(a).toEqual(b);
-    expect(a).toContain('pages');
+    expect(a).toContain('funnels.pages');
   });
 });

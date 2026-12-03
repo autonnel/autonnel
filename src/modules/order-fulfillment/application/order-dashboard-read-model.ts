@@ -11,6 +11,10 @@ export interface OrderListFilters {
   search?: string;
   dateFrom?: string;
   dateTo?: string;
+  // Storefront host the checkout was submitted on (attribution.storefrontHost).
+  domain?: string;
+  paymentProvider?: string;
+  tags?: string[];
 }
 
 export interface OrderListItem {
@@ -23,6 +27,9 @@ export interface OrderListItem {
   customerEmail: string;
   customerName: string | null;
   trackingNumber: string | null;
+  storefrontHost: string | null;
+  paymentProvider: string | null;
+  tags: string[];
   createdAt: string;
 }
 
@@ -65,7 +72,13 @@ export interface OrderEmailView {
   status: string;
   attemptCount: number;
   lastError: string | null;
+  senderHost: string | null;
   createdAt: string;
+}
+
+export interface OrderEmailBodyView extends OrderEmailView {
+  html: string | null;
+  text: string | null;
 }
 
 export interface OrderDetailView {
@@ -85,7 +98,15 @@ export interface OrderDetailView {
   trackingUrl: string | null;
   backendOrderRef: string | null;
   note: string | null;
-  attribution: { firstSeenUrl?: string; sessionId?: string; visitorId?: string } | null;
+  attribution: {
+    firstSeenUrl?: string;
+    sessionId?: string;
+    visitorId?: string;
+    storefrontHost?: string;
+  } | null;
+  storefrontHost: string | null;
+  paymentProvider: string | null;
+  tags: string[];
   contactChannel: string | null;
   contactNormalized: string | null;
   hashedIdentity: string | null;
@@ -125,8 +146,32 @@ export interface OrderEmailMonitorPage {
 
 export interface OrderEmailMonitorReadPort {
   list(input: { page: number; limit: number }): Promise<OrderEmailMonitorPage>;
+  body(id: string): Promise<OrderEmailBodyView | null>;
 }
 
 export interface OrderTransactionReadPort {
   byParent(parentTransactionId: string): Promise<OrderRefundView[]>;
+}
+
+// Orders created before storefrontHost was recorded fall back to the host of the entry URL.
+export function orderStorefrontHost(
+  attribution: { storefrontHost?: unknown; firstSeenUrl?: unknown } | null | undefined,
+): string | null {
+  if (!attribution) return null;
+  if (typeof attribution.storefrontHost === "string" && attribution.storefrontHost) {
+    return attribution.storefrontHost.toLowerCase();
+  }
+  if (typeof attribution.firstSeenUrl === "string" && attribution.firstSeenUrl) {
+    try {
+      return new URL(attribution.firstSeenUrl).hostname.toLowerCase() || null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export function normalizeDomainFilter(value: string | null | undefined): string | undefined {
+  const host = (value ?? "").trim().toLowerCase();
+  return host || undefined;
 }

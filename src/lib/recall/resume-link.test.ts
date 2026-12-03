@@ -17,11 +17,6 @@ describe('assembleResumeUrl', () => {
     const url = assembleResumeUrl({ host: 'localhost:4591', funnelId: 'fn1', checkoutStepSlug: 'buy', visitorId: null });
     expect(url).toBe('http://localhost:4591/n/fn1/buy');
   });
-
-  it('falls back to a relative path when no host is resolved', () => {
-    const url = assembleResumeUrl({ host: null, funnelId: 'fn1', checkoutStepSlug: 'buy', visitorId: 'v', coupon: 'C' });
-    expect(url).toBe('/n/fn1/buy?anid=v&coupon=C');
-  });
 });
 
 describe('buildRecallResumeUrl', () => {
@@ -41,22 +36,71 @@ describe('buildRecallResumeUrl', () => {
     userActivityEvent: activity('fn1', null),
     funnel: { findUnique: vi.fn(async () => ({ steps: [{ stepSlug: 'lp', pageId: 'p_lp' }, { stepSlug: 'buy', pageId: 'p_co' }] })) },
     page: { findMany: vi.fn(async () => [{ id: 'p_lp', type: 'LANDING' }, { id: 'p_co', type: 'CHECKOUT' }]) },
-    domain: { findFirst: vi.fn(async () => ({ host: 'shop.example.com' })) },
+    pageDomain: { findMany: vi.fn(async () => [{ createdAt: new Date(1), isDefault: false, domain: { id: 'd1', host: 'shop.example.com', isPrimary: false } }]) },
     ...over,
   });
 
-  it('resolves saleRef -> visitorId -> funnel checkout step and includes coupon (primary-domain fallback)', async () => {
+  it('resolves saleRef -> visitorId -> funnel checkout step and includes coupon (checkout page host fallback)', async () => {
     const url = await buildRecallResumeUrl(db(), 'sale_1', { coupon: 'SAVE10' });
     expect(url).toBe('https://shop.example.com/n/fn1/buy?anid=vis_1&coupon=SAVE10');
   });
 
-  it('prefers the entry host from the first activity event over the primary domain', async () => {
+  it('prefers the entry host from the first activity event over the checkout page host', async () => {
     const url = await buildRecallResumeUrl(
       db({ userActivityEvent: activity('fn1', 'https://entry.example.com/n/fn1/lp?x=1') }),
       'sale_1',
       { coupon: 'SAVE10' },
     );
-    expect(url).toBe('https://entry.example.com/n/fn1/buy?anid=vis_1&coupon=SAVE10');
+    expect(url).toBe('https://entry.example.com/n/fn1/buy?x=1&anid=vis_1&coupon=SAVE10');
+  });
+
+  it('carries the landing click ids and UTMs, but not identity, operator or old coupon params', async () => {
+    const url = await buildRecallResumeUrl(
+      db({ userActivityEvent: activity('fn1', 'https://entry.example.com/n/fn1/lp?fbclid=F1&utm_source=fb&anid=old&goid=g&_ad=40&_ab=1&coupon=OLD') }),
+      'sale_1',
+      { coupon: 'SAVE10' },
+    );
+    expect(url).toBe('https://entry.example.com/n/fn1/buy?fbclid=F1&utm_source=fb&anid=vis_1&coupon=SAVE10');
+  });
+
+  it('resolves an unpaid checkout (no Order yet) from the PaymentIntent snapshot by session id', async () => {
+    const intentFind = vi.fn(async () => ({ checkoutSnapshot: { visitorId: 'vis_9', funnelId: 'fn1', host: 'shop-c.example.com' } }));
+    const url = await buildRecallResumeUrl(
+      db({
+        order: { findFirst: vi.fn(async () => null) },
+        paymentIntent: { findFirst: intentFind },
+        userActivityEvent: activity(null, 'https://entry.example.com/n/fn1/lp?gclid=G1'),
+      }),
+      'sess_1',
+    );
+    expect(url).toBe('https://shop-c.example.com/n/fn1/buy?gclid=G1&anid=vis_9');
+    expect(JSON.stringify(intentFind.mock.calls[0])).toContain('sess_1');
+  });
+
+  it('prefers the order checkout host over the entry URL and the page host', async () => {
+    const url = await buildRecallResumeUrl(
+      db({
+        order: { findFirst: vi.fn(async () => ({ attribution: { visitorId: 'vis_1', storefrontHost: 'shop-b.example.com' } })) } as never,
+        userActivityEvent: activity('fn1', 'https://entry.example.com/n/fn1/lp'),
+      }),
+      'sale_1',
+    );
+    expect(url).toBe('https://shop-b.example.com/n/fn1/buy?anid=vis_1');
+  });
+
+  it('uses the checkout page host, not the tenant primary, when no entry host exists', async () => {
+    const findMany = vi.fn(async () => [
+      { createdAt: new Date(2), isDefault: false, domain: { id: 'd2', host: 'b.example.com', isPrimary: false } },
+      { createdAt: new Date(1), isDefault: false, domain: { id: 'd1', host: 'a.example.com', isPrimary: false } },
+    ]);
+    const url = await buildRecallResumeUrl(db({ pageDomain: { findMany } }), 'sale_1');
+    expect(url).toBe('https://a.example.com/n/fn1/buy?anid=vis_1');
+    expect(findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { pageId: 'p_co' } }));
+  });
+
+  it('returns null when neither an entry host nor a checkout page host exists', async () => {
+    const url = await buildRecallResumeUrl(db({ pageDomain: { findMany: vi.fn(async () => []) } }), 'sale_1');
+    expect(url).toBeNull();
   });
 
   it('returns null when the order has no visitorId', async () => {

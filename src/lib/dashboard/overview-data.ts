@@ -8,7 +8,11 @@ import {
   queryVisitorCountsByFunnel,
   queryAttributedOrders,
   queryLatestTrafficAt,
+  queryOrderRows,
+  type OrderRow,
 } from './funnel-stats-queries';
+import { formatCurrencyAmounts, revenueByCurrency, sumByCurrency } from './currency-totals';
+import type { DomainScope } from './domain-filter';
 import { conversionRate } from './analytics-helpers';
 import { makeAcquisitionAds } from '@/composition/make-acquisition-ads';
 import { createAdsDepsForRequest } from '@/composition/make-ads-deps';
@@ -31,6 +35,8 @@ export interface KeyMetric {
   value: string;
   delta: { value: string; direction: 'up' | 'down'; tone: 'ok' | 'bad' | 'muted' };
   sparkline: number[];
+  // Figures in other currencies that the headline value deliberately leaves out.
+  note?: string;
 }
 
 export interface FunnelRow {
@@ -66,12 +72,6 @@ export interface OverviewData {
   lastAnalysis: LastConversionAnalysisResult | null;
 }
 
-interface OrderKpiRow {
-  createdAt: Date;
-  status: string;
-  capturedTotal: number;
-}
-
 async function loadAdConnections(): Promise<AggregateInput['adPlatforms']> {
   try {
     const deps = await createAdsDepsForRequest();
@@ -79,7 +79,7 @@ async function loadAdConnections(): Promise<AggregateInput['adPlatforms']> {
     const connections = await ads.connectionRepo.list();
     return connections.map((c) => ({
       id: c.id,
-      name: c.externalAccountId,
+      name: c.displayName ?? c.externalAccountId,
       platform: c.platform,
       isActive: c.status === 'ACTIVE',
       credentials: {},
@@ -89,15 +89,20 @@ async function loadAdConnections(): Promise<AggregateInput['adPlatforms']> {
   }
 }
 
-export async function loadOverviewData(now: Date = new Date()): Promise<OverviewData> {
+export async function loadOverviewData(
+  now: Date = new Date(),
+  opts: { scope?: DomainScope | null } = {},
+): Promise<OverviewData> {
   const start24 = new Date(now.getTime() - DAY_MS);
   const start48 = new Date(now.getTime() - 2 * DAY_MS);
   const start7d = new Date(now.getTime() - 7 * DAY_MS);
   const db = getTenantPrisma();
+  const scope = opts.scope ?? null;
+  const host = scope?.host ?? null;
 
   const [
     orders48,
-    funnels,
+    allFunnels,
     adPlatforms,
     paymentConfigs,
     emailConfigs,
@@ -109,14 +114,7 @@ export async function loadOverviewData(now: Date = new Date()): Promise<Overview
     attributedOrders24,
     latestTrafficAt,
   ] = await dbAll([
-    () =>
-      safe(
-        db.order.findMany({
-          where: { createdAt: { gte: start48 } },
-          select: { createdAt: true, status: true, capturedTotal: true },
-        }) as Promise<OrderKpiRow[]>,
-        [],
-      ),
+    () => safe(queryOrderRows({ since: start48, host }), [] as OrderRow[]),
     () =>
       safe(
         db.funnel.findMany({
@@ -129,14 +127,17 @@ export async function loadOverviewData(now: Date = new Date()): Promise<Overview
     () =>
       safe(
         (async () => {
-          const { listPaymentProviders, getPaymentProviderEntryWithCredentials } =
-            await import('@/lib/config/payment');
-          const metas = await listPaymentProviders();
+          const { listPaymentAccounts, getPaymentAccountCredentials } = await import('@/lib/payments/accounts');
+          const accounts = await listPaymentAccounts();
           return Promise.all(
-            metas.map(async (m) => {
-              const withCreds = await getPaymentProviderEntryWithCredentials(m.provider);
-              return { id: m.id, name: m.name, provider: m.provider, isActive: m.isActive, credentials: withCreds?.credentials ?? null };
-            }),
+            accounts.map(async (a) => ({
+              id: a.id,
+              name: a.name,
+              provider: a.provider,
+              isActive: a.isActive,
+              boundDomainCount: a.boundDomains.length,
+              credentials: await getPaymentAccountCredentials(a.id),
+            })),
           );
         })() as Promise<AggregateInput['paymentConfigs']>,
         [] as AggregateInput['paymentConfigs'],
@@ -144,45 +145,47 @@ export async function loadOverviewData(now: Date = new Date()): Promise<Overview
     () =>
       safe(
         (async () => {
-          const { getEmailKvConfigWithCredentials } = await import('@/lib/config/email');
-          const cfg = await getEmailKvConfigWithCredentials();
-          return cfg
-            ? [{ id: cfg.id, name: cfg.name, provider: cfg.provider, fromEmail: cfg.fromEmail, isActive: cfg.isActive, credentials: cfg.credentials }]
-            : [];
+          const { listEmailSenders } = await import('@/lib/email/domain-transport');
+          return listEmailSenders();
         })() as Promise<AggregateInput['emailConfigs']>,
         [] as AggregateInput['emailConfigs'],
       ),
     () => safe(loadSystemActivity(now, 5), [] as ActivityEntry[]),
-    () => safe(queryVisitorCount(null, start24, now, true), 0),
-    () => safe(queryVisitorCount(null, start48, start24, true), 0),
-    () => safe(queryVisitorSparkline(null, now, 24, true), new Array<number>(24).fill(0)),
-    () => safe(queryVisitorCountsByFunnel(start24, now), []),
-    () => safe(queryAttributedOrders(null, start24), []),
-    () => safe(queryLatestTrafficAt(), null),
+    () => safe(queryVisitorCount(null, start24, now, true, null, host), 0),
+    () => safe(queryVisitorCount(null, start48, start24, true, null, host), 0),
+    () => safe(queryVisitorSparkline(null, now, 24, true, host), new Array<number>(24).fill(0)),
+    () => safe(queryVisitorCountsByFunnel(start24, now, host), []),
+    () => safe(queryAttributedOrders(null, start24, undefined, { host }), []),
+    () => safe(queryLatestTrafficAt(host), null),
   ]);
+  const scopedFunnelIds = scope ? new Set(scope.funnelIds) : null;
+  const funnels = scopedFunnelIds ? allFunnels.filter((f) => scopedFunnelIds.has(f.id)) : allFunnels;
 
   const lastAnalysis = await getLastConversionAnalysisResult().catch(() => undefined);
 
-  const recallRecovered = await loadRecallRecovered(db, start7d, now);
+  const recallRecovered = await loadRecallRecovered(db, start7d, now, host);
 
   const orders24 = orders48.filter((o) => o.createdAt.getTime() >= start24.getTime());
   const ordersPrev24 = orders48.filter((o) => o.createdAt.getTime() < start24.getTime());
   const orders24Count = orders24.length;
   const ordersPrev24Count = ordersPrev24.length;
-  const paid = (rows: OrderKpiRow[]) => rows.filter((o) => o.status === 'PAID');
-  const revenue24 = paid(orders24).reduce((sum, o) => sum + o.capturedTotal, 0) / 100;
-  const revenuePrev24 = paid(ordersPrev24).reduce((sum, o) => sum + o.capturedTotal, 0) / 100;
+  const revenue = revenueByCurrency({
+    orders: orders48
+      .filter((o) => o.status === 'PAID')
+      .map((o) => ({ currency: o.currencyCode, amountMinor: o.capturedTotal, createdAt: o.createdAt })),
+    start: start24,
+    end: now,
+    prevStart: start48,
+    prevEnd: start24,
+    bucketCount: 24,
+    bucketMs: HOUR_MS,
+  });
 
   const ordersSpark = bucketByHour(orders24.map((o) => ({ createdAt: o.createdAt })), now, 24);
-  const revenueSpark = new Array<number>(24).fill(0);
-  const startMs = now.getTime() - DAY_MS;
-  for (const o of paid(orders24)) {
-    const idx = Math.min(23, Math.max(0, Math.floor((o.createdAt.getTime() - startMs) / HOUR_MS)));
-    revenueSpark[idx] += o.capturedTotal / 100;
-  }
 
   const orderDelta = toMetricDelta(computeDelta(orders24Count, ordersPrev24Count));
-  const revDelta = toMetricDelta(computeDelta(revenue24, revenuePrev24));
+  const revDelta = toMetricDelta(computeDelta(revenue.current, revenue.previous));
+  const revenueCurrency = revenue.currency ?? 'USD';
 
   const conv24 = conversionRate(orders24Count, visits24);
   const convPrev24 = conversionRate(ordersPrev24Count, visitsPrev24);
@@ -191,7 +194,15 @@ export async function loadOverviewData(now: Date = new Date()): Promise<Overview
   const metrics = {
     orders: { label: 'Total orders (24h)', value: formatInt(orders24Count), delta: orderDelta, sparkline: ordersSpark },
     conversion: { label: 'Conversion rate (24h)', value: `${conv24.toFixed(2)}%`, delta: convDelta, sparkline: conversionSpark },
-    revenue: { label: 'Revenue (24h)', value: formatMoney(revenue24), delta: revDelta, sparkline: revenueSpark },
+    revenue: {
+      label: revenue.others.length > 0 ? `Revenue (24h) · ${revenueCurrency}` : 'Revenue (24h)',
+      value: formatMoney(revenue.current, revenueCurrency),
+      delta: revDelta,
+      sparkline: revenue.sparkline,
+      ...(revenue.others.length > 0
+        ? { note: `Also ${formatCurrencyAmounts(revenue.others, formatMoney)}, not converted` }
+        : {}),
+    },
   };
 
   const visitsByFunnel = new Map(funnelVisits.map((r) => [r.funnelId, r.visitors]));
@@ -240,6 +251,7 @@ async function loadRecallRecovered(
   db: ReturnType<typeof getTenantPrisma>,
   start7d: Date,
   now: Date,
+  host: string | null,
 ): Promise<OverviewData['recallRecovered']> {
   const recovered = await safe(
     db.recallAttempt.findMany({
@@ -254,19 +266,23 @@ async function loadRecallRecovered(
   }
 
   const refs = Array.from(new Set(recovered.map((r) => r.checkoutRef)));
-  const orders = await safe(
-    db.order.findMany({
-      where: { saleRef: { in: refs } },
-      select: { saleRef: true, capturedTotal: true },
-    }) as Promise<Array<{ saleRef: string; capturedTotal: number }>>,
-    [],
+  const orders = await safe(queryOrderRows({ saleRefs: refs, host }), [] as OrderRow[]);
+  const orderBySale = new Map(orders.map((o) => [o.saleRef, o]));
+  // A recovery with no order cannot be placed on a domain, so it only counts unfiltered.
+  const counted = host ? recovered.filter((r) => orderBySale.has(r.checkoutRef)) : recovered;
+  const amounts = sumByCurrency(
+    counted.flatMap((r) => {
+      const order = orderBySale.get(r.checkoutRef);
+      return order ? [order] : [];
+    }),
+    (o) => o.currencyCode,
+    (o) => o.capturedTotal / 100,
   );
-  const revenueBySale = new Map(orders.map((o) => [o.saleRef, o.capturedTotal]));
-  const revenue = recovered.reduce((sum, r) => sum + (revenueBySale.get(r.checkoutRef) ?? 0), 0) / 100;
 
-  const sparkline = bucketByHour(recovered.map((r) => ({ createdAt: r.updatedAt })), now, 24 * 7);
+  const sparkline = bucketByHour(counted.map((r) => ({ createdAt: r.updatedAt })), now, 24 * 7);
+  const revenue = amounts.length > 0 ? formatCurrencyAmounts(amounts, formatMoney) : formatMoney(0);
 
-  return { count: recovered.length, revenue: formatMoney(revenue), sparkline };
+  return { count: counted.length, revenue, sparkline };
 }
 
 function toMetricDelta(d: DeltaResult) {
@@ -277,7 +293,7 @@ function formatInt(n: number): string {
   return Math.round(n).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 }
 
-function formatMoney(n: number): string {
+function formatMoney(n: number, currency = 'USD'): string {
   const fixed = (Math.abs(n) >= 1000 ? Math.round(n).toString() : n.toFixed(2)).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-  return `$${fixed}`;
+  return currency === 'USD' ? `$${fixed}` : `${fixed} ${currency}`;
 }

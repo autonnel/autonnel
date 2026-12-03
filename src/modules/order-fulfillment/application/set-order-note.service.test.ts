@@ -30,6 +30,7 @@ function fakeRepo(order: Order | null) {
     findBySaleRef: async () => null,
     findById: async () => order,
     findPaidWithBackendRef: async () => ({ orders: [], nextCursor: null }),
+    recordBackendOrderNumber: async () => {},
     save: async (o) => {
       state.saved = o;
     },

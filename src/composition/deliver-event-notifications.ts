@@ -2,7 +2,8 @@ import type { DomainEventEnvelope } from '@/modules/shared-kernel/event-envelope
 import type { NotificationPairing } from '@/lib/services/notification-routing-types';
 import { dispatchSlack, dispatchWebhook, type DispatchResult } from '@/lib/services/notification-dispatcher';
 import { makeSendNotificationPort } from '@/composition/make-messaging';
-import { getNotificationsRoutes, getBrandingName } from '@/lib/config/keys';
+import { getNotificationsRoutes } from '@/lib/config/keys';
+import { resolveBrand } from '@/lib/branding/store-identity';
 import { EVENT_CATALOG_BY_ID } from '@/lib/notifications/events-catalog';
 import { catalogEventIdsForEnvelope } from '@/lib/notifications/event-source-map';
 import { MQEventType } from '@/lib/adapters/mq/types';
@@ -73,7 +74,8 @@ export interface EventNotificationDeps {
 function productionDeps(): EventNotificationDeps {
   return {
     loadRoutes: getNotificationsRoutes,
-    loadBrandName: getBrandingName,
+    // Admin alerts are deployment-wide, so they carry the primary brand.
+    loadBrandName: async () => (await resolveBrand()).storeName || null,
     async queueEmail(input) {
       const port = makeSendNotificationPort();
       for (const recipient of input.recipients) {

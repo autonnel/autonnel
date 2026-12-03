@@ -1,0 +1,108 @@
+---
+import DashboardLayout from '@/layouts/DashboardLayout.astro';
+import { RangeFormFields, WINDOW_PRESETS } from '@/components/analytics/RangeFields';
+import { checkAuth } from '@/lib/auth/middleware';
+import { userHasFeature, FEATURES } from '@/lib/rbac';
+import { parseClickIdOnly, resolveAnalyticsWindow } from '@/lib/dashboard/analytics-helpers';
+import { TIMEZONE_OPTIONS } from '@/lib/constants/timezone';
+import { getSiteTimezone } from '@/lib/config/keys';
+import { createLogger } from '@/lib/logger';
+import ClickIdFilter from '@/components/analytics/ClickIdFilter.astro';
+import PageMetricsPanel from '@/components/analytics/metrics-table/PageMetricsPanel';
+import { loadPageMetrics, type PageMetricsResult } from '@/composition/analytics/page-metrics';
+import { resolveVisibleFunnels } from '@/lib/policy/visible-funnels';
+import { emptyFunnelMetrics } from '@/lib/analytics/funnel-metrics';
+import TagFilter from '@/components/funnels/TagFilter';
+import { countTags } from '@/pages/api/funnel/tags';
+import { funnelIdsWithAnyTag, parseTagsParam } from '@/lib/funnels/tags';
+import { makeFunnelDashboard } from '@/composition/make-funnel-dashboard';
+
+const logger = createLogger('analytics:pages');
+
+const auth = await checkAuth(Astro);
+if (!auth.authenticated || !auth.user) return Astro.redirect('/login');
+if (!(await userHasFeature(auth.user.id, FEATURES.ANALYTICS))) return Astro.redirect('/');
+
+const url = new URL(Astro.request.url);
+const clickIdOnly = parseClickIdOnly(url.searchParams);
+const tags = parseTagsParam(url.searchParams.get('tags'));
+const siteTimezone = await getSiteTimezone().catch(() => undefined);
+const timeWindow = resolveAnalyticsWindow({
+  range: url.searchParams.get('range'),
+  start: url.searchParams.get('start'),
+  end: url.searchParams.get('end'),
+  tz: url.searchParams.get('tz') || siteTimezone,
+  now: new Date(),
+});
+
+let result: PageMetricsResult = { sites: [], total: emptyFunnelMetrics(), currency: 'USD', currencyIssue: false };
+let loadError = false;
+let tagOptions: Array<{ tag: string; count: number }> = [];
+let noTaggedFunnels = false;
+try {
+  const [visible, funnels] = await Promise.all([resolveVisibleFunnels({ id: auth.user.id }), makeFunnelDashboard().funnels.list()]);
+  tagOptions = countTags(funnels);
+  noTaggedFunnels = tags.length > 0 && funnelIdsWithAnyTag(funnels, tags).size === 0;
+  result = await loadPageMetrics({ start: timeWindow.start, end: timeWindow.end, clickIdOnly, visible, tags });
+} catch (error) {
+  loadError = true;
+  logger.error('page metrics failed', { error });
+}
+
+const presetRange = timeWindow.range === 'custom' ? '' : timeWindow.range;
+const customStart = timeWindow.range === 'custom' ? timeWindow.startDateStr : '';
+const customEnd = timeWindow.range === 'custom' ? timeWindow.endDateStr : '';
+---
+
+<DashboardLayout title="Page data" activeNav="analytics.pages">
+  <div class="grid grid-cols-12 gap-5">
+    <div class="col-span-12 bg-ds-card border border-ds-line rounded-[10px] shadow-[0_1px_2px_rgba(17,24,39,.04)] px-6 py-4">
+      <form method="get" action="/analytics/pages" class="flex items-end justify-between gap-4 flex-wrap">
+        <div class="flex items-end gap-3 flex-wrap">
+          <RangeFormFields
+            client:load
+            presets={WINDOW_PRESETS}
+            range={presetRange}
+            start={customStart}
+            end={customEnd}
+            timezone={{ value: timeWindow.tz, options: TIMEZONE_OPTIONS }}
+          />
+          <TagFilter client:load name="tags" options={tagOptions} value={tags} />
+          <ClickIdFilter checked={clickIdOnly} />
+          <button
+            type="submit"
+            class="inline-flex items-center justify-center font-medium rounded-[7px] h-8 px-4 text-[13px] bg-ds-ink border border-ds-ink text-ds-card hover:bg-[#1F2937]"
+          >
+            Apply
+          </button>
+        </div>
+        <div class="text-right">
+          <div class="text-[12.5px] text-ds-muted">Showing</div>
+          <div class="text-[14px] font-semibold text-ds-ink mt-0.5">
+            {clickIdOnly ? 'Click ID & non-DC traffic' : 'All traffic'} · {timeWindow.label}{tags.length > 0 && ` · Tags: ${tags.join(', ')}`}
+          </div>
+        </div>
+      </form>
+    </div>
+
+    <div class="col-span-12 bg-ds-card border border-ds-line rounded-[10px] shadow-[0_1px_2px_rgba(17,24,39,.04)] overflow-hidden">
+      {loadError ? (
+        <div class="px-6 py-10 text-center text-[13px] text-ds-muted">Could not load page data. Try again in a moment.</div>
+      ) : noTaggedFunnels ? (
+        <div class="px-6 py-10 text-center text-[13px] text-ds-muted">No funnels have these tags.</div>
+      ) : (
+        <PageMetricsPanel
+          client:load
+          sites={result.sites}
+          total={result.total}
+          currency={result.currency}
+          currencyIssue={result.currencyIssue}
+        />
+      )}
+    </div>
+    <p class="col-span-12 text-[12px] text-ds-faint">
+      Unique visitors per funnel on each storefront host. Order counts visitors who started a sale; Paid counts captured sales; countries come from the buyer's address.
+    </p>
+  </div>
+
+</DashboardLayout>

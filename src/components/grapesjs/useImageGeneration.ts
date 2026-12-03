@@ -9,6 +9,7 @@ export interface GenerateOptions {
   inputImage?: string;
   modelName?: string;
   duration?: number;
+  pageId?: string;
   signal?: AbortSignal;
   onStatus?: (status: 'enqueued' | 'polling' | 'completed' | 'error') => void;
 }
@@ -17,7 +18,7 @@ const POLL_INTERVAL_MS = 3000;
 const IMAGE_MAX_POLL_MS = 10 * 60_000;
 const VIDEO_MAX_POLL_MS = 20 * 60_000;
 
-async function postGenerate(opts: GenerateOptions): Promise<string> {
+export async function postGenerate(opts: GenerateOptions): Promise<string> {
   const res = await fetch('/api/media/generate', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -28,6 +29,7 @@ async function postGenerate(opts: GenerateOptions): Promise<string> {
       inputImage: opts.inputImage,
       modelName: opts.modelName,
       duration: opts.duration,
+      pageId: opts.pageId,
     }),
     signal: opts.signal,
   });

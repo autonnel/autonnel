@@ -42,6 +42,7 @@ export function makePlatform(locals?: { cfContext?: { waitUntil(p: Promise<unkno
   const pollPendingJobs = new PollPendingJobsService(jobRepo, runJob, { batchSize: 50, leaseMs: 30_000 }, runWithTenant);
   const getEffectiveConfig = new GetEffectiveConfigService(configRepo, env, tenantPort);
   const setConfig = new SetConfigService(configRepo, tenantPort);
+  const readConfigEntry = (configKey: string) => configRepo.get(tenantPort.current(), configKey);
 
-  return { enqueueJob, runJob, pollPendingJobs, getEffectiveConfig, setConfig, eventPublisher, handlerRegistry, hookRegistry, mcpServer };
+  return { enqueueJob, runJob, pollPendingJobs, getEffectiveConfig, setConfig, readConfigEntry, eventPublisher, handlerRegistry, hookRegistry, mcpServer };
 }

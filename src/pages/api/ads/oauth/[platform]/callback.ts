@@ -1,5 +1,4 @@
 import type { APIRoute } from 'astro';
-import { requireFeature, getPrincipal, ForbiddenError } from '@/modules/identity/published/principal';
 import { makeAcquisitionAds } from '@/composition/make-acquisition-ads';
 import { createAdsDepsForRequest } from '@/composition/make-ads-deps';
 import { OAuthStateError } from '@/lib/auth/oauth-state';
@@ -7,26 +6,22 @@ import { NoAdAccountsDiscoveredError } from '@/modules/acquisition-ads/domain/er
 import { createLogger } from '@/lib/logger';
 import { triggerFirstConnectBackfill } from '@/composition/trigger-ad-insights-backfill';
 import { unsupportedAdsOAuthPlatform } from './_supported';
-import { forbiddenJson } from './_forbidden';
+import { adsConnectForbidden } from './_forbidden';
+import { adsOAuthReturnCookie, adsOAuthReturnPath, readAdsOAuthReturnCookie } from '@/lib/dashboard/ads-oauth';
 
 const logger = createLogger('AdsOAuthCallback');
 
-function redirectToSettings(params: Record<string, string>): Response {
-  const query = new URLSearchParams(params).toString();
-  return new Response(null, { status: 302, headers: { Location: `/settings/ads?${query}` } });
-}
 
 export const GET: APIRoute = async ({ params, request, url, locals }) => {
-  // Not defineRoute (this route redirects to /settings/ads on every other error path), so
-  // requireFeature's ForbiddenError must be caught here explicitly -- otherwise an unauthenticated
-  // or unauthorized request crashes with a raw 500 instead of the 401/403 every other ads endpoint
-  // returns.
-  try {
-    requireFeature('SETTINGS_ADS');
-  } catch (err) {
-    if (err instanceof ForbiddenError) return forbiddenJson(getPrincipal() ? 403 : 401);
-    throw err;
-  }
+  const forbidden = adsConnectForbidden();
+  if (forbidden) return forbidden;
+  const returnPath = adsOAuthReturnPath(readAdsOAuthReturnCookie(request));
+  const redirectToSettings = (query: Record<string, string>): Response =>
+    new Response(null, {
+      status: 302,
+      headers: { Location: `${returnPath}?${new URLSearchParams(query)}`, 'Set-Cookie': adsOAuthReturnCookie(null) },
+    });
+
   const platform = String(params.platform ?? '');
   const unsupported = unsupportedAdsOAuthPlatform(platform);
   if (unsupported) return unsupported;

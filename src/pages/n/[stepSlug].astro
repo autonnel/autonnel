@@ -1,4 +1,5 @@
 ---
+import { requestHost } from '@/lib/branding/domain-identity';
 import { renderStepForRequest } from '@/composition/render-funnel-step';
 import CheckoutIsland from '@/components/storefront/CheckoutIsland.tsx';
 import { resolvePageLanguage } from '@/lib/i18n/format-money';
@@ -10,7 +11,7 @@ const stepSlug = Astro.params.stepSlug!;
 const cookieHeader = Astro.request.headers.get('cookie');
 let result;
 try {
-  result = await renderStepForRequest(stepSlug, cookieHeader, Astro.locals);
+  result = await renderStepForRequest(stepSlug, requestHost(Astro.request), cookieHeader, Astro.locals);
 } catch {
   return new Response('Not found', { status: 404 });
 }

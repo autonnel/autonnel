@@ -29,7 +29,9 @@ interface MappingsData {
   supported: boolean;
   mappings: EventMapping[];
   customMappings: EventMapping[];
+  configured?: boolean;
   defaults: EventMapping[];
+  suggested?: EventMapping[];
   internalEvents: InternalEventDef[];
   platformEvents: PlatformEventDef[];
 }
@@ -48,6 +50,7 @@ interface AdEventMappingsProps {
 const PLATFORM_LABELS: Record<string, string> = {
   FACEBOOK: "Facebook",
   TIKTOK: "TikTok",
+  BING_ADS: "Bing Ads",
 };
 
 function platformLabel(platform: string): string {
@@ -58,9 +61,10 @@ function buildRows(
   customMappings: EventMapping[],
   defaults: EventMapping[],
   platformEvents: PlatformEventDef[],
+  configured: boolean,
 ): RowState[] {
   const standardIds = new Set(platformEvents.map((e) => e.id));
-  const source = customMappings.length > 0 ? customMappings : defaults;
+  const source = configured ? customMappings : defaults;
   return source.map((m) => ({
     internalEvent: m.internalEvent,
     platformEvent: m.platformEvent,
@@ -98,7 +102,7 @@ export default function AdEventMappings({ adPlatformId, platform }: AdEventMappi
         const result: MappingsData = await res.json();
         if (!active) return;
         setData(result);
-        setRows(buildRows(result.customMappings, result.defaults, result.platformEvents));
+        setRows(buildRows(result.customMappings, result.defaults, result.platformEvents, result.configured ?? result.customMappings.length > 0));
       } catch (err) {
         console.error(err);
       } finally {
@@ -126,11 +130,13 @@ export default function AdEventMappings({ adPlatformId, platform }: AdEventMappi
   function handleAdd() {
     if (availableInternalEvents.length === 0) return;
     const platformEvents = data?.platformEvents ?? [];
+    const internalEvent = availableInternalEvents[0].id;
+    const suggested = data?.suggested?.find((m) => m.internalEvent === internalEvent)?.platformEvent;
     setRows((prev) => [
       ...prev,
       {
-        internalEvent: availableInternalEvents[0].id,
-        platformEvent: platformEvents[0]?.id ?? "",
+        internalEvent,
+        platformEvent: suggested ?? platformEvents[0]?.id ?? "",
         customMode: false,
       },
     ]);
@@ -182,7 +188,7 @@ export default function AdEventMappings({ adPlatformId, platform }: AdEventMappi
         setMessage({ type: "success", text: "Event mappings saved successfully" });
         setHasChanges(false);
         if (result.mappings) {
-          setRows(buildRows(result.mappings, data.defaults, data.platformEvents));
+          setRows(buildRows(result.mappings, data.defaults, data.platformEvents, true));
         }
       } else {
         setMessage({ type: "error", text: result.error || "Failed to save event mappings" });

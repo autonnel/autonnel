@@ -1,21 +1,21 @@
 import React from 'react';
 import { scaledFontSize } from '../../TextField';
 import { useTranslation } from '../../LanguageContext';
-import { COUNTRIES, US_STATES, type AddressData, type Prediction } from './data';
+import type { AddressData } from './data';
+import { formatPostalCode, regionRule, type AddressOption } from '../address-countries';
+import { PlacesAddressInput } from '../PlacesAddressInput';
+import { usePlacesAutocomplete, type FilledAddress, type PlaceSuggestion } from '../places-autocomplete';
+import type { CheckoutField } from '@/scripts/checkout-fields';
 
 type Translate = ReturnType<typeof useTranslation>;
 
 export function AddressFields({
   data,
   setData,
-  onSearchChange,
-  inputRef,
   showDetailed,
   setShowDetailed,
-  isGoogleMapsAvailable,
-  predictionList,
-  showPredictionsList,
-  onSelectPrediction,
+  googleApiKey,
+  onFill,
   inputStyle,
   borderColor,
   useGoogleAutocomplete,
@@ -30,18 +30,16 @@ export function AddressFields({
   detailGroupPadding = 16,
   addressPlaceholder = 'Start typing your address…',
   addressDisclosure = 'always',
+  requiredFields,
+  countries,
   t,
 }: {
   data: AddressData;
   setData: React.Dispatch<React.SetStateAction<AddressData>>;
-  onSearchChange: (value: string) => void;
-  inputRef: React.RefObject<HTMLInputElement>;
   showDetailed: boolean;
   setShowDetailed: (value: boolean) => void;
-  isGoogleMapsAvailable: boolean;
-  predictionList: Prediction[];
-  showPredictionsList: boolean;
-  onSelectPrediction: (prediction: Prediction) => void;
+  googleApiKey?: string;
+  onFill: (address: FilledAddress, suggestion: PlaceSuggestion) => void;
   inputStyle: React.CSSProperties;
   borderColor: string;
   useGoogleAutocomplete: boolean;
@@ -60,9 +58,16 @@ export function AddressFields({
   detailGroupPadding?: number;
   addressPlaceholder?: string;
   addressDisclosure?: 'always' | 'on-focus';
+  requiredFields: CheckoutField[];
+  countries: AddressOption[];
   t: Translate;
 }) {
-  const showCollapsedLine = addressDisclosure === 'on-focus' && !showDetailed && !isGoogleMapsAvailable;
+  const places = usePlacesAutocomplete({ country: data.country, enabled: useGoogleAutocomplete, apiKey: googleApiKey });
+  const isGoogleMapsAvailable = places.available;
+  const region = regionRule(data.country);
+  const stateRequired = region.kind === 'select' && region.required === true ? true : requiredFields.includes('state');
+  const detailedVisible = showDetailed || addressDisclosure === 'always';
+  const showCollapsedLine = addressDisclosure === 'on-focus' && !detailedVisible && !isGoogleMapsAvailable;
   return (
     <>
       {showCollapsedLine && (
@@ -90,59 +95,22 @@ export function AddressFields({
                 top: '50%',
                 transform: 'translateY(-50%)',
                 pointerEvents: 'none',
+                zIndex: 1,
               }}
             >
               📍
             </span>
-            <input
-              ref={inputRef}
-              type="text"
-              name="addressSearch"
+            <PlacesAddressInput
+              places={places}
               value={data.addressSearch}
-              onChange={(e) => onSearchChange(e.target.value)}
-              style={{ ...inputStyle, paddingLeft: 44 }}
+              country={data.country}
+              borderColor={borderColor}
+              onChange={(e) => updateField(setData, 'addressSearch', e.target.value)}
+              onFill={onFill}
+              inputProps={{ name: 'addressSearch', placeholder: addressPlaceholder, style: { ...inputStyle, paddingLeft: 44 } }}
             />
           </div>
-          {showPredictionsList && predictionList.length > 0 && (
-            <div
-              style={{
-                position: 'absolute',
-                top: '100%',
-                left: 0,
-                right: 0,
-                zIndex: 1000,
-                background: 'white',
-                border: '1px solid ' + borderColor,
-                borderRadius: 8,
-                marginTop: 4,
-              }}
-            >
-              {predictionList.map((prediction) => (
-                <button
-                  key={prediction.place_id}
-                  type="button"
-                  onClick={() => onSelectPrediction(prediction)}
-                  style={{
-                    display: 'block',
-                    width: '100%',
-                    textAlign: 'left',
-                    padding: '10px 12px',
-                    background: 'none',
-                    border: 'none',
-                    cursor: 'pointer',
-                  }}
-                >
-                  <span style={{ fontWeight: 600 }}>
-                    {prediction.structured_formatting.main_text}
-                  </span>{' '}
-                  <span style={{ color: '#6b7280' }}>
-                    {prediction.structured_formatting.secondary_text}
-                  </span>
-                </button>
-              ))}
-            </div>
-          )}
-          {useGoogleAutocomplete && !showDetailed && (
+          {!detailedVisible && (
             <p style={{ fontSize: scaledFontSize(12), color: '#6b7280', marginTop: 6 }}>
               {t('address.autocompleteHint')}
             </p>
@@ -150,7 +118,7 @@ export function AddressFields({
         </div>
       )}
 
-      {showDetailed && (
+      {detailedVisible && (
         <div style={{ background: detailGroupBackground, borderRadius: detailGroupPadding > 0 ? 10 : 0, padding: detailGroupPadding }}>
           <div style={{ marginBottom: 12 }}>
             <label style={labelStyle}>{t('address.streetLabel')}</label>
@@ -197,38 +165,42 @@ export function AddressFields({
               <input
                 type="text"
                 name="city"
-                required
+                required={requiredFields.includes('city')}
                 value={data.city}
                 onChange={(e) => updateField(setData, 'city', e.target.value)}
                 style={getFieldStyle('city')}
               />
             </div>
-            <div>
-              <label style={labelStyle}>{t('address.stateLabel')}</label>
-              {data.country === 'US' ? (
-                <select
-                  name="state"
-                  value={data.state}
-                  onChange={(e) => updateField(setData, 'state', e.target.value)}
-                  style={getFieldStyle('state')}
-                >
-                  <option value="">{t('address.selectState')}</option>
-                  {US_STATES.map((s) => (
-                    <option key={s.code} value={s.code}>
-                      {s.name}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <input
-                  type="text"
-                  name="state"
-                  value={data.state}
-                  onChange={(e) => updateField(setData, 'state', e.target.value)}
-                  style={getFieldStyle('state')}
-                />
-              )}
-            </div>
+            {region.kind !== 'none' && (
+              <div>
+                <label style={labelStyle}>{t(region.kind === 'select' ? region.labelKey : 'address.stateLabel')}</label>
+                {region.kind === 'select' ? (
+                  <select
+                    name="state"
+                    required={stateRequired}
+                    value={data.state}
+                    onChange={(e) => updateField(setData, 'state', e.target.value)}
+                    style={getFieldStyle('state')}
+                  >
+                    <option value="">{t(region.promptKey)}</option>
+                    {region.options.map((s) => (
+                      <option key={s.value} value={s.value}>
+                        {s.label}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    type="text"
+                    name="state"
+                    required={stateRequired}
+                    value={data.state}
+                    onChange={(e) => updateField(setData, 'state', e.target.value)}
+                    style={getFieldStyle('state')}
+                  />
+                )}
+              </div>
+            )}
           </div>
 
           <div className="autonnel-form-grid-2">
@@ -237,9 +209,13 @@ export function AddressFields({
               <input
                 type="text"
                 name="postalCode"
-                required
+                required={requiredFields.includes('postalCode')}
                 value={data.postalCode}
                 onChange={(e) => updateField(setData, 'postalCode', e.target.value)}
+                onBlur={(e) => {
+                  const formatted = formatPostalCode(data.country, e.target.value);
+                  if (formatted !== e.target.value) updateField(setData, 'postalCode', formatted);
+                }}
                 style={getFieldStyle('postalCode')}
               />
             </div>
@@ -248,12 +224,12 @@ export function AddressFields({
               <select
                 name="country"
                 value={data.country}
-                onChange={(e) => updateField(setData, 'country', e.target.value)}
+                onChange={(e) => setData((prev) => ({ ...prev, country: e.target.value, state: '' }))}
                 style={getFieldStyle('country')}
               >
-                {COUNTRIES.map((c) => (
-                  <option key={c.code} value={c.code}>
-                    {c.name}
+                {countries.map((c) => (
+                  <option key={c.value} value={c.value}>
+                    {c.label}
                   </option>
                 ))}
               </select>
@@ -262,7 +238,7 @@ export function AddressFields({
         </div>
       )}
 
-      {!showDetailed && isGoogleMapsAvailable && (
+      {!detailedVisible && isGoogleMapsAvailable && (
         <button
           type="button"
           onClick={() => setShowDetailed(true)}

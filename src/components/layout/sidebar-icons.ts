@@ -21,6 +21,8 @@ export const ICONS: Record<string, string> = {
     '<rect x="2" y="6" width="20" height="13" rx="2"/><path d="M2 11h20"/>',
   billing:
     '<rect x="2" y="6" width="20" height="13" rx="2"/><path d="M2 11h20"/>',
+  shield:
+    '<path d="M12 3l8 3v6c0 4.5-3.2 8.2-8 9c-4.8-.8-8-4.5-8-9V6z"/><path d="M9 12l2 2l4-4"/>',
   docs:
     '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>',
   changelog:

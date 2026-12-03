@@ -53,7 +53,7 @@ export function RedirectPayButton({ provider, buttonColor, buttonText, onProcess
     if (processing) return;
     const collected = collectCheckoutBuyer(lang);
     if (!collected.ok) {
-      window.dispatchEvent(new CustomEvent('autonnel:formValidationError', { detail: collected.missing.length ? {} : { invalidEmail: true } }));
+      window.dispatchEvent(new CustomEvent('autonnel:formValidationError', { detail: collected.fields.length ? { fields: collected.fields } : { invalidEmail: true } }));
       setError(collected.error);
       return;
     }

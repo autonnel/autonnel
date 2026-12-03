@@ -7,7 +7,7 @@ import { RUNTIME_PLUGINS_MODULE_ID, runtimePluginsVitePlugin } from "./runtime-p
 import { CORE_SRC_DIR } from "./cloudflare-base";
 import { enumerateCoreRoutes, filterRoutes } from "./inject-routes";
 import { resolveCommitId } from "./git-commit";
-import { copyCorePublicAssets, corePublicAssetsVitePlugin } from "./core-public-assets";
+import { copyCorePublicAssets, corePublicAssetsVitePlugin, listPublicFiles } from "./core-public-assets";
 import { existsSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -50,7 +50,10 @@ export default function autonnel(options: AutonnelOptions = {}): AstroIntegratio
             plugins: [
               builderExtVitePlugin(resolved.plugins),
               corePublicAssetsVitePlugin(corePublicDir, consumerPublicDir(config)),
-              runtimePluginsVitePlugin(join(CORE_SRC_DIR, "integration/register-plugins.ts"), pluginsModule),
+              runtimePluginsVitePlugin(join(CORE_SRC_DIR, "integration/register-plugins.ts"), pluginsModule, {
+                modulePath: join(CORE_SRC_DIR, "lib/storefront/reserved-file-paths.ts"),
+                paths: [...new Set([...listPublicFiles(corePublicDir), ...listPublicFiles(consumerPublicDir(config))])].sort(),
+              }),
             ],
             define: {
               __AUTONNEL_COMMIT__: JSON.stringify(resolveCommitId()),

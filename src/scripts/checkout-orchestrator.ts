@@ -1,6 +1,8 @@
 import { withPropagatedParams } from '@/lib/analytics/link-params';
+import { paypalFlowOf, type PaypalFlow } from '@/lib/analytics/payment-methods';
 import { translateCheckoutMessage } from '@/components/builder/checkout-messages';
 import { t } from '@/components/builder/translations';
+import { showOrderLimitModal, ORDER_LIMIT_CODE } from './order-limit-modal';
 import { bindPreselection } from './checkout-preselection';
 import {
   buyerFromState,
@@ -154,21 +156,21 @@ class CheckoutOrchestrator {
 
   private onCheckoutSubmit = (event: CustomEvent): void => {
     const d = event.detail || {};
-    if (d.email && d.firstName && d.lastName) {
+    if (d.email) {
       this.state.customerInfo = {
         email: d.email,
-        firstName: d.firstName,
-        lastName: d.lastName,
+        firstName: d.firstName || '',
+        lastName: d.lastName || '',
         phone: d.phone || undefined,
       };
     }
-    if (d.address1 && d.city && d.postalCode) {
+    if (d.address1) {
       this.state.shippingAddress = {
         address1: d.address1,
         address2: d.address2 || undefined,
-        city: d.city,
+        city: d.city || '',
         state: d.state || undefined,
-        postalCode: d.postalCode,
+        postalCode: d.postalCode || '',
         country: d.country || 'US',
       };
     }
@@ -177,21 +179,21 @@ class CheckoutOrchestrator {
   private onAddressChange = (event: CustomEvent): void => {
     const form = (event.detail || {}).formData as Record<string, string> | undefined;
     if (!form) return;
-    if (form.email && form.firstName && form.lastName) {
+    if (form.email) {
       this.state.customerInfo = {
         email: form.email,
-        firstName: form.firstName,
-        lastName: form.lastName,
+        firstName: form.firstName || '',
+        lastName: form.lastName || '',
         phone: form.phone || undefined,
       };
     }
-    if (form.address1 && form.city && form.postalCode) {
+    if (form.address1) {
       this.state.shippingAddress = {
         address1: form.address1,
         address2: form.address2 || undefined,
-        city: form.city,
+        city: form.city || '',
         state: form.state || undefined,
-        postalCode: form.postalCode,
+        postalCode: form.postalCode || '',
         country: form.country || 'US',
       };
     }
@@ -289,9 +291,16 @@ class CheckoutOrchestrator {
     }
   }
 
-  async ensureOrder(buyer?: BuyerBody, provider: string = 'STRIPE'): Promise<EnsuredOrder | null> {
-    if (this.ensuredByProvider[provider]) return this.ensuredByProvider[provider];
-    if (this.orderPromiseByProvider[provider]) return this.orderPromiseByProvider[provider]!;
+  async ensureOrder(
+    buyer?: BuyerBody,
+    provider: string = 'STRIPE',
+    instrument?: 'card',
+    paymentFlow?: PaypalFlow,
+  ): Promise<EnsuredOrder | null> {
+    // A PayPal Card Fields order carries a card payment source, so it never reuses the wallet order.
+    const slot = instrument ? `${provider}:${instrument}` : provider;
+    if (this.ensuredByProvider[slot]) return this.ensuredByProvider[slot];
+    if (this.orderPromiseByProvider[slot]) return this.orderPromiseByProvider[slot]!;
 
     const promise = (async () => {
       this.syncFormIntoState();
@@ -301,17 +310,19 @@ class CheckoutOrchestrator {
         const reason = this.cartErrorReason || t('en', 'checkout.chooseProduct');
         warn('Submit aborted: empty cart');
         window.dispatchEvent(new CustomEvent('autonnel:showPaymentError', { detail: { message, reason } }));
-        this.orderPromiseByProvider[provider] = undefined;
+        this.orderPromiseByProvider[slot] = undefined;
         return null;
       }
       await this.syncSession();
       const resolvedBuyer = buyer ?? buyerFromState(this.state);
-      const res = await postJson<{ saleRef?: string; clientHandle?: string; error?: string; message?: string }>(
+      const res = await postJson<{ saleRef?: string; clientHandle?: string; error?: string; message?: string; previousOrderUrl?: string | null }>(
         '/api/checkout/submit',
         {
           buyer: resolvedBuyer,
           captureMethod: 'automatic',
           provider,
+          instrument,
+          paymentFlow,
           locale: document.querySelector('.landing-page')?.getAttribute('data-language') ?? undefined,
           ...this.returnTargets(),
         },
@@ -320,26 +331,32 @@ class CheckoutOrchestrator {
         // `message` first: it carries the actual reason. `reason` keeps the untranslated text and is
         // what lands in the payment_error analytics row; `error` alone is an opaque code like
         // "checkout_failed", which makes a live outage indistinguishable from a bad coupon.
+        const limited = res.data.error === ORDER_LIMIT_CODE;
         const reason =
-          this.cartErrorReason || res.data.message || res.data.error || t('en', 'checkout.startFailed');
-        const message =
-          this.cartError ||
-          translateCheckoutMessage(pageLanguage(), res.data.message || res.data.error, 'checkout.startFailed');
+          (limited ? null : this.cartErrorReason) || res.data.message || res.data.error || t('en', 'checkout.startFailed');
+        const message = limited
+          ? orderLimitMessage(res.data.message || res.data.error, res.data.previousOrderUrl)
+          : this.cartError || translateCheckoutMessage(pageLanguage(), res.data.message || res.data.error, 'checkout.startFailed');
         warn('Submit failed', { status: res.status, error: res.data.error, cartError: this.cartError });
-        window.dispatchEvent(new CustomEvent('autonnel:showPaymentError', { detail: { message, reason } }));
-        this.orderPromiseByProvider[provider] = undefined;
+        window.dispatchEvent(
+          new CustomEvent('autonnel:showPaymentError', { detail: { message, reason, ...(limited ? { code: ORDER_LIMIT_CODE } : {}) } }),
+        );
+        if (limited) {
+          showOrderLimitModal({ message, previousOrderUrl: res.data.previousOrderUrl ?? null, lang: pageLanguage() });
+        }
+        this.orderPromiseByProvider[slot] = undefined;
         return null;
       }
       this.cartError = null;
       this.cartErrorReason = null;
       const ensured: EnsuredOrder = { orderId: res.data.saleRef, clientHandle: res.data.clientHandle ?? '' };
-      this.ensuredByProvider[provider] = ensured;
+      this.ensuredByProvider[slot] = ensured;
       this.state.currentOrderId = ensured.orderId;
       log('Order ensured', { orderId: ensured.orderId, provider });
       return ensured;
     })();
 
-    this.orderPromiseByProvider[provider] = promise;
+    this.orderPromiseByProvider[slot] = promise;
     return promise;
   }
 
@@ -396,9 +413,11 @@ class CheckoutOrchestrator {
     this.hideProcessing();
   };
 
-  private onPaypalCreateOrder = (): void => {
+  private onPaypalCreateOrder = (event: CustomEvent): void => {
+    const flow = paypalFlowOf(event.detail?.type);
+    const instrument = flow === 'card' ? 'card' : undefined;
     void (async () => {
-      const ensured = await this.ensureOrder(undefined, 'PAYPAL');
+      const ensured = await this.ensureOrder(undefined, 'PAYPAL', instrument, flow);
       // PayPal's createOrder must receive the PayPal order id (clientHandle), NOT the autonnel saleRef.
       if (ensured && ensured.clientHandle) {
         window.dispatchEvent(new CustomEvent('autonnel:paypalOrderCreated', { detail: { orderId: ensured.clientHandle } }));
@@ -412,14 +431,15 @@ class CheckoutOrchestrator {
 
   private onPaypalApproved = (event: CustomEvent): void => {
     const detail = event.detail || {};
-    const orderId = this.ensuredByProvider['PAYPAL']?.orderId || this.state.currentOrderId;
+    const isCard = detail.type === 'paypal-card';
+    const orderId = this.ensuredByProvider[isCard ? 'PAYPAL:card' : 'PAYPAL']?.orderId || this.state.currentOrderId;
     if (!orderId) {
       warn('PayPal approved without an order');
       return;
     }
     this.showProcessing();
     void (async () => {
-      const res = await postJson<{ success?: boolean; redirectUrl?: string; error?: string }>(
+      const res = await postJson<{ success?: boolean; redirectUrl?: string; error?: string; message?: string; previousOrderUrl?: string | null }>(
         '/api/shop/payment/paypal',
         {
           action: 'approved',
@@ -439,14 +459,28 @@ class CheckoutOrchestrator {
         );
       } else {
         warn('PayPal approve capture failed', { status: res.status, error: res.data.error });
+        const limited = res.data.error === ORDER_LIMIT_CODE;
+        const message = limited
+          ? orderLimitMessage(res.data.message || res.data.error, res.data.previousOrderUrl)
+          : translateCheckoutMessage(pageLanguage(), res.data.error, 'payment.failedTryAgain');
+        if (limited || res.data.error === 'intent_canceled') {
+          // The PayPal order belongs to a canceled sale; the next click must start a new one.
+          const slot = isCard ? 'PAYPAL:card' : 'PAYPAL';
+          delete this.ensuredByProvider[slot];
+          delete this.orderPromiseByProvider[slot];
+        }
         window.dispatchEvent(
           new CustomEvent('autonnel:showPaymentError', {
             detail: {
-              message: translateCheckoutMessage(pageLanguage(), res.data.error, 'payment.failedTryAgain'),
+              message,
               reason: res.data.error || t('en', 'payment.failedTryAgain'),
+              ...(limited ? { code: ORDER_LIMIT_CODE } : {}),
             },
           }),
         );
+        if (limited) {
+          showOrderLimitModal({ message, previousOrderUrl: res.data.previousOrderUrl ?? null, lang: pageLanguage() });
+        }
       }
     })();
   };
@@ -489,6 +523,11 @@ class CheckoutOrchestrator {
     if (!this.sessionReady) return;
     void postJson('/api/checkout/coupon', { code: '' }).catch(() => {});
   };
+}
+
+function orderLimitMessage(serverMessage: string | undefined, previousOrderUrl: string | null | undefined): string {
+  if (serverMessage === ORDER_LIMIT_CODE && !previousOrderUrl) return t(pageLanguage(), 'orderLimit.reachedNoOrder');
+  return translateCheckoutMessage(pageLanguage(), serverMessage, 'orderLimit.reached');
 }
 
 function boot(): void {

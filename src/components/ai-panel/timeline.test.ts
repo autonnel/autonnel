@@ -43,6 +43,12 @@ describe('timeline reducer', () => {
     expect(t.segments[0]).toMatchObject({ kind: 'tool', status: 'done', added: 42, removed: 12 });
   });
 
+  it('keeps the summary and duration of a tool-result', () => {
+    let t = applyTimelineEvent(empty, { type: 'tool-call', toolName: 'funnel_report', input: {}, label: 'funnel report' });
+    t = applyTimelineEvent(t, { type: 'tool-result', toolName: 'funnel_report', summary: '4 steps', ms: 12 });
+    expect(t.segments[0]).toMatchObject({ kind: 'tool', status: 'done', summary: '4 steps', ms: 12 });
+  });
+
   it('marks tool as errored on tool-error', () => {
     let t = applyTimelineEvent(empty, {
       type: 'tool-call',

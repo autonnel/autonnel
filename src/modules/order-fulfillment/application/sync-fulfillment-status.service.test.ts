@@ -40,16 +40,27 @@ function paidOrder(backendRef = "gid://shopify/Order/1") {
   return o;
 }
 
-function harness(order: Order, backend: { status: FulfillmentStatus; tracking?: TrackingInfo }) {
+function withBackendOrderNumber(backendOrderNumber: string) {
+  const o = paidOrder();
+  return Order.rehydrate({
+    id: o.id, orderNumber: o.orderNumber, saleRef: o.saleRef, capturedTotal: o.capturedTotal, lines: [...o.lines],
+    customer: o.customer, state: o.state, refunds: [], backendOrderRef: o.backendOrderRef, backendOrderNumber,
+  });
+}
+
+function harness(order: Order, backend: { status: FulfillmentStatus; tracking?: TrackingInfo; backendOrderNumber?: string }) {
   const saved: Order[] = [];
+  const recorded: Array<[string, string]> = [];
   const repo: OrderRepositoryPort = {
     findBySaleRef: async () => order,
     findById: async () => order,
     findPaidWithBackendRef: async () => ({ orders: [order], nextCursor: null }),
     save: async (o) => { saved.push(o); },
+    recordBackendOrderNumber: async (id, value) => { recorded.push([id, value]); },
   };
   const reader: BackendFulfillmentReaderPort = {
     readFulfillment: async () => ({ status: backend.status, tracking: backend.tracking }),
+    readOrderNumber: vi.fn(async () => backend.backendOrderNumber ?? null),
   };
   const published: string[] = [];
   const publisher: DomainEventPublisherPort = {
@@ -57,7 +68,7 @@ function harness(order: Order, backend: { status: FulfillmentStatus; tracking?: 
   };
   const send = vi.fn().mockResolvedValue(undefined);
   const email = new EmitLifecycleEmailService({ send }, async () => true, branding);
-  return { repo, reader, publisher, email, saved, published, send };
+  return { repo, reader, publisher, email, saved, recorded, published, send };
 }
 
 describe("SyncFulfillmentStatusService", () => {
@@ -89,6 +100,78 @@ describe("SyncFulfillmentStatusService", () => {
     expect(h.send).not.toHaveBeenCalled();
   });
 
+  it("records a newly learned backend order number with a narrow write, never a full save", async () => {
+    const order = paidOrder();
+    const h = harness(order, { status: FulfillmentStatus.UNFULFILLED, backendOrderNumber: "#1015" });
+    const svc = new SyncFulfillmentStatusService(h.repo, h.reader, h.publisher, h.email);
+
+    const result = await svc.sweep();
+
+    expect(result).toEqual({ scanned: 1, advanced: 0 });
+    expect(h.recorded).toEqual([["ord_1", "1015"]]);
+    expect(h.saved).toHaveLength(0);
+    expect(h.published).toEqual([]);
+    expect(h.send).not.toHaveBeenCalled();
+  });
+
+  it("does not revert a field changed concurrently while the backend was being read", async () => {
+    const h = harness(paidOrder(), {
+      status: FulfillmentStatus.IN_TRANSIT,
+      tracking: TrackingInfo.of({ carrier: "ups", trackingNumber: "1Z" }),
+    });
+    // findById returns a snapshot of the row as it is at call time.
+    let persistedNote: string | null = null;
+    h.repo.findById = async () => {
+      const o = paidOrder();
+      o.setNote(persistedNote);
+      return o;
+    };
+    // An operator note lands while the backend calls are in flight.
+    h.reader.readOrderNumber = vi.fn(async () => {
+      persistedNote = "call before delivery";
+      return "1015";
+    });
+
+    await new SyncFulfillmentStatusService(h.repo, h.reader, h.publisher, h.email).sweep();
+
+    expect(h.saved).toHaveLength(1);
+    expect(h.saved[0]!.note).toBe("call before delivery");
+    expect(h.recorded).toEqual([["ord_1", "1015"]]);
+  });
+
+  it("does not ask the backend when the number is already known", async () => {
+    const known = withBackendOrderNumber("1015");
+    const h = harness(known, { status: FulfillmentStatus.UNFULFILLED, backendOrderNumber: "1015" });
+    await new SyncFulfillmentStatusService(h.repo, h.reader, h.publisher, h.email).sweep();
+    expect(h.reader.readOrderNumber).not.toHaveBeenCalled();
+    expect(h.recorded).toEqual([]);
+    expect(h.saved).toHaveLength(0);
+  });
+
+  it("marks a backend that answers without a number so it is not asked again", async () => {
+    const h = harness(paidOrder(), { status: FulfillmentStatus.UNFULFILLED });
+    await new SyncFulfillmentStatusService(h.repo, h.reader, h.publisher, h.email).sweep();
+    expect(h.recorded).toEqual([["ord_1", ""]]);
+
+    const answered = withBackendOrderNumber("");
+    const h2 = harness(answered, { status: FulfillmentStatus.UNFULFILLED });
+    await new SyncFulfillmentStatusService(h2.repo, h2.reader, h2.publisher, h2.email).sweep();
+    expect(h2.reader.readOrderNumber).not.toHaveBeenCalled();
+  });
+
+  it("keeps polling fulfilment and retries later when the order number read fails", async () => {
+    const order = paidOrder();
+    const h = harness(order, {
+      status: FulfillmentStatus.IN_TRANSIT,
+      tracking: TrackingInfo.of({ carrier: "ups", trackingNumber: "1Z" }),
+    });
+    h.reader.readOrderNumber = vi.fn(async () => { throw new Error("backend down"); });
+    const result = await new SyncFulfillmentStatusService(h.repo, h.reader, h.publisher, h.email).sweep();
+    expect(result).toEqual({ scanned: 1, advanced: 1 });
+    expect(h.recorded).toEqual([]);
+    expect(h.saved[0]!.state).toBe("SHIPPED");
+  });
+
   it("does not advance, save, or email when the order was refunded since the page query", async () => {
     const stalePaid = paidOrder();
     const refunded = paidOrder();
@@ -102,6 +185,7 @@ describe("SyncFulfillmentStatusService", () => {
       findById: async () => refunded,
       findPaidWithBackendRef: async () => ({ orders: [stalePaid], nextCursor: null }),
       save: async (o) => { saved.push(o); },
+      recordBackendOrderNumber: async () => {},
     };
     const reader: BackendFulfillmentReaderPort = {
       readFulfillment: async () => ({
@@ -140,6 +224,7 @@ describe("SyncFulfillmentStatusService pagination & concurrency", () => {
         return { orders: [o2], nextCursor: null };
       },
       save: async () => {},
+      recordBackendOrderNumber: async () => {},
     };
     const reader: BackendFulfillmentReaderPort = {
       readFulfillment: async () => ({ status: FulfillmentStatus.UNKNOWN, tracking: undefined }),
@@ -162,6 +247,7 @@ describe("SyncFulfillmentStatusService pagination & concurrency", () => {
       findPaidWithBackendRef: async (_limit, after) =>
         after ? { orders: [], nextCursor: null } : { orders, nextCursor: null },
       save: async () => {},
+      recordBackendOrderNumber: async () => {},
     };
     let inFlight = 0;
     let peak = 0;
@@ -209,6 +295,7 @@ describe("SyncFulfillmentStatusService — age cutoff", () => {
       },
       findById: async () => null,
       save: async () => {},
+      recordBackendOrderNumber: async () => {},
       findBySaleRef: async () => null,
     } as never;
     const svc = new SyncFulfillmentStatusService(

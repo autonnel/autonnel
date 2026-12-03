@@ -47,10 +47,34 @@ function deps(provider: any, overrides: Partial<any> = {}) {
 }
 
 describe('ProcessSendJobService', () => {
+  it('resolves the sender for the dispatch host and sends without unsubscribe headers when none is configured', async () => {
+    const provider = { slug: 'resend', send: vi.fn(async (_message: unknown) => ({ providerMessageId: 'pm-1' })), parseWebhook: vi.fn() };
+    const hosted = Dispatch.queue({
+      tenantId: 'default', idempotencyKey: 'k1', channel: ChannelType.EMAIL,
+      recipient: Address.of(ChannelType.EMAIL, 'buyer@example.com'), templateKey: TemplateKey.of('order.receipt'),
+      templateVersionId: 'pending', senderIdentityId: 'pending', correlation: { sourceContext: 'order-fulfillment' },
+      senderHost: 'shop-b.example.com',
+    });
+    hosted.id = 'disp-1';
+    const d = deps(provider, {
+      dispatchRepo: { findById: vi.fn(async () => hosted), save: vi.fn(async (x: Dispatch) => x), findByIdempotencyKey: vi.fn(), findByProviderMessageId: vi.fn(), findRetryable: vi.fn() },
+    });
+    d.config.defaultSender = vi.fn(async () => ({ senderIdentityId: 'hi@shop-b.example.com', sender: SenderIdentity.of({ fromAddress: 'hi@shop-b.example.com', fromName: 'Shop B', verified: true }) }));
+    d.config.unsubscribeBaseUrl = vi.fn(async () => undefined) as any;
+    const svc = new ProcessSendJobService(d.dispatchRepo as any, d.templateRepo as any, d.suppressionRepo as any, d.config as any, (async () => d.providers) as any, d.eventPublisher as any, d.clock as any);
+    await svc.processSend('disp-1', { locale: 'en', variables: { orderNumber: '1001' } });
+    expect(d.config.defaultSender).toHaveBeenCalledWith(ChannelType.EMAIL, 'shop-b.example.com');
+    expect(d.config.unsubscribeBaseUrl).toHaveBeenCalledWith('shop-b.example.com');
+    const sent = provider.send.mock.calls[0]![0] as any;
+    expect(sent.from).toBe('hi@shop-b.example.com');
+    expect(sent.fromName).toBe('Shop B');
+    expect(sent.headers['List-Unsubscribe']).toBeUndefined();
+  });
+
   it('renders, sends via primary provider, marks SENT, emits NotificationSent', async () => {
     const provider = { slug: 'resend', send: vi.fn(async (_message: unknown) => ({ providerMessageId: 'pm-9' })), parseWebhook: vi.fn() };
     const d = deps(provider);
-    const svc = new ProcessSendJobService(d.dispatchRepo as any, d.templateRepo as any, d.suppressionRepo as any, d.config as any, d.providers as any, d.eventPublisher as any, d.clock as any);
+    const svc = new ProcessSendJobService(d.dispatchRepo as any, d.templateRepo as any, d.suppressionRepo as any, d.config as any, (async () => d.providers) as any, d.eventPublisher as any, d.clock as any);
     const res = await svc.processSend('disp-1', { locale: 'en', variables: { orderNumber: '1001' }, unsubscribeUrl: undefined });
     expect(res.status).toBe(DispatchStatus.SENT);
     expect(provider.send).toHaveBeenCalledTimes(1);
@@ -65,7 +89,7 @@ describe('ProcessSendJobService', () => {
       config: { channelProviders: vi.fn(async () => ({ primary: 'resend', fallback: 'postmark' })), defaultSender: vi.fn(async () => ({ senderIdentityId: 's', sender: SenderIdentity.of({ fromAddress: 'a@b.com', verified: true }) })), unsubscribeBaseUrl: vi.fn(async () => 'https://shop.com/u') },
       providers: new Map([['resend', primary], ['postmark', fallback]]),
     });
-    const svc = new ProcessSendJobService(d.dispatchRepo as any, d.templateRepo as any, d.suppressionRepo as any, d.config as any, d.providers as any, d.eventPublisher as any, d.clock as any);
+    const svc = new ProcessSendJobService(d.dispatchRepo as any, d.templateRepo as any, d.suppressionRepo as any, d.config as any, (async () => d.providers) as any, d.eventPublisher as any, d.clock as any);
     const res = await svc.processSend('disp-1', { locale: 'en', variables: { orderNumber: '1001' }, unsubscribeUrl: undefined });
     expect(res.status).toBe(DispatchStatus.SENT);
     expect(fallback.send).toHaveBeenCalledTimes(1);
@@ -74,7 +98,7 @@ describe('ProcessSendJobService', () => {
   it('marks FAILED + emits NotificationFailed when all providers fail permanently', async () => {
     const provider = { slug: 'resend', send: vi.fn(async () => { throw Object.assign(new Error('422'), { httpStatus: 422 }); }), parseWebhook: vi.fn() };
     const d = deps(provider);
-    const svc = new ProcessSendJobService(d.dispatchRepo as any, d.templateRepo as any, d.suppressionRepo as any, d.config as any, d.providers as any, d.eventPublisher as any, d.clock as any);
+    const svc = new ProcessSendJobService(d.dispatchRepo as any, d.templateRepo as any, d.suppressionRepo as any, d.config as any, (async () => d.providers) as any, d.eventPublisher as any, d.clock as any);
     const res = await svc.processSend('disp-1', { locale: 'en', variables: { orderNumber: '1001' }, unsubscribeUrl: undefined });
     expect(res.status).toBe(DispatchStatus.FAILED);
     expect(d.events.map((e) => e.type)).toContain('messaging.NotificationFailed');
@@ -90,7 +114,7 @@ describe('ProcessSendJobService', () => {
         upsert: vi.fn(), list: vi.fn(),
       },
     });
-    const svc = new ProcessSendJobService(d.dispatchRepo as any, d.templateRepo as any, d.suppressionRepo as any, d.config as any, d.providers as any, d.eventPublisher as any, d.clock as any);
+    const svc = new ProcessSendJobService(d.dispatchRepo as any, d.templateRepo as any, d.suppressionRepo as any, d.config as any, (async () => d.providers) as any, d.eventPublisher as any, d.clock as any);
     const res = await svc.processSend('disp-1', { locale: 'en', variables: { orderNumber: '1001' }, unsubscribeUrl: undefined });
     expect(res.status).toBe(DispatchStatus.SUPPRESSED);
     expect(provider.send).not.toHaveBeenCalled();

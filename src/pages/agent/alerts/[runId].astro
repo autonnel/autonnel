@@ -1,0 +1,38 @@
+---
+import DashboardLayout from '@/layouts/DashboardLayout.astro';
+import { checkAuth } from '@/lib/auth/middleware';
+import { userHasFeature, FEATURES } from '@/lib/rbac';
+import { getSiteTimezone } from '@/lib/config/keys';
+import { getPrincipal } from '@/modules/identity/published/principal';
+import { makeAgentRepository } from '@/lib/agent/repository';
+import { makeWatchRepository } from '@/lib/agent/watches/repository';
+import { openAlertConversation } from '@/lib/agent/watches/alert-conversation';
+import AlertView from '@/components/agent/AlertView';
+
+const auth = await checkAuth(Astro);
+if (!auth.authenticated || !auth.user) {
+  return Astro.redirect('/login');
+}
+const hasAccess = await userHasFeature(auth.user.id, FEATURES.AGENT);
+if (!hasAccess) {
+  return Astro.redirect('/');
+}
+
+const result = await openAlertConversation({
+  userId: auth.user.id,
+  principal: getPrincipal()!,
+  runId: Astro.params.runId ?? '',
+  repository: makeAgentRepository(),
+  watchRepository: makeWatchRepository(),
+});
+if ('notFound' in result) {
+  return Astro.rewrite('/404');
+}
+const timezone = await getSiteTimezone();
+---
+
+<DashboardLayout title="Alert" activeNav="analytics.watches">
+  <div class="bg-ds-card border border-ds-line rounded-[10px] shadow-[0_1px_2px_rgba(17,24,39,.04)] px-4 sm:px-6 py-5">
+    <AlertView client:load conversationId={result.conversationId} summary={result.summary} timezone={timezone} />
+  </div>
+</DashboardLayout>

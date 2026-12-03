@@ -3,6 +3,7 @@ import { makeFunnelDashboard } from '@/composition/make-funnel-dashboard';
 import { loadStatsData } from '@/composition/analytics/make-stats';
 import { buildFunnel } from '@/lib/stats/funnel-aggregate';
 import { toPublicFunnelUrl } from '@/lib/dashboard/funnels-helpers';
+import { loadPageHosts } from '@/lib/storefront/sibling-hosts';
 import {
   isBrowserRenderingConfigured,
   fetchScreenshot,
@@ -51,7 +52,6 @@ interface AnalystPrisma {
     } | null>;
     findMany(args: unknown): Promise<Array<{ id: string; type: string }>>;
   };
-  domain: { findFirst(args: unknown): Promise<{ host: string } | null> };
 }
 
 function windowKeys(now: Date): { fromBucketKey: string; toBucketKey: string } {
@@ -148,14 +148,13 @@ async function queryOrders(args: AnalystOrdersArgs): Promise<AnalystOrdersResult
   };
 }
 
-async function primaryHost(db: AnalystPrisma): Promise<string | null> {
-  const domain = await db.domain
-    .findFirst({ orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }], select: { host: true } })
-    .catch(() => null);
-  return domain?.host ?? null;
+async function pageHost(pageId: string | undefined): Promise<string | null> {
+  if (!pageId) return null;
+  const hosts = await loadPageHosts([pageId]).catch(() => new Map<string, string[]>());
+  return hosts.get(pageId)?.[0] ?? null;
 }
 
-async function resolvePageScreenshotUrl(args: AnalystScreenshotArgs): Promise<string | null> {
+export async function resolvePageScreenshotUrl(args: AnalystScreenshotArgs): Promise<string | null> {
   const db = getTenantPrisma() as unknown as AnalystPrisma;
 
   if (args.pageId) {
@@ -167,9 +166,8 @@ async function resolvePageScreenshotUrl(args: AnalystScreenshotArgs): Promise<st
       const steps = Array.isArray(funnel?.steps) ? (funnel!.steps as FunnelStepJson[]) : [];
       const step = steps.find((s) => s.pageId === args.pageId);
       if (step?.stepSlug) {
-        const host = await primaryHost(db);
-        const path = `/n/${f.id}/${step.stepSlug}`;
-        return toPublicFunnelUrl(path, host) ?? null;
+        const host = await pageHost(step.pageId);
+        return host ? toPublicFunnelUrl(`/n/${f.id}/${step.stepSlug}`, host) : null;
       }
     }
     return null;
@@ -181,11 +179,10 @@ async function resolvePageScreenshotUrl(args: AnalystScreenshotArgs): Promise<st
       .catch(() => null);
     const steps = Array.isArray(funnel?.steps) ? (funnel!.steps as FunnelStepJson[]) : [];
     if (steps.length === 0) return null;
-    const stepSlug = args.step ?? steps[0]?.stepSlug;
-    if (!stepSlug) return null;
-    const host = await primaryHost(db);
-    const path = `/n/${args.funnelId}/${stepSlug}`;
-    return toPublicFunnelUrl(path, host) ?? null;
+    const target = args.step ? steps.find((s) => s.stepSlug === args.step) : steps[0];
+    if (!target?.stepSlug) return null;
+    const host = await pageHost(target.pageId);
+    return host ? toPublicFunnelUrl(`/n/${args.funnelId}/${target.stepSlug}`, host) : null;
   }
 
   return null;

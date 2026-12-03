@@ -1,29 +1,14 @@
 import React from 'react';
+import { Check } from 'lucide-react';
 import type { TextFieldValue } from './TextField';
 import { getTextContent, getTextStyle, scaledFontSize } from './TextField';
 
-const titleIconEntries = [
-  ['none', ''],
-  ['checkmark', '✓'],
-  ['shipping', '📦'],
-  ['address', '📍'],
-  ['payment', '💳'],
-  ['cart', '🛒'],
-  ['clipboard', '📋'],
-  ['lock', '🔒'],
-  ['star', '⭐'],
-  ['user', '👤'],
-  ['gift', '🎁'],
-  ['tag', '🏷️'],
-] as const;
-
-export const TITLE_ICONS = Object.fromEntries(titleIconEntries) as Record<(typeof titleIconEntries)[number][0], string>;
-
-export type TitleIconType = keyof typeof TITLE_ICONS;
+export type TitleIconType = 'none' | 'checkmark' | 'shipping' | 'address' | 'payment' | 'cart' | 'clipboard' | 'lock' | 'star' | 'user' | 'gift' | 'tag';
 
 export interface SectionTitleProps {
   title: string | TextFieldValue;
   titleIcon?: TitleIconType;
+  check?: boolean;
   fontSize?: number;
   fontWeight?: number;
   color?: string;
@@ -32,52 +17,9 @@ export interface SectionTitleProps {
   as?: 'div' | 'h3' | 'h2' | 'span';
 }
 
-function titleCase(value: string) {
-  return value.charAt(0).toUpperCase() + value.slice(1);
-}
-
-export const titleIconOptions = titleIconEntries.map(([key, icon]) => ({
-  label: key === 'none' ? 'None' : `${icon} ${titleCase(key)}`,
-  value: key,
-}));
-
-export const titleIconField = {
-  type: 'select' as const,
-  label: 'Title Icon',
-  options: titleIconOptions,
-};
-
-function renderTitleIcon(icon: string, kind: TitleIconType) {
-  if (!icon) return null;
-  if (kind !== 'checkmark') {
-    return <span style={{ flexShrink: 0, fontSize: 20, lineHeight: 1 }}>{icon}</span>;
-  }
-
-  return (
-    <span
-      aria-hidden
-      style={{
-        alignItems: 'center',
-        background: '#1e3a5f',
-        borderRadius: 4,
-        color: '#ffffff',
-        display: 'inline-flex',
-        flexShrink: 0,
-        fontSize: 12,
-        fontWeight: 700,
-        height: 24,
-        justifyContent: 'center',
-        width: 24,
-      }}
-    >
-      {icon}
-    </span>
-  );
-}
-
 export function SectionTitle({
   title,
-  titleIcon = 'none',
+  check = false,
   fontSize = 16,
   fontWeight = 700,
   color = '#1a1a1a',
@@ -90,7 +32,6 @@ export function SectionTitle({
 
   const style = getTextStyle(title, { color, fontSize });
   const resolvedFontSize = style.fontSize || scaledFontSize(fontSize);
-  const icon = TITLE_ICONS[titleIcon] || '';
 
   return (
     <Tag
@@ -105,10 +46,36 @@ export function SectionTitle({
         marginBottom,
       }}
     >
-      {renderTitleIcon(icon, titleIcon)}
+      {check && (
+        <span
+          aria-hidden
+          style={{
+            alignItems: 'center',
+            background: '#1e3a5f',
+            borderRadius: 4,
+            color: '#ffffff',
+            display: 'inline-flex',
+            flexShrink: 0,
+            height: 22,
+            justifyContent: 'center',
+            width: 22,
+          }}
+        >
+          <Check size={15} strokeWidth={3.5} />
+        </span>
+      )}
       <span>{text}</span>
     </Tag>
   );
 }
+
+export const titleCheckField = {
+  type: 'radio' as const,
+  label: 'Title Check Mark',
+  options: [
+    { label: 'Show', value: true },
+    { label: 'Hide', value: false },
+  ],
+};
 
 export default SectionTitle;

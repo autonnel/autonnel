@@ -104,6 +104,15 @@ const CLICK_ID_CHANNEL: ReadonlyArray<[string, string]> = [
   ['msclkid', 'bing'],
 ];
 
+// A link opened outside the ad platform still carries the literal macro. Brace
+// macros (Meta, Google) are caught generically; TikTok's are listed by name so a
+// real value like `__SUMMER__` is kept.
+const UNEXPANDED_AD_MACRO = /[{}]|%7[BD]|^__(?:CAMPAIGN_ID|AID|CID|ADID_V2)__$/i;
+
+export function isUnexpandedAdMacro(value: string): boolean {
+  return UNEXPANDED_AD_MACRO.test(value);
+}
+
 // First-touch attribution for a session: keep the full landing URL (its query string carries the
 // clickids used for post-payment postback) and best-effort derive channel/campaign from utm/clickid.
 export function deriveEntryAttribution(firstUrl: string): EntryAttribution {
@@ -113,7 +122,7 @@ export function deriveEntryAttribution(firstUrl: string): EntryAttribution {
   try {
     const params = new URL(firstUrl).searchParams;
     for (const [k, v] of params) {
-      if (k.startsWith('utm_') && v) utm[k] = v;
+      if (k.startsWith('utm_') && v && !isUnexpandedAdMacro(v)) utm[k] = v;
     }
     campaign = utm['utm_campaign'];
     channel = utm['utm_source'] ?? CLICK_ID_CHANNEL.find(([param]) => params.has(param))?.[1];

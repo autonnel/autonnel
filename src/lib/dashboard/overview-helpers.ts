@@ -116,6 +116,7 @@ export interface AggregateInput {
     name: string;
     provider: string;
     isActive?: boolean | null;
+    boundDomainCount?: number;
     credentials?: { publishableKey?: string | null; expiresAt?: string | number | Date | null } | null;
   }>;
   emailConfigs: Array<{
@@ -142,6 +143,24 @@ function expiresWithin(value: unknown, ms: number, now: Date): boolean {
   return t - now.getTime() < ms;
 }
 
+export interface PaymentSetupStatus {
+  /** At least one domain is bound to an active account. */
+  configured: boolean;
+  /** Domains without a binding to an active account: they cannot take payments. */
+  unboundDomainIds: string[];
+}
+
+export function paymentSetupStatus(input: {
+  accounts: Array<{ isActive?: boolean | null; boundDomains: Array<{ id: string }> }>;
+  domainIds: string[];
+}): PaymentSetupStatus {
+  const bound = new Set(input.accounts.filter((a) => a.isActive !== false).flatMap((a) => a.boundDomains.map((d) => d.id)));
+  return {
+    configured: input.domainIds.some((id) => bound.has(id)),
+    unboundDomainIds: input.domainIds.filter((id) => !bound.has(id)),
+  };
+}
+
 export function aggregateIntegrations(input: AggregateInput, now: Date = new Date()): IntegrationItem[] {
   const items: IntegrationItem[] = [];
 
@@ -164,8 +183,9 @@ export function aggregateIntegrations(input: AggregateInput, now: Date = new Dat
     const masked = pc.credentials?.publishableKey
       ? `${String(pc.credentials.publishableKey).slice(0, 8)}…`
       : '';
-    const status: IntegrationItem['status'] = expiring ? 'warn' : (pc.isActive === false ? 'muted' : 'ok');
-    const statusLabel = expiring ? 'Renew' : (pc.isActive === false ? 'Disabled' : 'Connected');
+    const unbound = pc.isActive !== false && pc.boundDomainCount === 0;
+    const status: IntegrationItem['status'] = expiring || unbound ? 'warn' : (pc.isActive === false ? 'muted' : 'ok');
+    const statusLabel = expiring ? 'Renew' : unbound ? 'Not bound' : (pc.isActive === false ? 'Disabled' : 'Connected');
     items.push({
       key: `pay:${pc.id}`,
       kind: 'payment',

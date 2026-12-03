@@ -1,6 +1,6 @@
 import { defineRoute, ApiError } from '@/lib/api/define-route';
 import { makeFunnelDashboard } from '@/composition/make-funnel-dashboard';
-import { ExperimentNotFoundError } from '@/modules/funnel-dashboard/application/manage-experiment.service';
+import { ArmDomainCoverageError, ExperimentNotFoundError } from '@/modules/funnel-dashboard/application/manage-experiment.service';
 import { toExperimentDto } from '@/lib/dashboard/experiment-dto';
 
 export const POST = defineRoute('POST /api/funnel/:funnelId/experiment/arm', { feature: 'FUNNELS', status: 201 }, async ({ params, input }) => {
@@ -17,6 +17,7 @@ export const POST = defineRoute('POST /api/funnel/:funnelId/experiment/arm', { f
     );
   } catch (err) {
     if (err instanceof ExperimentNotFoundError) throw new ApiError(404, 'Experiment not found');
+    if (err instanceof ArmDomainCoverageError) throw new ApiError(400, err.message);
     throw err;
   }
 });

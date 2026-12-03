@@ -36,7 +36,7 @@ export class SendNotificationService implements SendNotificationPort {
     if (this.suppressionPolicy.isSuppressed(address, entries)) {
       const suppressed = Dispatch.queue({
         tenantId, idempotencyKey: command.idempotencyKey, channel: command.channel, recipient: address,
-        templateKey: TemplateKey.of(command.templateKey), templateVersionId: 'pending', senderIdentityId: 'pending', correlation,
+        templateKey: TemplateKey.of(command.templateKey), templateVersionId: 'pending', senderIdentityId: 'pending', correlation, senderHost: command.senderHost,
       });
       suppressed.suppress();
       const saved = await this.dispatches.save(suppressed);
@@ -49,7 +49,7 @@ export class SendNotificationService implements SendNotificationPort {
 
     const dispatch = Dispatch.queue({
       tenantId, idempotencyKey: command.idempotencyKey, channel: command.channel, recipient: address,
-      templateKey: TemplateKey.of(command.templateKey), templateVersionId: 'pending', senderIdentityId: 'pending', correlation,
+      templateKey: TemplateKey.of(command.templateKey), templateVersionId: 'pending', senderIdentityId: 'pending', correlation, senderHost: command.senderHost,
     });
     // carry render inputs needed by the job on the snapshot via correlation-free side fields
     (dispatch as any).renderInputs = { locale: command.locale ?? 'en', variables: command.variables, unsubscribeUrl: command.unsubscribeUrl };

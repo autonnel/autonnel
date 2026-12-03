@@ -31,6 +31,7 @@ export interface SerializedVariant {
   inventoryAvailable: number | null;
   inventoryPolicy: string;
   inventoryAsOf: string;
+  imageUrl?: string;
 }
 
 export interface SerializedProduct {
@@ -73,6 +74,7 @@ export function encodeProduct(p: CatalogProductView): SerializedProduct {
       inventoryAvailable: v.inventory.available,
       inventoryPolicy: v.inventory.policy,
       inventoryAsOf: v.inventory.asOf.toISOString(),
+      ...(v.imageUrl ? { imageUrl: v.imageUrl } : {}),
     })),
   };
 }
@@ -103,6 +105,7 @@ export function decodeProduct(row: SerializedProduct): CatalogProductView {
           v.inventoryPolicy as InventoryPolicy,
           new Date(v.inventoryAsOf),
         ),
+        imageUrl: v.imageUrl || undefined,
       }),
     ),
   });

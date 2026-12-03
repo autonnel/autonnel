@@ -1,5 +1,6 @@
 // tenantId is auto-injected by the Prisma extension on every write/where.
-import type { FunnelRepository, FunnelSummary } from '../../application/ports';
+import type { FunnelPatch, FunnelRepository, FunnelSummary } from '../../application/ports';
+import { assertPagesUnlocked } from '@/lib/pages/page-lock';
 
 type Client = ReturnType<typeof import('../../../platform/infra/prisma-tenant-extension').getTenantPrisma>;
 
@@ -7,6 +8,7 @@ interface FunnelRow {
   id: string;
   name: string;
   description: string | null;
+  tags: string[] | null;
   steps: unknown;
   transitions: unknown;
   createdAt: Date;
@@ -37,7 +39,7 @@ interface PageCloneRow {
 }
 
 function toSummary(row: FunnelRow): FunnelSummary {
-  return { id: row.id, name: row.name, description: row.description, createdAt: row.createdAt, updatedAt: row.updatedAt };
+  return { id: row.id, name: row.name, description: row.description, tags: row.tags ?? [], createdAt: row.createdAt, updatedAt: row.updatedAt };
 }
 
 export class PrismaFunnelDashboardRepository implements FunnelRepository {
@@ -53,14 +55,14 @@ export class PrismaFunnelDashboardRepository implements FunnelRepository {
     return row ? toSummary(row as unknown as FunnelRow) : null;
   }
 
-  async create(input: { name: string; description: string | null }): Promise<FunnelSummary> {
+  async create(input: { name: string; description: string | null; tags: string[] }): Promise<FunnelSummary> {
     const row = await this.db.funnel.create({
-      data: { name: input.name, description: input.description } as never,
+      data: { name: input.name, description: input.description, tags: input.tags } as never,
     });
     return toSummary(row as unknown as FunnelRow);
   }
 
-  async update(id: string, patch: { name?: string; description?: string | null }): Promise<FunnelSummary | null> {
+  async update(id: string, patch: FunnelPatch): Promise<FunnelSummary | null> {
     const result = await this.db.funnel.updateMany({ where: { id }, data: patch as never });
     if (result.count === 0) return null;
     const row = await this.db.funnel.findFirst({ where: { id } });
@@ -68,6 +70,9 @@ export class PrismaFunnelDashboardRepository implements FunnelRepository {
   }
 
   async delete(id: string): Promise<boolean> {
+    const row = (await this.db.funnel.findFirst({ where: { id } })) as { steps?: unknown } | null;
+    const steps = (row?.steps as Array<{ pageId?: string }> | null) ?? [];
+    await assertPagesUnlocked(this.db as never, steps.map((s) => s?.pageId ?? ''));
     const result = await this.db.funnel.deleteMany({ where: { id } });
     return result.count > 0;
   }
@@ -80,6 +85,7 @@ export class PrismaFunnelDashboardRepository implements FunnelRepository {
       data: {
         name,
         description: source.description,
+        tags: source.tags ?? [],
         steps,
         transitions: source.transitions,
       } as never,
@@ -132,7 +138,23 @@ export class PrismaFunnelDashboardRepository implements FunnelRepository {
         meta: (source.meta ?? undefined) as never,
       } as never,
     })) as { id: string };
+    await this.copyPageDomains(pageId, created.id, slug);
     return created.id;
+  }
+
+  // Keeps the source default; a source without one gets the default rule (primary, else earliest).
+  private async copyPageDomains(fromPageId: string, toPageId: string, slug: string): Promise<void> {
+    const rows = (await this.db.pageDomain.findMany({
+      where: { pageId: fromPageId },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      select: { domainId: true, isDefault: true, domain: { select: { isPrimary: true } } },
+    })) as Array<{ domainId: string; isDefault: boolean; domain: { isPrimary: boolean } }>;
+    if (rows.length === 0) return;
+    const chosen = (rows.find((r) => r.isDefault) ?? rows.find((r) => r.domain.isPrimary) ?? rows[0]).domainId;
+    await this.db.pageDomain.createMany({
+      data: rows.map((r) => ({ pageId: toPageId, domainId: r.domainId, slug, isDefault: r.domainId === chosen })) as never,
+      skipDuplicates: true,
+    });
   }
 
   private async uniqueSlug(base: string): Promise<string> {

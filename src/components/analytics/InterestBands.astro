@@ -4,7 +4,7 @@ import { biggestExit, bandStartPct, formatDuration } from '@/lib/stats/engagemen
 
 interface Props {
   row: InterestRow;
-  bandUrl: (slug: string | null, pct: number) => string | null;
+  bandUrl: (pageId: string, pct: number) => string | null;
 }
 
 const { row, bandUrl } = Astro.props;
@@ -54,7 +54,7 @@ const STOPPED_HERE_HINT =
             </thead>
             <tbody>
               {row.bands.map((b) => {
-                const href = bandUrl(row.pageSlug, bandStartPct(b.index));
+                const href = bandUrl(row.pageId, bandStartPct(b.index));
                 const isTop = top?.index === b.index;
                 return (
                   <tr class="border-b border-[#F3F4F6]">

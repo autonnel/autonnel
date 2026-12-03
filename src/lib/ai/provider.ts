@@ -13,6 +13,12 @@ export interface ResolvedModel {
   model: LanguageModel;
   modelId: string;
   protocol: 'anthropic' | 'openai-compatible' | 'workers-ai';
+  // Provider, endpoint and model id: changes whenever the model's configuration does.
+  signature?: string;
+}
+
+export function modelSignature(row: { provider: string; baseUrl: string; modelId: string }): string {
+  return `${row.provider}|${row.baseUrl.replace(/\/+$/, '')}|${row.modelId}`;
 }
 
 function isAnthropicEndpoint(provider: string, baseUrl: string): boolean {
@@ -26,11 +32,12 @@ export async function resolveLlmModel(name?: string): Promise<ResolvedModel> {
   }
 
   const modelId = row.modelId;
+  const signature = modelSignature(row);
   const normalizedUrl = row.baseUrl.replace(/\/+$/, '');
 
   if (row.provider === WORKERS_AI_PROVIDER) {
     logger.info('Creating Workers AI model', { transport: normalizedUrl ? 'rest' : 'binding', modelId });
-    return { model: createWorkersAiClient(row)(modelId), modelId, protocol: 'workers-ai' };
+    return { model: createWorkersAiClient(row)(modelId), modelId, protocol: 'workers-ai', signature };
   }
 
   if (isAnthropicEndpoint(row.provider, normalizedUrl)) {
@@ -40,6 +47,7 @@ export async function resolveLlmModel(name?: string): Promise<ResolvedModel> {
       model: createAnthropic({ baseURL: anthropicBaseUrl, apiKey: row.apiKey })(modelId),
       modelId,
       protocol: 'anthropic',
+      signature,
     };
   }
 
@@ -49,5 +57,6 @@ export async function resolveLlmModel(name?: string): Promise<ResolvedModel> {
     model: createOpenAI({ baseURL: normalizedUrl, apiKey: row.apiKey }).chat(modelId),
     modelId,
     protocol: 'openai-compatible',
+    signature,
   };
 }

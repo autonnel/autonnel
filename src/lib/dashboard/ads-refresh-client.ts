@@ -1,4 +1,4 @@
-// Client-side logic for the "Refresh now" button on /analytics/ads. Pure/testable functions plus a
+// Client-side logic for the "Refresh now" button on /marketing/ads. Pure/testable functions plus a
 // tiny poller, separated from the React component so the polling contract (and its non-negotiable
 // "no ticking countdown" rule -- see task-9b-report.md's UI contract correction) can be unit-tested
 // without rendering anything.

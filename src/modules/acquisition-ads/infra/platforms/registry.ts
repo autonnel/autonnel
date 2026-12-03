@@ -1,6 +1,6 @@
 import type { PlatformRef } from '../../domain/value-objects/platform-ref';
 
-export const SUPPORTED_PLATFORMS: PlatformRef[] = ['META', 'GOOGLE', 'TIKTOK'];
+export const SUPPORTED_PLATFORMS: PlatformRef[] = ['META', 'GOOGLE', 'TIKTOK', 'BING'];
 
 export function resolvePlatform(input: string): PlatformRef {
   const upper = input.toUpperCase();

@@ -10,7 +10,7 @@ const h = vi.hoisted(() => ({
 
 vi.mock('@/lib/auth/middleware', () => ({ checkAuth: h.checkAuth }));
 vi.mock('@/lib/rbac', () => ({
-  FEATURES: { ANALYTICS: 'analytics', SETTINGS_ADS: 'settings_ads', PERMISSIONS: 'permissions' },
+  FEATURES: { MARKETING: 'marketing', SETTINGS_ADS: 'settings_ads', PERMISSIONS: 'permissions' },
   userHasFeature: h.userHasFeature,
   canAccessPermissionsPageAsync: h.canAccessPermissionsPageAsync,
 }));
@@ -46,7 +46,7 @@ describe('GET /api/ads/sync/status', () => {
     expect(res.status).toBe(401);
   });
 
-  it('rejects a request without either ANALYTICS or SETTINGS_ADS', async () => {
+  it('rejects a request without either MARKETING or SETTINGS_ADS', async () => {
     userHasFeature.mockResolvedValue(false);
     const res = await GET(ctx());
     expect(res.status).toBe(403);

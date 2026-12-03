@@ -1,4 +1,10 @@
 import { describe, it, expect, vi } from 'vitest';
+
+// Audit rows are covered by the *.audit tests; here they would only hit the dummy test database.
+vi.mock('@/lib/audit/record', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/audit/record')>()),
+  recordAudit: () => undefined,
+}));
 import { RoleDashboardService } from './role-dashboard-service';
 import { RolePolicy } from '../domain/role-policy';
 import { toFeatureKey } from '../domain/feature-key';

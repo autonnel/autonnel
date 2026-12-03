@@ -4,8 +4,10 @@ import { checkAuth } from '@/lib/auth/middleware';
 import { userHasFeature, FEATURES } from '@/lib/rbac';
 import GoogleMapsPanel from '@/components/settings/GoogleMapsPanel';
 import BrowserRenderingPanel from '@/components/settings/BrowserRenderingPanel';
+import { parseServiceAccount } from '@/lib/google-maps/referrer-whitelist';
 import {
   getGoogleMapsApiKey,
+  getGoogleMapsServiceAccount,
   getCfBrowserRenderingAccountId,
   getCfBrowserRenderingApiToken,
 } from '@/lib/config/keys';
@@ -15,14 +17,10 @@ if (!auth.authenticated || !auth.user) {
   return Astro.redirect('/login');
 }
 
-const [hasSettings, canGoogleMaps, canBrowserRendering] = await Promise.all([
-  userHasFeature(auth.user.id, FEATURES.SETTINGS),
+const [showGoogleMaps, showBrowserRendering] = await Promise.all([
   userHasFeature(auth.user.id, FEATURES.SETTINGS_GOOGLE_MAPS),
   userHasFeature(auth.user.id, FEATURES.SETTINGS_BROWSER_RENDERING),
 ]);
-
-const showGoogleMaps = hasSettings || canGoogleMaps;
-const showBrowserRendering = hasSettings || canBrowserRendering;
 
 if (!showGoogleMaps && !showBrowserRendering) {
   return Astro.redirect('/');
@@ -34,8 +32,9 @@ function mask(value: string | undefined): string {
   return `••••${value.slice(-4)}`;
 }
 
-const [apiKey, accountId, apiToken] = await Promise.all([
+const [apiKey, mapsServiceAccount, accountId, apiToken] = await Promise.all([
   getGoogleMapsApiKey().catch(() => undefined),
+  getGoogleMapsServiceAccount().catch(() => undefined),
   getCfBrowserRenderingAccountId().catch(() => undefined),
   getCfBrowserRenderingApiToken().catch(() => undefined),
 ]);
@@ -43,6 +42,7 @@ const [apiKey, accountId, apiToken] = await Promise.all([
 const googleMapsInitial = {
   apiKeyMasked: mask(apiKey),
   hasConfig: Boolean(apiKey),
+  serviceAccountEmail: (mapsServiceAccount ? parseServiceAccount(mapsServiceAccount)?.client_email : '') ?? '',
 };
 
 const browserRenderingInitial = {

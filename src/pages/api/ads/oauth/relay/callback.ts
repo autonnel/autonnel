@@ -8,13 +8,10 @@ import { runWithTenant } from '@/lib/tenant/context';
 import { NoAdAccountsDiscoveredError } from '@/modules/acquisition-ads/domain/errors';
 import { createLogger } from '@/lib/logger';
 import { triggerFirstConnectBackfill } from '@/composition/trigger-ad-insights-backfill';
+import { adsOAuthReturnPath, parseAdsOAuthReturn } from '@/lib/dashboard/ads-oauth';
 
 const logger = createLogger('AdsOAuthRelayCallback');
 
-function redirectToSettings(params: Record<string, string>): Response {
-  const query = new URLSearchParams(params).toString();
-  return new Response(null, { status: 302, headers: { Location: `/settings/ads?${query}` } });
-}
 
 // Receives the hosted OAuth relay's cross-site POST (see docs/oauth-relay.md and
 // src/pages/api/ads/oauth/[platform]/authorize.ts's ?mode=relay branch). Not defineRoute: the
@@ -27,6 +24,10 @@ function redirectToSettings(params: Record<string, string>): Response {
 // raw `data`, or a token, since any of those landing in a Location header would leak into the
 // browser's history and any tools that read it.
 export const POST: APIRoute = async ({ request, url, locals }) => {
+  const returnPath = adsOAuthReturnPath(parseAdsOAuthReturn(url.searchParams.get('return')));
+  const redirectToSettings = (query: Record<string, string>): Response =>
+    new Response(null, { status: 302, headers: { Location: `${returnPath}?${new URLSearchParams(query)}` } });
+
   const state = url.searchParams.get('state');
   if (!state) return redirectToSettings({ error: 'missing_state' });
 

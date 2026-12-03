@@ -278,3 +278,50 @@ describe('MetaInsightsAdapter.fetchAccountTimezone', () => {
     expect(tz).toBe('America/Los_Angeles');
   });
 });
+
+describe('MetaInsightsAdapter breakdown fetches', () => {
+  const input = { accessToken: 't', externalAccountId: 'act_1', start: '2026-09-10', end: '2026-09-12' };
+  const base = {
+    ad_id: 'ad-1',
+    date_start: '2026-09-11',
+    spend: '1.50',
+    impressions: '100',
+    clicks: '10',
+    inline_link_clicks: '7',
+    account_currency: 'USD',
+  };
+
+  it('fetchHourlyInsights requests the advertiser-timezone hourly breakdown and parses the hour', async () => {
+    const page = { data: [{ ...base, hourly_stats_aggregated_by_advertiser_time_zone: '05:00:00 - 05:59:59' }], paging: {} };
+    const { impl, calls } = fetchStub([page]);
+    const { rows, truncated } = await new MetaInsightsAdapter(impl as never).fetchHourlyInsights(input);
+    const q = new URL(calls[0]).searchParams;
+    expect(q.get('level')).toBe('ad');
+    expect(q.get('time_increment')).toBe('1');
+    expect(q.get('breakdowns')).toBe('hourly_stats_aggregated_by_advertiser_time_zone');
+    expect(q.get('fields')).toBe('ad_id,spend,impressions,clicks,inline_link_clicks,account_currency');
+    expect(truncated).toBe(false);
+    expect(rows).toEqual([
+      { externalAdId: 'ad-1', date: '2026-09-11', hour: 5, currency: 'USD', spendMinor: 150, impressions: 100, clicks: 10, linkClicks: 7 },
+    ]);
+  });
+
+  it('fetchHourlyInsights sets truncated at the 40 page cap', async () => {
+    const page = {
+      data: [{ ...base, hourly_stats_aggregated_by_advertiser_time_zone: '00:00:00 - 00:59:59' }],
+      paging: { next: 'https://graph.facebook.com/next' },
+    };
+    const { impl } = fetchStub([page]);
+    const { truncated } = await new MetaInsightsAdapter(impl as never).fetchHourlyInsights(input);
+    expect(truncated).toBe(true);
+    expect(impl).toHaveBeenCalledTimes(40);
+  });
+
+  it('fetchCountryInsights upper-cases countries and maps unknown to ZZ', async () => {
+    const page = { data: [{ ...base, country: 'us' }, { ...base, country: 'unknown' }], paging: {} };
+    const { impl, calls } = fetchStub([page]);
+    const { rows } = await new MetaInsightsAdapter(impl as never).fetchCountryInsights(input);
+    expect(new URL(calls[0]).searchParams.get('breakdowns')).toBe('country');
+    expect(rows.map((r) => r.country)).toEqual(['US', 'ZZ']);
+  });
+});

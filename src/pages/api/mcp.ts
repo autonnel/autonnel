@@ -3,6 +3,8 @@ import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/
 import { withApiPrincipal } from "@/composition/external-auth";
 import { makeMcpServer } from "@/composition/mcp/make-mcp";
 import { createLogger } from "@/lib/logger";
+import { getAgentAccess } from "@/lib/agent-access/config";
+import { knownAgentToolNames } from '@/lib/agent/tool-names';
 
 const logger = createLogger("McpRoute");
 
@@ -21,7 +23,8 @@ export const POST: APIRoute = (context) =>
   withApiPrincipal(context, async (principal) => {
     // Stateless: a fresh server + transport per request. tenantId and principal live in
     // AsyncLocalStorage, so a shared instance would leak one caller's tenant into the next.
-    const { server } = makeMcpServer({ locals: context.locals, principal });
+    const access = await getAgentAccess(knownAgentToolNames());
+    const { server } = await makeMcpServer({ locals: context.locals, principal, access });
     const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined });
     transport.onerror = (error) => logger.error("MCP transport error", { error });
     await server.connect(transport);

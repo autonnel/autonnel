@@ -37,7 +37,7 @@ export function buildTenantInjector(unscopedModels: Set<string>) {
   };
 }
 
-const UNSCOPED_MODELS = new Set(["User", "ConfigEntry"]);
+const UNSCOPED_MODELS = new Set(["User", "UserTotp", "ConfigEntry"]);
 
 let moduleExtended: ReturnType<typeof makeExtended> | undefined;
 

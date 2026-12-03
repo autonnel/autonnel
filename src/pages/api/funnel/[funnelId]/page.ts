@@ -3,6 +3,7 @@ import { requireFeature } from '@/modules/identity/published/principal';
 import { makeAuthoring } from '@/composition/make-authoring';
 import { authoringDepsFromLocals } from '@/composition/authoring-runtime';
 import { createLogger } from '@/lib/logger';
+import { PageLockedError } from '@/lib/pages/page-lock';
 
 const logger = createLogger('FunnelStepRoute');
 
@@ -26,6 +27,9 @@ export const POST: APIRoute = async ({ request, params, locals }) => {
     });
     return new Response(JSON.stringify({ ok: true }), { status: 200 });
   } catch (error) {
+    if (error instanceof PageLockedError) {
+      return new Response(JSON.stringify({ error: error.message, code: error.code }), { status: 423 });
+    }
     logger.error('Add funnel step failed', { error, funnelId: params.funnelId });
     return new Response(JSON.stringify({ error: 'Add funnel step failed', detail: (error as Error).message }), { status: 422 });
   }
@@ -49,6 +53,9 @@ export const DELETE: APIRoute = async ({ request, params, locals }) => {
     await authoring.funnelComposing.removeStep({ funnelId: params.funnelId!, pageId: body.funnelPageId });
     return new Response(JSON.stringify({ ok: true }), { status: 200 });
   } catch (error) {
+    if (error instanceof PageLockedError) {
+      return new Response(JSON.stringify({ error: error.message, code: error.code }), { status: 423 });
+    }
     logger.error('Remove funnel step failed', { error, funnelId: params.funnelId });
     return new Response(JSON.stringify({ error: 'Remove funnel step failed', detail: (error as Error).message }), { status: 422 });
   }
@@ -74,6 +81,9 @@ export const PUT: APIRoute = async ({ request, params, locals }) => {
     });
     return new Response(JSON.stringify({ ok: true }), { status: 200 });
   } catch (error) {
+    if (error instanceof PageLockedError) {
+      return new Response(JSON.stringify({ error: error.message, code: error.code }), { status: 423 });
+    }
     logger.error('Replace funnel step failed', { error, funnelId: params.funnelId });
     return new Response(JSON.stringify({ error: 'Replace funnel step failed', detail: (error as Error).message }), { status: 422 });
   }
@@ -99,6 +109,9 @@ export const PATCH: APIRoute = async ({ request, params, locals }) => {
     });
     return new Response(JSON.stringify({ ok: true }), { status: 200 });
   } catch (error) {
+    if (error instanceof PageLockedError) {
+      return new Response(JSON.stringify({ error: error.message, code: error.code }), { status: 423 });
+    }
     logger.error('Update funnel step slug failed', { error, funnelId: params.funnelId });
     return new Response(JSON.stringify({ error: 'Update funnel step slug failed', detail: (error as Error).message }), { status: 422 });
   }

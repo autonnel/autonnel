@@ -15,6 +15,7 @@ const readPort = {
 const makeReadSide = vi.hoisted(() => vi.fn());
 vi.mock("@/composition/make-commerce-gateway", () => ({
   makeLiveStorefrontCatalogReadSide: (...args: unknown[]) => makeReadSide(...args),
+  readSellingMarkets: async () => [{ currencyCode: "EUR", countryCode: "DE" }],
 }));
 
 import { GET } from "./products";
@@ -70,10 +71,12 @@ describe("GET /api/shop/products", () => {
     expect(makeReadSide).toHaveBeenCalledWith({ countryCode: "GB" });
   });
 
-  it("rejects an unsupported regionId currency with 400", async () => {
-    const request = new Request("https://shop.test/api/shop/products?regionId=XXX");
+  it("rejects a currency the backend does not sell in with 400 and says why", async () => {
+    const request = new Request("https://shop.test/api/shop/products?regionId=RON");
     const res = await (GET as any)({ request, params: {}, locals: {} });
     expect(res.status).toBe(400);
+    expect(JSON.stringify(await res.json())).toContain("Unsupported checkout currency: RON");
+    expect(makeReadSide).not.toHaveBeenCalled();
   });
 
   it("maps a list page to ShopProductDto (major units, fallback currency)", async () => {

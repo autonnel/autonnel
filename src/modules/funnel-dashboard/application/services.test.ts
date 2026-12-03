@@ -1,16 +1,28 @@
 import { describe, it, expect, vi } from 'vitest';
+
+// Audit rows are covered by the *.audit tests; here they would only hit the dummy test database.
+vi.mock('@/lib/audit/record', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/audit/record')>()),
+  recordAudit: () => undefined,
+}));
+vi.mock('@/lib/audit/snapshot', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/audit/snapshot')>()),
+  auditFunnelBefore: async () => ({ name: null, pageIds: [] }),
+}));
 import { ManageFunnelsService, FunnelNotFoundError } from './manage-funnels.service';
 import { ManageFunnelScriptsService, FunnelScriptNotFoundError } from './manage-funnel-scripts.service';
 import {
   ManageExperimentService,
+  ArmDomainCoverageError,
   ExperimentNotFoundError,
   ExperimentExistsError,
 } from './manage-experiment.service';
 import { FunnelScript } from '../domain/funnel-script';
+import { TagValidationError } from '@/lib/funnels/tags';
 import { Experiment, ExperimentArm } from '../domain/experiment';
 import type { FunnelRepository, FunnelScriptRepository, ExperimentRepository, ExperimentWithArms } from './ports';
 
-const summary = { id: 'f1', name: 'A', description: null, createdAt: new Date(), updatedAt: new Date() };
+const summary = { id: 'f1', name: 'A', description: null, tags: ['vip'], createdAt: new Date(), updatedAt: new Date() };
 
 describe('ManageFunnelsService', () => {
   it('create trims and requires a name', async () => {
@@ -18,7 +30,23 @@ describe('ManageFunnelsService', () => {
     const svc = new ManageFunnelsService(repo);
     await expect(svc.create({ name: '   ' })).rejects.toThrow('Name is required');
     await svc.create({ name: '  Promo  ', description: ' hi ' });
-    expect(repo.create).toHaveBeenCalledWith({ name: 'Promo', description: 'hi' });
+    expect(repo.create).toHaveBeenCalledWith({ name: 'Promo', description: 'hi', tags: [] });
+  });
+
+  it('create and update normalize tags', async () => {
+    const repo = { create: vi.fn().mockResolvedValue(summary), update: vi.fn().mockResolvedValue(summary), findById: vi.fn().mockResolvedValue(summary) } as unknown as FunnelRepository;
+    const svc = new ManageFunnelsService(repo);
+    await svc.create({ name: 'A', tags: [' vip ', 'VIP', 'Hair'] });
+    expect(repo.create).toHaveBeenCalledWith({ name: 'A', description: null, tags: ['vip', 'Hair'] });
+    await svc.update('f1', { tags: [' a ', 'A'] });
+    expect(repo.update).toHaveBeenCalledWith('f1', { tags: ['a'] });
+  });
+
+  it('update rejects over-limit tags', async () => {
+    const repo = { update: vi.fn() } as unknown as FunnelRepository;
+    const svc = new ManageFunnelsService(repo);
+    await expect(svc.update('f1', { tags: Array.from({ length: 21 }, (_, i) => `t${i}`) })).rejects.toBeInstanceOf(TagValidationError);
+    expect(repo.update).not.toHaveBeenCalled();
   });
 
   it('update rejects empty name and requires a field', async () => {
@@ -176,6 +204,25 @@ describe('ManageExperimentService', () => {
     const added = (repo.addArm as ReturnType<typeof vi.fn>).mock.calls[0][0] as ExperimentArm;
     expect(added.order).toBe(4);
     expect(added.targetPageId).toBe('p1');
+  });
+
+  it('addArm rejects a target page missing an entry-page domain', async () => {
+    const exp = rehydrate();
+    const repo = {
+      findByFunnel: vi.fn().mockResolvedValue(withArms(exp, [arm('a')])),
+      addArm: vi.fn(),
+    } as unknown as ExperimentRepository;
+    const coverage = {
+      missingHostsForArm: vi.fn().mockResolvedValue({ pageName: 'Variant LP', missing: ['a.com', 'b.com'] }),
+      gapAfterPageDomainChange: vi.fn(),
+    };
+    const svc = new ManageExperimentService(repo, coverage);
+    await expect(svc.addArm('f1', { name: 'C', weight: 20, targetPageId: 'p1' })).rejects.toThrow(
+      'Variant page "Variant LP" must be on every domain of the entry page; missing: a.com, b.com',
+    );
+    await expect(svc.addArm('f1', { name: 'C', weight: 20, targetPageId: 'p1' })).rejects.toBeInstanceOf(ArmDomainCoverageError);
+    expect(coverage.missingHostsForArm).toHaveBeenCalledWith('f1', { targetPageId: 'p1', targetFunnelId: undefined });
+    expect(repo.addArm).not.toHaveBeenCalled();
   });
 
   it('updateArm edits an existing arm', async () => {

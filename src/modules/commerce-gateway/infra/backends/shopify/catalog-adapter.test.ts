@@ -25,6 +25,7 @@ const productsResponse = {
               sku: "SKU1",
               inventoryQuantity: 5,
               inventoryPolicy: "DENY",
+              image: { url: "https://cdn/v11.jpg" },
               contextualPricing: {
                 price: { amount: "19.99", currencyCode: "USD" },
                 compareAtPrice: { amount: "24.99", currencyCode: "USD" },
@@ -55,6 +56,7 @@ describe("ShopifyCatalogAdapter", () => {
     expect(variant.presentmentPrices.resolveCompare(usMarket)?.amountMinor).toBe(2499);
     expect(variant.inventory.available).toBe(5);
     expect(variant.inventory.policy).toBe("deny");
+    expect(variant.imageUrl).toBe("https://cdn/v11.jpg");
   });
 
   it("treats untracked inventory as continue-policy so quantity 0 stays sellable", async () => {
@@ -155,5 +157,41 @@ describe("ShopifyCatalogAdapter", () => {
     const fetchFn = vi.fn(async () => new Response(JSON.stringify({ errors: [{ message: "db down" }] }), { status: 200 }));
     const client = new ShopifyGraphqlClient({ shopDomain: "s", accessToken: "t", apiVersion: "v" }, fetchFn);
     await expect(new ShopifyCatalogAdapter(client, "US").currencyRates()).rejects.toBeInstanceOf(BackendError);
+  });
+
+  describe("sellingMarkets", () => {
+    const errorsClient = (errors: unknown[]) =>
+      new ShopifyGraphqlClient({ shopDomain: "s", accessToken: "t", apiVersion: "v" }, vi.fn(async () => new Response(JSON.stringify({ errors }), { status: 200 })));
+
+    it("maps each currency to the first country priced in it, primary market first", async () => {
+      const client = fakeClient({
+        markets: {
+          nodes: [
+            { enabled: true, primary: false, regions: { nodes: [{ code: "de", currency: { currencyCode: "EUR" } }, { code: "FR", currency: { currencyCode: "EUR" } }] } },
+            { enabled: false, primary: false, regions: { nodes: [{ code: "JP", currency: { currencyCode: "JPY" } }] } },
+            { enabled: true, primary: true, regions: { nodes: [{ code: "US", currency: { currencyCode: "USD" } }, {}, { code: "PR", currency: { currencyCode: "USD" } }] } },
+            { enabled: true, primary: false, regions: { nodes: [{ code: "RO", currency: { currencyCode: "ron" } }] } },
+          ],
+        },
+      });
+      expect(await new ShopifyCatalogAdapter(client, "US").sellingMarkets()).toEqual([
+        { currencyCode: "USD", countryCode: "US" },
+        { currencyCode: "EUR", countryCode: "DE" },
+        { currencyCode: "RON", countryCode: "RO" },
+      ]);
+      expect(client.query.mock.calls[0][0]).toContain("query Markets");
+    });
+
+    it("returns null without the read_markets scope or on a picocart without the operation", async () => {
+      const denied = errorsClient([{ message: "Access denied for markets field. Required access: `read_markets` access scope.", extensions: { code: "ACCESS_DENIED" } }]);
+      expect(await new ShopifyCatalogAdapter(denied, "US").sellingMarkets()).toBeNull();
+      const oldPicocart = errorsClient([{ message: "Unsupported operation: Markets" }]);
+      expect(await new ShopifyCatalogAdapter(oldPicocart, "US").sellingMarkets()).toBeNull();
+    });
+
+    it("rethrows other failures", async () => {
+      await expect(new ShopifyCatalogAdapter(errorsClient([{ message: "db down" }]), "US").sellingMarkets()).rejects.toBeInstanceOf(BackendError);
+      await expect(new ShopifyCatalogAdapter(fakeClient({}), "US").sellingMarkets()).rejects.toThrow(/unexpected markets/);
+    });
   });
 });

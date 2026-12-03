@@ -1,0 +1,24 @@
+---
+import { marketingTabs, type MarketingNavTab } from '@/lib/dashboard/marketing-helpers';
+
+interface Props {
+  active: MarketingNavTab;
+}
+const { active } = Astro.props;
+---
+<div class="col-span-12 -mb-2">
+  <div class="border-b border-ds-line">
+    <nav class="flex items-center gap-1" aria-label="Marketing sections">
+      {marketingTabs().map((t) => (
+        <a
+          href={t.href}
+          class={active === t.id
+            ? 'inline-flex items-center px-3 py-2.5 text-[13px] font-medium text-ds-ink border-b-2 border-ds-ink no-underline'
+            : 'inline-flex items-center px-3 py-2.5 text-[13px] font-medium text-ds-muted hover:text-ds-ink border-b-2 border-transparent no-underline'}
+        >
+          {t.label}
+        </a>
+      ))}
+    </nav>
+  </div>
+</div>

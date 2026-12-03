@@ -1,3 +1,8 @@
+import type { CoreMemoryView, MemoryRevisionView } from './settings';
+
+export const PAGE_NAME_MAX = 100;
+export const PAGE_SLUG_MAX = 100;
+
 // NOT in this registry: the NDJSON-streaming AI editor endpoints
 // (POST /api/page/ai-chat, POST /api/page/grapes-ai-chat) and the multipart upload endpoints
 // (upload-asset, upload-folder, ai-upload, import-html). defineRoute/apiCall model a single
@@ -6,6 +11,26 @@
 export type PageStatusDto = 'DRAFT' | 'PUBLISHED';
 export type PageEditorTypeDto = 'PUCK' | 'HTML' | 'GRAPESJS';
 export type PageTypeInput = 'checkout' | 'thankyou' | 'upsell' | 'error' | 'custom';
+
+export interface PageDomainDto {
+  id: string;
+  host: string;
+  isPrimary: boolean;
+}
+
+export interface PageAttachedDomainDto extends PageDomainDto {
+  isDefault: boolean;
+}
+
+export interface PageDomainSummaryDto extends PageDomainDto {
+  pageCount: number;
+}
+
+export interface PageDomainConflictDto {
+  pageId: string;
+  slug: string;
+  pageName: string;
+}
 
 export interface PageListItemDto {
   id: string;
@@ -16,6 +41,9 @@ export interface PageListItemDto {
   editorType: string;
   createdAt: string;
   updatedAt: string;
+  domains: PageAttachedDomainDto[];
+  locked: boolean;
+  lockedAt: string | null;
 }
 
 export interface PageFunnelBindingDto {
@@ -52,6 +80,9 @@ export interface PageDetailDto {
   publishedAt: string | null;
   createdAt: string;
   updatedAt: string;
+  domains: PageAttachedDomainDto[];
+  locked: boolean;
+  lockedAt: string | null;
 }
 
 export interface CreatePageInputDto {
@@ -60,6 +91,12 @@ export interface CreatePageInputDto {
   type: PageTypeInput;
   editorType?: PageEditorTypeDto;
   templateName?: string;
+  /** A saved template's id; exclusive with templateName. */
+  templateId?: string;
+  /** Max 50. Omitted attaches the primary domain, [] attaches none. */
+  domainIds?: string[];
+  /** Must be one of the page's domains; omitted keeps or picks the default. */
+  defaultDomainId?: string;
 }
 
 export interface CopyPageInputDto {
@@ -81,6 +118,9 @@ export interface UpdatePageInputDto {
   settings?: unknown;
   meta?: unknown;
   planContent?: unknown;
+  /** Max 50. Replaces the attached domains; [] detaches all. */
+  domainIds?: string[];
+  defaultDomainId?: string;
 }
 
 export interface AiModelDto {
@@ -124,6 +164,22 @@ export interface FunnelNextStepDto {
   currentPageType: string | null;
 }
 
+export interface PageTemplateSummaryDto {
+  id: string;
+  key: string;
+  name: string;
+  pageType: string;
+  defaultSlug: string | null;
+  createdAt: string;
+  createdBy: string | null;
+}
+
+export interface PersonalMemoryWire {
+  memory: CoreMemoryView;
+  revisions: MemoryRevisionView[];
+  limit: number;
+}
+
 export interface PagesContracts {
   'GET /api/page': { input: null; output: PageListDto };
   'POST /api/page': { input: CreatePageInputDto; output: PageDetailDto };
@@ -132,8 +188,29 @@ export interface PagesContracts {
   'PATCH /api/page/:pageId': { input: { document: unknown; bindings?: unknown }; output: { ok: true } };
   'DELETE /api/page/:pageId': { input: null; output: { success: true } };
   'POST /api/page/:pageId/publish': { input: null; output: { ok: true } };
+  'POST /api/page/:pageId/lock': { input: null; output: { lockedAt: string } };
+  'POST /api/page/:pageId/unlock': { input: { code: string }; output: { ok: true } };
+  'GET /api/account/totp': { input: null; output: { enrolled: boolean; enrolledAt: string | null } };
+  'POST /api/account/totp': { input: { secret: string; code: string; currentCode?: string }; output: { ok: true } };
+  'POST /api/account/totp/secret': { input: null; output: { secret: string; otpauthUrl: string } };
+  'GET /api/account/memory': { input: null; output: PersonalMemoryWire };
+  'PUT /api/account/memory': { input: { text: string } | { restore: string }; output: PersonalMemoryWire };
+  'GET /api/account/notification-channel': { input: null; output: { channel: PersonalChannelView | null } };
+  'PUT /api/account/notification-channel': { input: { channel: PersonalChannelInput }; output: { channel: PersonalChannelView } };
+  'DELETE /api/account/notification-channel': { input: null; output: { channel: null } };
+  'POST /api/account/notification-channel/test': { input: { channel?: PersonalChannelInput } | null; output: { ok: true } | { ok: false; error: string } };
   'POST /api/page/copy': { input: CopyPageInputDto; output: PageDetailDto };
+  'POST /api/page/:pageId/save-as-template': { input: { name?: string } | null; output: PageTemplateSummaryDto };
+  'GET /api/page-templates': { input: null; output: { templates: PageTemplateSummaryDto[]; canDelete: boolean } };
+  'DELETE /api/page-templates/:templateId': { input: null; output: { success: true } };
   'GET /api/page/:pageId/funnel-next-step': { input: null; output: FunnelNextStepDto };
+  'GET /api/page/domains': { input: null; output: PageDomainSummaryDto[] };
+  // pageIds: max 200.
+  'POST /api/page/domains/:domainId/attach': {
+    input: { pageIds: string[] };
+    output: { attached: string[]; conflicts: PageDomainConflictDto[] };
+  };
+  'POST /api/page/domains/:domainId/detach': { input: { pageIds: string[] }; output: { ok: true } };
   'GET /api/page/ai-models': { input: null; output: { models: AiModelDto[] } };
   'GET /api/page/:pageId/chat-sessions': { input: null; output: { sessions: ChatSessionSummaryDto[] } };
   'POST /api/page/:pageId/chat-sessions': {
@@ -150,3 +227,13 @@ export interface PagesContracts {
   // assetId passed via ?assetId= (DELETE has no body).
   'DELETE /api/page/:pageId/assets': { input: null; output: { success: true } };
 }
+
+export type PersonalChannelInput =
+  | { type: 'email'; address: string }
+  | { type: 'feishu'; webhookUrl: string; secret?: string }
+  | { type: 'slack'; webhookUrl: string };
+// Hook addresses come back as their last characters only.
+export type PersonalChannelView =
+  | { type: 'email'; address: string }
+  | { type: 'feishu'; webhookUrl: string; hasSecret: boolean }
+  | { type: 'slack'; webhookUrl: string };

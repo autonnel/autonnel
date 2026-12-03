@@ -15,6 +15,7 @@ import {
   type PeriodTotals,
 } from '@/lib/stats/diagnostics';
 import type { SegmentDimension } from '@/contracts/analytics-diagnostics';
+import { clickIdArrivalClause } from '@/lib/dashboard/funnel-stats-queries';
 
 const PAID_ORDER_STATUSES = ['PAID', 'PARTIALLY_REFUNDED', 'REFUNDED', 'SHIPPED', 'DELIVERED'];
 
@@ -33,6 +34,16 @@ export interface DiagnosticsRange {
   funnelId: string;
   from: Date;
   to: Date;
+  clickIdOnly?: boolean;
+}
+
+const EVENT_E = 'e."visitorId"';
+const EVENT_BARE = '"user_activity_events"."visitorId"';
+const ORDER_O = `o."attribution"->>'visitorId'`;
+
+// Every diagnostics query binds tenant, funnel, from, to as $1..$4.
+function clid(range: DiagnosticsRange, visitorColumn: string): string {
+  return clickIdArrivalClause(range.clickIdOnly, visitorColumn, '$2', '$3', '$4');
 }
 
 function toNumber(value: unknown): number {
@@ -51,6 +62,7 @@ function cacheKey(view: string, range: DiagnosticsRange, dimension = ''): string
     range.from.toISOString(),
     range.to.toISOString(),
     dimension,
+    range.clickIdOnly ? 'clid' : '',
   ].join(':');
 }
 
@@ -111,7 +123,7 @@ async function loadVisitorFirstTouch(
       AND e."funnelId" = $2
       AND e."kind" = 'page_view'
       AND e."occurredAt" >= $3
-      AND e."occurredAt" <= $4
+      AND e."occurredAt" <= $4${clid(range, EVENT_E)}
     ORDER BY e."visitorId", e."occurredAt" ASC`;
   const rows = await getBasePrisma().$queryRawUnsafe<Array<Record<string, unknown>>>(sql, ...params);
   return rows.map((r) => ({
@@ -164,7 +176,7 @@ async function loadSegmentOrders(range: DiagnosticsRange, dimension: SegmentDime
       AND o."attribution"->>'funnelId' = $2
       AND o."createdAt" >= $3
       AND o."createdAt" <= $4
-      AND o."status"::text = ANY($5)`;
+      AND o."status"::text = ANY($5)${clid(range, ORDER_O)}`;
   const rows = await getBasePrisma().$queryRawUnsafe<Array<Record<string, unknown>>>(sql, ...params);
 
   interface Agg { orders: number; revenueMinor: number; visitors: Set<string> }
@@ -254,7 +266,7 @@ async function loadArmVisitors(range: DiagnosticsRange): Promise<ArmVisitorRow[]
         AND e."funnelId" = $2
         AND e."kind" = 'page_view'
         AND e."occurredAt" >= $3
-        AND e."occurredAt" <= $4
+        AND e."occurredAt" <= $4${clid(range, EVENT_E)}
     )
     SELECT a."experimentId" AS "experimentId", a."armId" AS "armId",
            COUNT(DISTINCT a."trackingId")::int AS "visitors"
@@ -282,7 +294,7 @@ async function loadArmOrders(range: DiagnosticsRange): Promise<ArmOrderRow[]> {
         AND o."attribution"->>'funnelId' = $2
         AND o."createdAt" >= $3
         AND o."createdAt" <= $4
-        AND o."status"::text = ANY($5)
+        AND o."status"::text = ANY($5)${clid(range, ORDER_O)}
     )
     SELECT a."experimentId" AS "experimentId", a."armId" AS "armId",
            COUNT(fo."id")::int AS "orders",
@@ -356,7 +368,7 @@ async function loadCheckoutStageCounts(range: DiagnosticsRange): Promise<Activit
     WHERE "tenantId" = $1
       AND "funnelId" = $2
       AND "occurredAt" >= $3
-      AND "occurredAt" <= $4
+      AND "occurredAt" <= $4${clid(range, EVENT_BARE)}
       AND "kind" IN ('checkout_view', 'shipping_submitted', 'payment_method_selected',
                      'payment_button_click', 'payment_submit', 'payment_success', 'payment_error')
     GROUP BY "kind"`;
@@ -373,7 +385,7 @@ async function loadProviderActions(range: DiagnosticsRange): Promise<ProviderAct
     WHERE "tenantId" = $1
       AND "funnelId" = $2
       AND "occurredAt" >= $3
-      AND "occurredAt" <= $4
+      AND "occurredAt" <= $4${clid(range, EVENT_BARE)}
       AND "kind" IN ('payment_button_click', 'payment_submit', 'payment_success', 'payment_error')
     GROUP BY "kind", "metadata"->>'provider'`;
   const rows = await getBasePrisma().$queryRawUnsafe<Array<Record<string, unknown>>>(sql, ...params);
@@ -438,7 +450,7 @@ async function loadCompletedBuckets(range: DiagnosticsRange): Promise<CompletedB
       AND o."attribution"->>'funnelId' = $2
       AND o."createdAt" >= $3
       AND o."createdAt" <= $4
-      AND o."status"::text = ANY($5)
+      AND o."status"::text = ANY($5)${clid(range, ORDER_O)}
     GROUP BY 1`;
   const rows = await getBasePrisma().$queryRawUnsafe<Array<Record<string, unknown>>>(sql, ...params);
   return rows.map((r) => ({
@@ -459,7 +471,7 @@ async function loadSessionVisitorBuckets(range: DiagnosticsRange): Promise<Sessi
         AND e."funnelId" = $2
         AND e."kind" = 'page_view'
         AND e."occurredAt" >= $3
-        AND e."occurredAt" <= $4
+        AND e."occurredAt" <= $4${clid(range, EVENT_E)}
       GROUP BY e."visitorId"
     )
     SELECT to_char(date_trunc('hour', "startedAt" AT TIME ZONE 'UTC'), 'YYYY-MM-DD"T"HH24:00:00.000"Z"') AS "bucketStart",
@@ -482,7 +494,7 @@ async function loadRevenueBuckets(range: DiagnosticsRange): Promise<RevenueBucke
       AND o."attribution"->>'funnelId' = $2
       AND o."createdAt" >= $3
       AND o."createdAt" <= $4
-      AND o."status"::text = ANY($5)
+      AND o."status"::text = ANY($5)${clid(range, ORDER_O)}
     GROUP BY 1`;
   const rows = await getBasePrisma().$queryRawUnsafe<Array<Record<string, unknown>>>(sql, ...params);
   return rows.map((r) => ({ bucketStart: String(r.bucketStart), revenueMinor: toNumber(r.revenueMinor) }));
@@ -536,14 +548,14 @@ async function loadEnteringVisitors(
         AND e."funnelId" = $2
         AND e."kind" = 'page_view'
         AND e."occurredAt" >= $3
-        AND e."occurredAt" <= $4
+        AND e."occurredAt" <= $4${clid(range, EVENT_E)}
     ),
     funnel_orders AS (
       SELECT DISTINCT o."attribution"->>'visitorId' AS "visitorId"
       FROM "orders" o
       WHERE o."tenantId" = $1
         AND o."attribution"->>'funnelId' = $2
-        AND o."status"::text = ANY($5)
+        AND o."status"::text = ANY($5)${clid(range, ORDER_O)}
     )
     SELECT (SELECT COUNT(*)::int FROM entering) AS "enteringVisitors",
            (SELECT COUNT(*)::int FROM entering e JOIN funnel_orders fo ON fo."visitorId" = e."visitorId") AS "convertingVisitors"`;
@@ -567,7 +579,7 @@ async function loadOrderTotals(range: DiagnosticsRange): Promise<{ orders: numbe
       AND o."attribution"->>'funnelId' = $2
       AND o."createdAt" >= $3
       AND o."createdAt" <= $4
-      AND o."status"::text = ANY($5)`;
+      AND o."status"::text = ANY($5)${clid(range, ORDER_O)}`;
   const rows = await getBasePrisma().$queryRawUnsafe<Array<Record<string, unknown>>>(sql, ...params);
   const row = rows[0] ?? {};
   return {
@@ -585,7 +597,7 @@ export interface TrendResult {
 export async function loadTrend(range: DiagnosticsRange): Promise<TrendResult> {
   return cached(cacheKey('trend', range), async () => {
     const prev = previousWindow(range.from, range.to);
-    const prevRange: DiagnosticsRange = { funnelId: range.funnelId, from: prev.from, to: prev.to };
+    const prevRange: DiagnosticsRange = { ...range, from: prev.from, to: prev.to };
 
     const [sessionVisitors, completed, revenue, currentTotals, previousTotals] = await Promise.all([
       loadSessionVisitorBuckets(range).catch(() => [] as SessionVisitorBucketRow[]),

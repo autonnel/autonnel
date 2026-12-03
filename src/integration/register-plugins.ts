@@ -5,6 +5,8 @@ import {
   setActivePolicyHooks,
   setActiveUiSlots,
   setPluginRuntimeParts,
+  setPublicPluginPrefixes,
+  setPublicPluginPaths,
   type ActiveUiSlots,
   type PluginRuntimeParts,
 } from '@/lib/plugins/registry';
@@ -19,8 +21,11 @@ import { registerPaymentProvider, unregisterPaymentProvider } from '@/lib/adapte
 import { IncompatiblePluginError, InvalidPluginContractError } from '@/lib/plugins/errors';
 import { satisfiesRange } from '@/lib/plugins/semver-range';
 import { parsePluginSchema } from '@/lib/plugins/schema-extension';
+import { pluginToolName } from '@/lib/plugins/agent-tool-name';
 import { createRequire } from 'node:module';
 import { isCloudflareRuntime } from '@/lib/runtime/env';
+import { setPluginFeatures, type PluginFeatureDef } from '@/modules/shared-kernel/plugin-features';
+import { FEATURES as CORE_FEATURE_KEYS } from '@/modules/identity/infra/feature-catalog';
 
 let autonnelVersion: string | null | undefined;
 
@@ -68,9 +73,74 @@ function collectCrons(p: AutonnelPlugin, parts: PluginRuntimeParts): void {
   }
 }
 
+const isKnownFeature = (p: AutonnelPlugin, feature: string) =>
+  (CORE_FEATURE_KEYS as readonly string[]).includes(feature) ||
+  (p.features ?? []).some((f) => f.id === feature);
+
+const AGENT_TOOL_NAME = /^[a-z][a-z0-9_]{0,63}$/;
+
+function collectAgentTools(p: AutonnelPlugin, parts: PluginRuntimeParts): void {
+  for (const tool of p.agentTools ?? []) {
+    if (!AGENT_TOOL_NAME.test(tool.name)) {
+      throw new InvalidPluginContractError(p.name, `agent tool name "${tool.name}" must match ${AGENT_TOOL_NAME}`);
+    }
+    if (!isKnownFeature(p, tool.requiredFeature)) {
+      throw new InvalidPluginContractError(p.name, `agent tool "${tool.name}" requiredFeature "${tool.requiredFeature}" must be a core feature or one of the plugin's own features`);
+    }
+    const full = pluginToolName(p.name, tool.name);
+    if (!AGENT_TOOL_NAME.test(full)) {
+      throw new InvalidPluginContractError(p.name, `agent tool "${full}" must match ${AGENT_TOOL_NAME}`);
+    }
+    const owner = parts.agentTools.find((t) => pluginToolName(t.pluginName, t.tool.name) === full);
+    if (owner) throw new InvalidPluginContractError(p.name, `agent tool "${full}" is already registered by ${owner.pluginName}`);
+    parts.agentTools.push({ pluginName: p.name, tool });
+  }
+}
+
+const AGENT_GUIDE_KEY = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const AGENT_GUIDE_MAX_BYTES = 6 * 1024;
+
+function collectAgentGuides(p: AutonnelPlugin, parts: PluginRuntimeParts): void {
+  const seen = new Set<string>();
+  for (const guide of p.agentGuides ?? []) {
+    if (!AGENT_GUIDE_KEY.test(guide.key)) throw new InvalidPluginContractError(p.name, `agent guide key "${guide.key}" must match ${AGENT_GUIDE_KEY}`);
+    if (seen.has(guide.key)) throw new InvalidPluginContractError(p.name, `agent guide "${guide.key}" is declared twice`);
+    if (!guide.title.trim() || !guide.body.trim()) throw new InvalidPluginContractError(p.name, `agent guide "${guide.key}" needs a title and a body`);
+    if (guide.summary.length > 160) throw new InvalidPluginContractError(p.name, `agent guide "${guide.key}" summary is over 160 characters`);
+    if (new TextEncoder().encode(guide.body).length > AGENT_GUIDE_MAX_BYTES) throw new InvalidPluginContractError(p.name, `agent guide "${guide.key}" is over 6 KB`);
+    seen.add(guide.key);
+    parts.agentGuides.push({ pluginName: p.name, guide });
+  }
+}
+
+const AUDIT_EVENT_NAME = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$/;
+
+function collectAuditActions(p: AutonnelPlugin, parts: PluginRuntimeParts): void {
+  const actions: PluginRuntimeParts['auditActions'][string] = {};
+  for (const [event, def] of Object.entries(p.auditActions ?? {})) {
+    if (!AUDIT_EVENT_NAME.test(event)) {
+      throw new InvalidPluginContractError(p.name, `audit action "${event}" must match ${AUDIT_EVENT_NAME}`);
+    }
+    if (!isKnownFeature(p, def?.feature)) {
+      throw new InvalidPluginContractError(p.name, `audit action "${event}" feature "${def?.feature}" must be a core feature or one of the plugin's own features`);
+    }
+    if (typeof def.label !== 'string' || !def.label.trim()) {
+      throw new InvalidPluginContractError(p.name, `audit action "${event}" needs a label`);
+    }
+    actions[event] = { feature: def.feature, label: def.label.trim() };
+  }
+  if (Object.keys(actions).length > 0) parts.auditActions[p.name] = actions;
+}
+
 function collectRuntimeParts(p: AutonnelPlugin, parts: PluginRuntimeParts, menu: ActiveUiSlots['menuAppend']): void {
   if (p.onConversion) parts.conversionSubscribers.push({ pluginName: p.name, handle: p.onConversion });
   collectCrons(p, parts);
+  collectAgentTools(p, parts);
+  collectAgentGuides(p, parts);
+  collectAuditActions(p, parts);
+  if (p.orderFacts) parts.orderFacts.push({ pluginName: p.name, orderFacts: p.orderFacts });
+  if (p.checkoutGuard) parts.checkoutGuards.push({ pluginName: p.name, handle: p.checkoutGuard });
+  if (p.storefrontGuard) parts.storefrontGuards.push({ pluginName: p.name, handle: p.storefrontGuard });
   if (p.schemaExtension) parts.models[p.name] = parsePluginSchema(p.name, p.schemaExtension).models.map((m) => m.name);
 
   for (const [kind, handle] of Object.entries(p.jobHandlers ?? {})) {
@@ -95,6 +165,23 @@ function collectRuntimeParts(p: AutonnelPlugin, parts: PluginRuntimeParts, menu:
   }
 }
 
+const FEATURE_ID_PATTERN = /^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)*$/;
+// Grants are matched with separators stripped, so "settings-logs" or "settingslogs" would alias SETTINGS_LOGS.
+const featureMatchKey = (key: string) => key.toUpperCase().replace(/[^A-Z0-9]/g, '');
+const CORE_FEATURE_MATCH_KEYS = new Set<string>(CORE_FEATURE_KEYS.map(featureMatchKey));
+
+function collectFeatures(p: AutonnelPlugin, into: Map<string, { pluginName: string; def: PluginFeatureDef }>): void {
+  for (const def of p.features ?? []) {
+    if (!FEATURE_ID_PATTERN.test(def.id)) throw new InvalidPluginContractError(p.name, `feature id "${def.id}" must match ${FEATURE_ID_PATTERN}`);
+    const matchKey = featureMatchKey(def.id);
+    if (CORE_FEATURE_MATCH_KEYS.has(matchKey)) throw new InvalidPluginContractError(p.name, `feature "${def.id}" collides with a core feature`);
+    const owner = into.get(matchKey);
+    if (owner) throw new InvalidPluginContractError(p.name, `feature "${def.id}" is already registered by ${owner.pluginName}`);
+    if (!def.label?.trim()) throw new InvalidPluginContractError(p.name, `feature "${def.id}" needs a label`);
+    into.set(matchKey, { pluginName: p.name, def });
+  }
+}
+
 const PAYMENT_SLUG = /^[A-Z][A-Z0-9_]{1,31}$/;
 const BUILT_IN_PAYMENT_SLUGS = new Set(['STRIPE', 'PAYPAL']);
 
@@ -111,17 +198,70 @@ function collectPaymentProviders(p: AutonnelPlugin, into: Map<string, PluginPaym
   }
 }
 
+export const RESERVED_TOP_LEVEL_SEGMENTS = [
+  'api', 'account', 'agent', 'settings', 'login', 'register', 'logout', 'setup', 'storefront', 'funnel', 'funnels', 'pages', 'page', 'analytics',
+  'auth', 'orders', 'products', 'payment', 'payments', 'cloaking', 'dashboard', 'media', 'n', 'preview', 'marketing',
+  '404', 'api-settings', 'dashboard-preview', 'permissions', 'refunds', 'transactions', 'overview', 'design', 'no-access', 'robots.txt', '_astro', '_image', '_actions',
+  '_errors', '_server-islands',
+];
+
+interface PublicRoute {
+  pluginName: string;
+  kind: 'prefix' | 'exact';
+  value: string;
+}
+
+const withSlash = (path: string) => (path.endsWith('/') ? path : `${path}/`);
+const staticPart = (pattern: string) => (pattern.includes('[') ? pattern.slice(0, pattern.indexOf('[')) : pattern);
+
+function toPublicRoute(pluginName: string, pattern: string): PublicRoute {
+  const fail = (reason: string) => new InvalidPluginContractError(pluginName, `public route "${pattern}" ${reason}`);
+  const dynamic = pattern.includes('[');
+  const value = staticPart(pattern);
+  if (!value.startsWith('/')) throw fail('must start with /');
+  const segments = value.split('/').filter((segment) => segment.length > 0);
+  if (segments.length === 0) throw fail('needs a non-empty static prefix');
+  if (dynamic && !value.endsWith('/')) throw fail('must have a static prefix ending with /');
+  if (RESERVED_TOP_LEVEL_SEGMENTS.includes(segments[0].toLowerCase())) throw fail(`cannot live under reserved path /${segments[0]}`);
+  return { pluginName, kind: dynamic ? 'prefix' : 'exact', value: dynamic ? value : value.replace(/\/+$/, '') };
+}
+
+function collectPublicRoutes(plugins: AutonnelPlugin[]): { prefixes: string[]; paths: string[] } {
+  const publicRoutes = plugins.flatMap((p) => (p.routes ?? []).filter((r) => r.public).map((r) => toPublicRoute(p.name, r.pattern)));
+  for (const pub of publicRoutes) {
+    for (const other of plugins) {
+      if (other.name === pub.pluginName) continue;
+      for (const route of other.routes ?? []) {
+        const a = withSlash(pub.value);
+        const b = withSlash(staticPart(route.pattern));
+        if (a.startsWith(b) || b.startsWith(a)) {
+          throw new InvalidPluginContractError(pub.pluginName, `public route "${pub.value}" overlaps route "${route.pattern}" of plugin ${other.name}`);
+        }
+      }
+    }
+  }
+  return {
+    prefixes: publicRoutes.filter((r) => r.kind === 'prefix').map((r) => r.value),
+    paths: publicRoutes.filter((r) => r.kind === 'exact').map((r) => r.value),
+  };
+}
+
+const CORE_ANALYTICS_TAB_IDS = ['overview', 'interest', 'ads'];
+
 export function registerPlugins(plugins: AutonnelPlugin[], options: { checkEngines?: boolean } = {}): void {
   let policyHooks: Required<PolicyHooks> = { ...DEFAULT_POLICY_HOOKS };
-  const uiSlots: ActiveUiSlots = { single: {}, menuAppend: [], sidebarSystemAppend: [], navHidden: [] };
+  const uiSlots: ActiveUiSlots = { single: {}, menuAppend: [], sidebarSystemAppend: [], sidebarWorkspaceAppend: [], analyticsTabsAppend: [], navHidden: [] };
   const adsPlatforms: AdsPlatformMeta[] = [];
-  const runtimeParts: PluginRuntimeParts = { conversionSubscribers: [], jobHandlers: {}, settingsPanels: [], crons: [], models: {} };
+  const runtimeParts: PluginRuntimeParts = { checkoutGuards: [], storefrontGuards: [], conversionSubscribers: [], jobHandlers: {}, settingsPanels: [], crons: [], orderFacts: [], agentTools: [], agentGuides: [], models: {}, auditActions: {} };
   const paymentProviders = new Map<string, PluginPaymentProviderEntry>();
+  const features = new Map<string, { pluginName: string; def: PluginFeatureDef }>();
+  const publicRoutes = collectPublicRoutes(plugins);
 
   for (const p of plugins) {
     if (options.checkEngines !== false) assertEngineCompatible(p);
     collectRuntimeParts(p, runtimeParts, uiSlots.menuAppend);
     collectPaymentProviders(p, paymentProviders);
+    collectFeatures(p, features);
 
     if (p.authProvider) {
       setActiveAuthProvider(p.authProvider);
@@ -138,6 +278,13 @@ export function registerPlugins(plugins: AutonnelPlugin[], options: { checkEngin
       if (s['topbar.org.name']) uiSlots.single['topbar.org.name'] = s['topbar.org.name'];
       if (s['settings.menu.append']) uiSlots.menuAppend.push(...s['settings.menu.append']);
       if (s['sidebar.system.append']) uiSlots.sidebarSystemAppend.push(...s['sidebar.system.append']);
+      if (s['sidebar.workspace.append']) uiSlots.sidebarWorkspaceAppend.push(...s['sidebar.workspace.append']);
+      if (s['analytics.tabs.append']) {
+        for (const tab of s['analytics.tabs.append']) {
+          if (CORE_ANALYTICS_TAB_IDS.includes(tab.id)) throw new InvalidPluginContractError(p.name, `analytics tab id "${tab.id}" collides with a core analytics tab`);
+        }
+        uiSlots.analyticsTabsAppend.push(...s['analytics.tabs.append']);
+      }
       if (s['nav.hidden']) uiSlots.navHidden.push(...s['nav.hidden']);
     }
 
@@ -152,4 +299,7 @@ export function registerPlugins(plugins: AutonnelPlugin[], options: { checkEngin
   setActiveUiSlots(uiSlots);
   setPluginAdsPlatforms(adsPlatforms);
   setPluginRuntimeParts(runtimeParts);
+  setPublicPluginPrefixes(publicRoutes.prefixes);
+  setPublicPluginPaths(publicRoutes.paths);
+  setPluginFeatures([...features.values()].map((f) => f.def));
 }

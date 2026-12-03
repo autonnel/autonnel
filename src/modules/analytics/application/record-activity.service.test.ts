@@ -160,3 +160,36 @@ describe('RecordActivityService custom kind cardinality cap', () => {
     expect(kindsOf(appended)).toContain('page_view');
   });
 });
+
+describe('RecordActivityService country', () => {
+  it('stamps the request country on every row', async () => {
+    const { store, appended } = makeStore();
+    const service = new RecordActivityService({ store });
+    await service.recordActivity({
+      events: [leaveEvent({ kind: 'page_view' }), leaveEvent({ kind: 'add_to_cart' })],
+      country: 'FR',
+    });
+    expect(appended).toHaveLength(2);
+    expect(appended.map((r) => (r as { country: string | null }).country)).toEqual(['FR', 'FR']);
+  });
+
+  it('ignores a client-sent country', async () => {
+    const { store, appended } = makeStore();
+    const service = new RecordActivityService({ store });
+    await service.recordActivity({
+      events: [{ ...leaveEvent({ kind: 'page_view' }), country: 'CN' } as RawActivityEvent],
+      country: null,
+    });
+    expect((appended[0] as { country: string | null }).country).toBeNull();
+  });
+
+  it('stamps the request asn on every row', async () => {
+    const { store, appended } = makeStore();
+    const service = new RecordActivityService({ store });
+    await service.recordActivity({
+      events: [leaveEvent({ kind: 'page_view' }), { ...leaveEvent({ kind: 'add_to_cart' }), asn: 1 } as RawActivityEvent],
+      asn: 32934,
+    });
+    expect(appended.map((r) => (r as { asn: number | null }).asn)).toEqual([32934, 32934]);
+  });
+});

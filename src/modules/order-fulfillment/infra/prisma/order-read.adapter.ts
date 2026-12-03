@@ -7,6 +7,7 @@ import type {
   OrderLineView,
   OrderRefundView,
 } from "../../application/order-dashboard-read-model";
+import { orderStorefrontHost, normalizeDomainFilter } from "../../application/order-dashboard-read-model";
 import type { OrderRow } from "./order-mapper";
 import { dbAll } from "@/lib/db";
 
@@ -42,7 +43,7 @@ export class PrismaOrderReadAdapter implements OrderReadPort {
     page: number;
     limit: number;
   }): Promise<OrderListPage> {
-    const where = buildWhere(input.filters);
+    const where = buildOrderListWhere(input.filters);
     const [total, rows] = await dbAll([
       () => this.db.order.count({ where }),
       () =>
@@ -64,7 +65,7 @@ export class PrismaOrderReadAdapter implements OrderReadPort {
 
   async forExport(filters: OrderListFilters): Promise<OrderListItem[]> {
     const rows = await this.db.order.findMany({
-      where: buildWhere(filters),
+      where: buildOrderListWhere(filters),
       orderBy: { createdAt: "desc" },
       take: EXPORT_CAP,
     });
@@ -77,7 +78,7 @@ export class PrismaOrderReadAdapter implements OrderReadPort {
   }
 }
 
-function buildWhere(filters: OrderListFilters): Record<string, unknown> {
+export function buildOrderListWhere(filters: OrderListFilters): Record<string, unknown> {
   const where: Record<string, unknown> = {};
   if (filters.status && filters.status.length > 0) where.status = { in: filters.status };
   if (filters.search) {
@@ -99,7 +100,20 @@ function buildWhere(filters: OrderListFilters): Record<string, unknown> {
     }
   }
   if (Object.keys(createdAt).length > 0) where.createdAt = createdAt;
+  const domain = normalizeDomainFilter(filters.domain);
+  if (domain) where.attribution = { path: ["storefrontHost"], equals: domain };
+  if (filters.paymentProvider) {
+    // Core intents store lowercase slugs, plugin registrations uppercase keys; IN keeps the index usable.
+    const value = filters.paymentProvider;
+    where.paymentProvider = { in: [...new Set([value, value.toLowerCase(), value.toUpperCase()])] };
+  }
+  if (filters.tags?.length) where.tags = { hasSome: filters.tags };
   return where;
+}
+
+function rowTags(row: OrderRow): string[] {
+  const tags = (row as { tags?: unknown }).tags;
+  return Array.isArray(tags) ? (tags as string[]) : [];
 }
 
 function toListItem(row: OrderRow & { createdAt?: Date | string }): OrderListItem {
@@ -113,6 +127,9 @@ function toListItem(row: OrderRow & { createdAt?: Date | string }): OrderListIte
     customerEmail: row.customerEmail,
     customerName: row.customerName ?? null,
     trackingNumber: row.trackingNumber ?? null,
+    storefrontHost: orderStorefrontHost(row.attribution as Record<string, unknown> | null),
+    paymentProvider: row.paymentProvider ?? null,
+    tags: rowTags(row),
     createdAt: toIso(row.createdAt),
   };
 }
@@ -155,6 +172,9 @@ function toDetail(
     backendOrderRef: row.backendOrderRef ?? null,
     note: row.note ?? null,
     attribution: (row.attribution as OrderDetailView["attribution"]) ?? null,
+    storefrontHost: orderStorefrontHost(row.attribution as Record<string, unknown> | null),
+    paymentProvider: row.paymentProvider ?? null,
+    tags: rowTags(row),
     contactChannel: row.contactChannel ?? null,
     contactNormalized: row.contactNormalized ?? null,
     hashedIdentity: row.hashedIdentity ?? null,

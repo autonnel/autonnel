@@ -1,12 +1,13 @@
 import React, { useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import { Button as DsButton, Card as DsCard, Badge as DsBadge } from '../primitives/ds';
-import { FormInput, AlertBox } from '../primitives';
+import { FormInput, AlertBox, Textarea, Label } from '../primitives';
 import { apiCall, ApiCallError } from '@/lib/api/client';
 
 interface GoogleMapsPanelInitial {
   apiKeyMasked: string;
   hasConfig: boolean;
+  serviceAccountEmail: string;
 }
 
 interface GoogleMapsPanelProps {
@@ -18,6 +19,8 @@ export default function GoogleMapsPanel({ initial }: GoogleMapsPanelProps) {
   const [showApiKey, setShowApiKey] = useState(false);
   const [apiKeyMasked, setApiKeyMasked] = useState(initial.apiKeyMasked);
   const [hasConfig, setHasConfig] = useState(initial.hasConfig);
+  const [serviceAccount, setServiceAccount] = useState('');
+  const [serviceAccountEmail, setServiceAccountEmail] = useState(initial.serviceAccountEmail);
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [removing, setRemoving] = useState(false);
@@ -31,19 +34,24 @@ export default function GoogleMapsPanel({ initial }: GoogleMapsPanelProps) {
     : 'AIza...';
 
   const handleSave = async () => {
-    if (!apiKey) {
-      setError('Enter an API key to save');
+    if (!apiKey && !serviceAccount) {
+      setError('Enter an API key or service account to save');
       return;
     }
     setSaving(true);
     setError(null);
     try {
-      const data = await apiCall('PUT /api/settings/google-maps', { apiKey });
+      const data = await apiCall('PUT /api/settings/google-maps', {
+        ...(apiKey ? { apiKey } : {}),
+        ...(serviceAccount ? { serviceAccount } : {}),
+      });
       setSaved(true);
       setTimeout(() => setSaved(false), 2000);
       setApiKey('');
+      setServiceAccount('');
       setApiKeyMasked(data.apiKeyMasked);
-      setHasConfig(true);
+      setServiceAccountEmail(data.serviceAccountEmail);
+      setHasConfig(data.hasConfig);
       setEditing(false);
     } catch (err) {
       setError(err instanceof ApiCallError || err instanceof Error ? err.message : 'Save failed');
@@ -57,8 +65,10 @@ export default function GoogleMapsPanel({ initial }: GoogleMapsPanelProps) {
     setRemoving(true);
     setError(null);
     try {
-      await apiCall('PUT /api/settings/google-maps', { apiKey: null });
+      await apiCall('PUT /api/settings/google-maps', { apiKey: null, serviceAccount: null });
       setApiKey('');
+      setServiceAccount('');
+      setServiceAccountEmail('');
       setApiKeyMasked('');
       setHasConfig(false);
       setEditing(false);
@@ -101,6 +111,10 @@ export default function GoogleMapsPanel({ initial }: GoogleMapsPanelProps) {
                 <dt className="text-[11.5px] uppercase tracking-wide text-ds-muted">API key</dt>
                 <dd className="text-[13px] text-ds-text break-all">{apiKeyMasked || '••••'}</dd>
               </div>
+              <div className="flex flex-col gap-0.5">
+                <dt className="text-[11.5px] uppercase tracking-wide text-ds-muted">Service account</dt>
+                <dd className="text-[13px] text-ds-text break-all">{serviceAccountEmail || 'Not set'}</dd>
+              </div>
             </dl>
           </div>
         </DsCard>
@@ -125,13 +139,26 @@ export default function GoogleMapsPanel({ initial }: GoogleMapsPanelProps) {
                 </button>
               </div>
             </div>
+            <div className="flex flex-col gap-1.5">
+              <Label>Service account JSON (optional)</Label>
+              <Textarea
+                value={serviceAccount}
+                onChange={(e) => setServiceAccount(e.target.value)}
+                placeholder={serviceAccountEmail ? `Stored: ${serviceAccountEmail} (leave blank to keep)` : '{"type": "service_account", ...}'}
+                rows={4}
+              />
+              <div className="text-[12px] text-ds-muted">
+                When set, each domain you add is appended to the key's HTTP referrer allowlist as https://&lt;domain&gt;/* and https://*.&lt;domain&gt;/*.
+                The service account needs permission to edit API keys. Failures are logged and never block adding a domain.
+              </div>
+            </div>
             <div className="flex items-center gap-3 pt-2">
               <DsButton variant="primary" onClick={handleSave} disabled={saving || removing}>
                 {saving && <Loader2 className="h-4 w-4 animate-spin" />}
                 Save
               </DsButton>
               {hasConfig && editing && (
-                <DsButton variant="default" onClick={() => { setEditing(false); setError(null); setApiKey(''); }} disabled={saving}>
+                <DsButton variant="default" onClick={() => { setEditing(false); setError(null); setApiKey(''); setServiceAccount(''); }} disabled={saving}>
                   Cancel
                 </DsButton>
               )}

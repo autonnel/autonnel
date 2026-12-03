@@ -2,8 +2,15 @@ import type { APIRoute } from 'astro';
 import { requireFeature, getPrincipal } from '@/modules/identity/published/principal';
 import { isUserPrincipal } from '@/modules/shared-kernel/principal';
 import { uploadBase64Image } from '@/lib/s3';
+import { getTenantPrisma } from '@/modules/platform/infra/prisma-tenant-extension';
 import { requireS3Config } from '@/lib/config/storage';
-import { getSiteUploadContext, buildUrlFromContext } from '@/lib/services/site-upload';
+import {
+  getSiteUploadContext,
+  requirePageUploadTarget,
+  buildUrlFromContext,
+  type SiteUploadContext,
+} from '@/lib/services/site-upload';
+import type { SiteS3Config } from '@/lib/s3';
 import { createLogger } from '@/lib/logger';
 
 const logger = createLogger('AiImageUpload');
@@ -12,6 +19,7 @@ const MAX_SIZE_BYTES = 10 * 1024 * 1024;
 
 interface UploadRequest {
   images: { base64: string; fileName: string }[];
+  pageId?: string;
 }
 
 function err(message: string, status: number): Response {
@@ -32,8 +40,17 @@ export const POST: APIRoute = async ({ request }) => {
     return err(`Maximum ${MAX_IMAGES} images allowed`, 400);
   }
 
-  const s3Config = await requireS3Config();
-  const uploadCtx = await getSiteUploadContext();
+  let s3Config: SiteS3Config;
+  let uploadCtx: SiteUploadContext | null;
+  if (body.pageId) {
+    const page = await getTenantPrisma().page.findFirst({ where: { id: body.pageId } });
+    const target = page ? await requirePageUploadTarget(page.id) : null;
+    if (!target) return err('Page not found', 404);
+    ({ s3Config, uploadCtx } = target);
+  } else {
+    s3Config = await requireS3Config();
+    uploadCtx = await getSiteUploadContext();
+  }
 
   const results: { url: string; key: string; fileName: string }[] = [];
 

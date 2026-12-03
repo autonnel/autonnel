@@ -86,4 +86,14 @@ describe('HandoffPayloadAssembler', () => {
     phone.buyer = { ...phone.buyer, channel: 'phone', normalized: '+15550001111' };
     expect(assembler.fromSnapshot({ ...base, snapshot: phone }).customer.email).toBeUndefined();
   });
+
+  it('carries the checkout phone next to the email', () => {
+    const base = { tenantId: 'default', saleRef: 'sale_1', capturedTotal: Money.of(2000, 'USD') };
+    expect('phone' in assembler.fromSnapshot({ ...base, snapshot: snapshot() }).customer).toBe(false);
+    const withPhone = snapshot();
+    withPhone.buyer = { ...withPhone.buyer, phone: '+48 600 100 200' };
+    const customer = assembler.fromSnapshot({ ...base, snapshot: withPhone }).customer;
+    expect(customer.email).toBe('ada@example.com');
+    expect(customer.phone).toBe('+48 600 100 200');
+  });
 });

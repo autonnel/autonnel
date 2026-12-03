@@ -8,6 +8,7 @@ export interface SendNotificationPort {
     mergeVariables: Record<string, unknown>;
     idempotencyKey: string;
     locale?: string;
+    senderHost?: string | null;
   }): Promise<void>;
 }
 

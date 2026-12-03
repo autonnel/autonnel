@@ -29,3 +29,19 @@ describe("ReadFulfillmentStatusService", () => {
     expect(result.status).toBe("unknown");
   });
 });
+
+describe("ReadFulfillmentStatusService.readOrderNumber", () => {
+  it("delegates to the vendor reader", async () => {
+    const reader: BackendFulfillmentReaderPort = {
+      readFulfillment: vi.fn(async () => ({ status: "unknown" as const })),
+      readOrderNumber: vi.fn(async () => "1015"),
+    };
+    expect(await new ReadFulfillmentStatusService(reader).readOrderNumber("gid://order/9")).toBe("1015");
+    expect(reader.readOrderNumber).toHaveBeenCalledWith(expect.any(ExternalRef));
+  });
+
+  it("is null for a backend that cannot report one", async () => {
+    const reader: BackendFulfillmentReaderPort = { readFulfillment: vi.fn(async () => ({ status: "unknown" as const })) };
+    expect(await new ReadFulfillmentStatusService(reader).readOrderNumber("gid://order/9")).toBeNull();
+  });
+});

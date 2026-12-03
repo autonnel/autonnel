@@ -1,7 +1,8 @@
 import { getBasePrisma, dbAll } from '@/lib/db';
-import { FEATURES, VIRTUAL_ADMIN_ROLE_ID, VIRTUAL_ADMIN_ROLE_NAME, type FeatureId } from './config';
+import { VIRTUAL_ADMIN_ROLE_ID, VIRTUAL_ADMIN_ROLE_NAME, allFeatureIds, grantsToFeatureIds, toGrantKey, type FeatureId } from './config';
 import { invalidateAllPermissionCaches, invalidateUserRolesCache } from './cache';
 import { getCurrentTenantId } from '@/lib/tenant/context';
+import { recordAudit } from '@/lib/audit/record';
 
 export interface RoleRecord {
   id: string;
@@ -57,7 +58,7 @@ export function virtualAdminRole(): RoleWithFeatures {
     isSystem: true,
     createdAt: now,
     updatedAt: now,
-    features: Object.values(FEATURES) as FeatureId[],
+    features: allFeatureIds(),
   };
 }
 
@@ -97,6 +98,37 @@ async function writeMembershipRoleIds(tenantId: string, userId: string, roleIds:
     create: { tenantId, userId, roleIds, status: 'active' },
     update: { roleIds },
   });
+}
+
+// Role names are resolved before the deferred write so a role deleted later still reads by name.
+async function recordUserRoleChange(tenantId: string, userId: string, before: string[], after: string[]): Promise<void> {
+  const added = after.filter((id) => !before.includes(id));
+  const removed = before.filter((id) => !after.includes(id));
+  if (added.length === 0 && removed.length === 0) return;
+  try {
+    const db = getBasePrisma();
+    const [roles, user] = await Promise.all([
+      db.role.findMany({ where: { id: { in: [...added, ...removed] }, tenantId }, select: { id: true, name: true } }),
+      db.user.findUnique({ where: { id: userId }, select: { email: true } }),
+    ]);
+    const nameOf = (id: string) => roles.find((r: { id: string }) => r.id === id)?.name ?? id;
+    const addedNames = added.map(nameOf).sort();
+    const removedNames = removed.map(nameOf).sort();
+    const parts = [addedNames.length ? `added ${addedNames.join(', ')}` : '', removedNames.length ? `removed ${removedNames.join(', ')}` : ''].filter(Boolean);
+    recordAudit({
+      action: 'user.roles_changed',
+      entityType: 'user',
+      entityId: userId,
+      entityLabel: user?.email ?? null,
+      summary: `Changed roles of ${user?.email ?? 'a user'}: ${parts.join('; ')}`,
+      changes: [
+        ...addedNames.map((name) => ({ field: `roles.${name}`, before: false, after: true })),
+        ...removedNames.map((name) => ({ field: `roles.${name}`, before: true, after: false })),
+      ],
+    });
+  } catch {
+    // Recording never fails the role change.
+  }
 }
 
 export class PrismaPermissionRepository implements IPermissionRepository {
@@ -169,12 +201,12 @@ export class PrismaPermissionRepository implements IPermissionRepository {
       where: { id: roleId, tenantId },
       select: { grants: true },
     });
-    return (role?.grants ?? []) as FeatureId[];
+    return grantsToFeatureIds(role?.grants ?? []);
   }
 
   async setRoleFeatures(roleId: string, featureIds: FeatureId[]): Promise<void> {
     const tenantId = getCurrentTenantId();
-    const unique = Array.from(new Set(featureIds));
+    const unique = Array.from(new Set(featureIds.map(toGrantKey)));
     const result = await getBasePrisma().role.updateMany({
       where: { id: roleId, tenantId },
       data: { grants: unique },
@@ -259,8 +291,11 @@ export class PrismaPermissionRepository implements IPermissionRepository {
 
     const finalIds = [...customRoleIds];
     if (wantsAdmin) finalIds.push(await ensureAdminRoleId(tenantId));
-    await writeMembershipRoleIds(tenantId, userId, Array.from(new Set(finalIds)));
+    const before = await readMembershipRoleIds(tenantId, userId);
+    const after = Array.from(new Set(finalIds));
+    await writeMembershipRoleIds(tenantId, userId, after);
     await invalidateUserRolesCache(userId);
+    await recordUserRoleChange(tenantId, userId, before, after);
   }
 
   async listAllUsersWithRoles(): Promise<UserWithRoles[]> {

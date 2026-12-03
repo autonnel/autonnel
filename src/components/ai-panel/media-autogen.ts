@@ -41,6 +41,7 @@ async function generateOne(item: PendingMediaItem, planId: string): Promise<stri
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       planId,
+      pageId: planId,
       type: item.mediaType,
       prompt: item.prompt,
       purpose: 'component_media',

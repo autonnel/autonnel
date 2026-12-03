@@ -1,4 +1,9 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+vi.mock("@/lib/agent-access/config", async (orig) => ({
+  ...(await orig<typeof import("@/lib/agent-access/config")>()),
+  getAgentAccess: async () => ({ mcpEnabled: true, restEnabled: true, instructions: "", toolNotes: {} }),
+}));
+
 
 // Route × key-scope matrix for the external API authorization seam.
 // Exercises the REAL requireFeature gate (via the ambient ALS principal) so a
@@ -9,7 +14,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 const state = vi.hoisted(() => ({
   authScope: [] as string[],
   writeAccess: true as boolean,
-  issued: undefined as { scope: { toArray(): unknown[] } } | undefined,
+  issued: undefined as { ownerUserId?: string; scope: { toArray(): unknown[] } | null } | undefined,
   templatesImpl: (async () => []) as () => Promise<unknown[]>,
 }));
 
@@ -23,6 +28,7 @@ vi.mock('@/composition/make-identity', () => ({
         return {
           kind: 'apiClient',
           apiKeyId: 'k1',
+          userId: 'owner-1',
           tenantId: 'default',
           writeAccess: state.writeAccess,
           permissions: PermissionSet.of(state.authScope.map(toFeatureKey)),
@@ -30,7 +36,7 @@ vi.mock('@/composition/make-identity', () => ({
       },
     },
     apiKeys: {
-      issue: async (input: { scope: { toArray(): unknown[] } }) => {
+      issue: async (input: { ownerUserId?: string; scope: { toArray(): unknown[] } | null }) => {
         state.issued = input;
         return { id: 'k1', prefix: 'sk_test01', plaintext: 'sk_test01_secret' };
       },
@@ -99,11 +105,19 @@ vi.mock('@/composition/analytics/make-diagnostics', () => ({
   loadTrend: async () => ({ granularity: 'day', points: [], comparison: null }),
 }));
 vi.mock('@/composition/analytics/make-stats', () => ({ loadStatsData: async () => ({}) }));
-vi.mock('@/composition/make-order-fulfillment', () => ({ makeOrderFulfillment: () => ({}) }));
-vi.mock('@/composition/order-fulfillment-deps', () => ({ buildOrderFulfillmentDeps: () => ({}) }));
-vi.mock('@/modules/order-fulfillment/infra/http/order-routes', () => ({
-  handleExternalDeliver: async () => new Response(JSON.stringify({ ok: true }), { status: 200 }),
+vi.mock('@/composition/make-order-fulfillment', () => ({
+  makeOrderFulfillment: () => ({
+    markOrderDelivered: {
+      execute: async (id: string) =>
+        id === 'missing'
+          ? { changed: false, state: 'NOT_FOUND' }
+          : id === 'pending'
+            ? { changed: false, state: 'PENDING' }
+            : { changed: true, state: 'DELIVERED' },
+    },
+  }),
 }));
+vi.mock('@/composition/order-fulfillment-deps', () => ({ buildOrderFulfillmentDeps: () => ({}) }));
 
 import { GET as FunnelsGet, POST as FunnelsPost } from './funnels/index';
 import { GET as PagesGet, POST as PagesPost } from './pages/index';
@@ -129,6 +143,8 @@ import { GET as AnalyticsSegmentsGet } from './analytics/segments';
 import { GET as AnalyticsExperimentsGet } from './analytics/experiments';
 import { POST as OrdersDeliverPost } from './orders/[orderId]/deliver';
 import { POST as ApiKeysPost } from '../api-keys/index';
+import { POST as DomainsPost } from './domains/index';
+import { DELETE as DomainDelete } from './domains/[domain]';
 import { runWithContext } from '@/modules/identity/infra/als-tenant-context';
 import { PermissionSet } from '@/modules/identity/domain/permission-set';
 import { toFeatureKey } from '@/modules/identity/domain/feature-key';
@@ -296,14 +312,15 @@ describe('external analytics + fulfillment routes enforce their grant', () => {
     });
   }
 
-  function deliverCtx() {
+  function deliverCtx(orderId = 'o1') {
     return {
-      request: new Request('http://test/api/v1.1/orders/o1/deliver', {
+      request: new Request(`http://test/api/v1.1/orders/${orderId}/deliver`, {
         method: 'POST',
         headers: { authorization: 'Bearer sk_test' },
       }),
       locals: {},
-      params: { orderId: 'o1' },
+      params: { orderId },
+      url: new URL(`http://test/api/v1.1/orders/${orderId}/deliver`),
     } as never;
   }
 
@@ -317,10 +334,24 @@ describe('external analytics + fulfillment routes enforce their grant', () => {
     state.authScope = ['ORDERS'];
     const res = (await OrdersDeliverPost(deliverCtx())) as Response;
     expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ changed: true, state: 'DELIVERED' });
+  });
+
+  it('POST orders/:id/deliver for an unknown order → 404', async () => {
+    state.authScope = ['ORDERS'];
+    const res = (await OrdersDeliverPost(deliverCtx('missing'))) as Response;
+    expect(res.status).toBe(404);
+  });
+
+  it('POST orders/:id/deliver for an order that cannot be delivered → 409', async () => {
+    state.authScope = ['ORDERS'];
+    const res = (await OrdersDeliverPost(deliverCtx('pending'))) as Response;
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { error: string }).error).toContain('PENDING');
   });
 });
 
-describe('POST /api/api-keys — scope is bounded by the creator', () => {
+describe('POST /api/api-keys — a key acts as its creator', () => {
   const creator = (features: string[]) => ({
     kind: 'user' as const,
     userId: 'admin',
@@ -330,17 +361,16 @@ describe('POST /api/api-keys — scope is bounded by the creator', () => {
   const issue = (features: string[], body: unknown) =>
     runWithContext({ tenantId: 'default', principal: creator(features) }, async () => ApiKeysPost(postCtx(body)));
 
-  it('no grants → the creator own scope, never the full catalog', async () => {
+  it('no grants → owned by the creator with no ceiling (live creator permissions, never the catalog)', async () => {
     const res = (await issue(['API_KEYS', 'ORDERS'], { name: 'CI bot' })) as Response;
     expect(res.status).toBe(201);
-    const granted = (state.issued!.scope.toArray() as string[]).slice().sort();
-    expect(granted).toEqual([toFeatureKey('API_KEYS'), toFeatureKey('ORDERS')].sort());
-    expect(granted).not.toContain(toFeatureKey('PERMISSIONS'));
+    expect(state.issued!.ownerUserId).toBe('admin');
+    expect(state.issued!.scope).toBeNull();
   });
 
-  it('explicit grants within the creator scope → honored verbatim', async () => {
+  it('explicit grants within the creator scope → kept as the ceiling', async () => {
     await issue(['API_KEYS', 'ORDERS'], { name: 'scoped', grants: ['ORDERS'] });
-    expect(state.issued!.scope.toArray()).toEqual([toFeatureKey('ORDERS')]);
+    expect(state.issued!.scope!.toArray()).toEqual([toFeatureKey('ORDERS')]);
   });
 
   it('explicit grants beyond the creator scope → 403, nothing issued', async () => {
@@ -349,15 +379,15 @@ describe('POST /api/api-keys — scope is bounded by the creator', () => {
     expect(state.issued).toBeUndefined();
   });
 
-  it('explicit empty grants → empty scope (intentional scope-down still possible)', async () => {
+  it('explicit empty grants → empty ceiling (intentional scope-down still possible)', async () => {
     await issue(['API_KEYS'], { name: 'locked', grants: [] });
-    expect(state.issued!.scope.toArray()).toEqual([]);
+    expect(state.issued!.scope!.toArray()).toEqual([]);
   });
 });
 
 describe('v1.1 write routes require both the feature and writeAccess', () => {
   const cases: [string, (ctx: never) => unknown, string][] = [
-    ['POST /pages', PagesPost, 'PAGES'],
+    ['POST /pages', PagesPost, 'PAGES_CREATE'],
     ['PUT /pages/:id', PagePut, 'PAGES'],
     ['POST /funnels', FunnelsPost, 'FUNNELS'],
     ['PUT /funnels/:id', FunnelPut, 'FUNNELS'],
@@ -367,6 +397,8 @@ describe('v1.1 write routes require both the feature and writeAccess', () => {
     ['PATCH /funnels/:id/pages', FunnelPagesPatch, 'FUNNELS'],
     ['DELETE /funnels/:id/pages', FunnelPagesDelete, 'FUNNELS'],
     ['POST /media/upload-url', MediaUploadUrlPost, 'PAGES'],
+    ['POST /domains', DomainsPost, 'SETTINGS_DOMAINS'],
+    ['DELETE /domains/:domain', DomainDelete, 'SETTINGS_DOMAINS'],
   ];
 
   it.each(cases)('%s returns 403 without the feature', async (_label, route) => {
@@ -380,6 +412,15 @@ describe('v1.1 write routes require both the feature and writeAccess', () => {
     state.authScope = [feature];
     state.writeAccess = false;
     const res = (await route(writeCtx())) as Response;
+    expect(res.status).toBe(403);
+  });
+});
+
+describe('POST /pages needs pages.create, not just pages', () => {
+  it('returns 403 for a write-enabled key holding PAGES only', async () => {
+    state.authScope = ['PAGES'];
+    state.writeAccess = true;
+    const res = (await PagesPost(writeCtx())) as Response;
     expect(res.status).toBe(403);
   });
 });

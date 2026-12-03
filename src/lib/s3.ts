@@ -3,6 +3,9 @@ import pLimit from 'p-limit';
 import { createLogger } from '@/lib/logger';
 import { EdgeS3Client } from '@/lib/adapters/storage/s3';
 import { safeFetch } from '@/lib/utils/safe-url';
+import { getRootDomain, getSiteStaticUrl } from '@/lib/static-url';
+
+export { getRootDomain, getSiteStaticUrl };
 
 const logger = createLogger('S3');
 
@@ -253,53 +256,9 @@ export async function uploadBase64Image(
   return uploadToS3(buffer, `image.${ext}`, contentType, folder, siteS3Config);
 }
 
-export function getRootDomain(domain: string): string {
-  const parts = domain.split('.');
-  return parts.length > 2 ? parts.slice(-2).join('.') : domain;
-}
-
-export function getSiteStaticUrl(
-  staticSubdomain: string | null | undefined,
-  primaryDomain: string | null | undefined,
-): string {
-  if (!staticSubdomain) return '';
-  if (staticSubdomain.includes('.') && !staticSubdomain.startsWith('http')) {
-    return `https://${staticSubdomain}`;
-  }
-  if (staticSubdomain.startsWith('http://') || staticSubdomain.startsWith('https://')) {
-    return staticSubdomain.replace(/\/$/, '');
-  }
-  if (primaryDomain) {
-    return `https://${staticSubdomain}.${getRootDomain(primaryDomain)}`;
-  }
-  return '';
-}
-
-export function buildStaticUrl(
-  key: string,
-  staticSubdomain: string | null | undefined,
-  primaryDomain: string | null | undefined,
-): string {
-  const base = getSiteStaticUrl(staticSubdomain, primaryDomain);
-  return base ? `${base}/${key}` : `/${key}`;
-}
-
-export function isS3Key(urlOrKey: string): boolean {
-  return !(
-    urlOrKey.startsWith('http://') ||
-    urlOrKey.startsWith('https://') ||
-    urlOrKey.startsWith('/')
-  );
-}
-
-export function extractS3Key(
-  url: string,
-  staticSubdomain: string | null | undefined,
-  primaryDomain: string | null | undefined,
-): string | null {
-  const base = getSiteStaticUrl(staticSubdomain, primaryDomain);
-  if (!base || !url.startsWith(base)) return null;
-  return url.slice(base.length + 1);
+// staticBase comes from the resolved storage context; empty means a relative URL.
+export function buildStaticUrl(key: string, staticBase: string): string {
+  return staticBase ? `${staticBase}/${key}` : `/${key}`;
 }
 
 const EMPTY_INDEX_HTML =

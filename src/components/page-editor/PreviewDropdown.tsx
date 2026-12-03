@@ -1,33 +1,19 @@
 import { useState, useRef, useEffect } from 'react';
 import { ICON_PREVIEW } from './icons';
+import { buildPreviewUrl, buildStorefrontUrls } from './preview-url';
 
 interface PreviewDropdownProps {
   slug: string;
+  pageId: string;
+  storefrontHosts?: string[];
   canDiscard?: boolean;
   discarding?: boolean;
   onDiscard?: () => void;
 }
 
-export function PreviewDropdown({ slug, canDiscard = false, discarding = false, onDiscard }: PreviewDropdownProps) {
+export function PreviewDropdown({ slug, pageId, storefrontHosts = [], canDiscard = false, discarding = false, onDiscard }: PreviewDropdownProps) {
   const [open, setOpen] = useState(false);
-  const [primaryDomain, setPrimaryDomain] = useState<string | null>(null);
-  const [loaded, setLoaded] = useState(false);
   const wrapRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    let alive = true;
-    fetch('/api/settings/domains')
-      .then(async (res) => {
-        if (!res.ok) return;
-        const data = (await res.json()) as Array<{ domain: string; isPrimary: boolean }>;
-        if (!alive) return;
-        const primary = data.find((d) => d.isPrimary) ?? data[0];
-        setPrimaryDomain(primary?.domain ?? null);
-      })
-      .catch(() => undefined)
-      .finally(() => { if (alive) setLoaded(true); });
-    return () => { alive = false; };
-  }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -38,30 +24,18 @@ export function PreviewDropdown({ slug, canDiscard = false, discarding = false, 
     return () => document.removeEventListener('mousedown', handler);
   }, [open]);
 
-  const previewPath = slug === '/' ? '' : slug.replace(/^\//, '');
-  const previewUrl = `/preview/${previewPath}`;
-  const storefrontUrl = primaryDomain
-    ? slug === '/'
-      ? `https://${primaryDomain}/`
-      : `https://${primaryDomain}/${slug.replace(/^\//, '')}`
-    : null;
+  const previewUrl = buildPreviewUrl(slug, pageId);
+  const storefrontUrls = buildStorefrontUrls(slug, storefrontHosts);
 
   const openPreview = () => { window.open(previewUrl, '_blank'); setOpen(false); };
-  const openStorefront = () => {
-    if (!storefrontUrl) return;
-    window.open(storefrontUrl, '_blank');
+  const openUrl = (url: string) => {
+    window.open(url, '_blank');
     setOpen(false);
   };
   const discard = () => {
     setOpen(false);
     onDiscard?.();
   };
-
-  const storefrontTitle = !loaded
-    ? 'Loading domains…'
-    : !storefrontUrl
-    ? 'Bind a domain first in Settings → Domains'
-    : storefrontUrl;
 
   return (
     <div ref={wrapRef} className="relative">
@@ -92,21 +66,30 @@ export function PreviewDropdown({ slug, canDiscard = false, discarding = false, 
             <div className="font-medium">Preview</div>
             <div className="text-[11px] text-ds-muted truncate">{previewUrl}</div>
           </button>
-          <button
-            type="button"
-            role="menuitem"
-            onClick={openStorefront}
-            disabled={!storefrontUrl}
-            title={storefrontTitle}
-            className={`w-full text-left px-3 py-2 text-[12.5px] ${
-              storefrontUrl ? 'text-ds-ink hover:bg-[#F9FAFB]' : 'text-ds-faint cursor-not-allowed'
-            }`}
-          >
-            <div className="font-medium">Storefront view</div>
-            <div className="text-[11px] text-ds-muted truncate">
-              {storefrontUrl ?? 'Bind a domain first'}
-            </div>
-          </button>
+          {storefrontUrls.length > 0 ? (
+            storefrontUrls.map((url, i) => (
+              <button
+                key={url}
+                type="button"
+                role="menuitem"
+                onClick={() => openUrl(url)}
+                title={url}
+                className="w-full text-left px-3 py-2 text-[12.5px] text-ds-ink hover:bg-[#F9FAFB]"
+              >
+                <div className="font-medium">{storefrontUrls.length > 1 ? `Storefront view (${storefrontHosts[i]})` : 'Storefront view'}</div>
+                <div className="text-[11px] text-ds-muted truncate">{url}</div>
+              </button>
+            ))
+          ) : (
+            <a
+              role="menuitem"
+              href="/pages?tab=domains"
+              className="block w-full text-left px-3 py-2 text-[12.5px] text-ds-faint hover:bg-[#F9FAFB]"
+            >
+              <div className="font-medium">Bind a domain</div>
+              <div className="text-[11px] text-ds-muted truncate">Attach this page to a domain to get a storefront link</div>
+            </a>
+          )}
           {onDiscard && (
             <>
               <div role="separator" className="my-1 border-t border-ds-line" />

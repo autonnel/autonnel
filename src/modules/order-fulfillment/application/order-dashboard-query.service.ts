@@ -22,14 +22,20 @@ export class OrderDashboardQueryService {
     private readonly orders: OrderReadPort,
     private readonly visits: OrderVisitReadPort,
     private readonly emails: OrderEmailReadPort,
+    private readonly tags?: { canonicalize(tags: readonly string[]): Promise<string[]> },
   ) {}
 
-  list(filters: OrderListFilters, page: number, limit: number): Promise<OrderListPage> {
-    return this.orders.list({ filters, page: Math.max(1, page), limit: clampLimit(limit) });
+  async list(filters: OrderListFilters, page: number, limit: number): Promise<OrderListPage> {
+    return this.orders.list({ filters: await this.withCanonicalTags(filters), page: Math.max(1, page), limit: clampLimit(limit) });
   }
 
-  forExport(filters: OrderListFilters): Promise<OrderListItem[]> {
-    return this.orders.forExport(filters);
+  async forExport(filters: OrderListFilters): Promise<OrderListItem[]> {
+    return this.orders.forExport(await this.withCanonicalTags(filters));
+  }
+
+  private async withCanonicalTags(filters: OrderListFilters): Promise<OrderListFilters> {
+    if (!filters.tags?.length || !this.tags) return filters;
+    return { ...filters, tags: await this.tags.canonicalize(filters.tags) };
   }
 
   async detail(orderId: string, visitLimit = 50): Promise<OrderDetailBundle | null> {

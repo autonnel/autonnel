@@ -46,6 +46,8 @@ export async function createAdsDepsForRequest(locals?: Locals): Promise<AdsDeps>
       funnelAdConnection: db.funnelAdConnection,
       adCreative: db.adCreative,
       adDailyMetric: db.adDailyMetric,
+      adHourlyMetric: db.adHourlyMetric,
+      adDailyCountryMetric: db.adDailyCountryMetric,
       adSyncRun: db.adSyncRun,
       page: db.page,
       funnel: db.funnel,
@@ -74,6 +76,7 @@ export async function createAdsDepsForRequest(locals?: Locals): Promise<AdsDeps>
       },
     },
     newId: () => crypto.randomUUID(),
+    transaction: (operations) => db.$transaction(operations),
     decodeState: (state: string) => consumeOAuthState(state, requireOwner()),
     encodeState: (input: { platform: string }) =>
       issueOAuthState({ platform: input.platform, ...requireOwner() }),

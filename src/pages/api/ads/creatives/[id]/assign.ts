@@ -5,7 +5,7 @@ import { createAdsDepsForRequest } from '@/composition/make-ads-deps';
 // funnelId: null clears a manual assignment and hands the creative back to path attribution.
 export const POST = defineRoute(
   'POST /api/ads/creatives/:id/assign',
-  { feature: 'ANALYTICS' },
+  { feature: 'MARKETING' },
   async ({ input, params, locals }) => {
     const creativeId = String(params.id ?? '');
     if (!creativeId) throw new ApiError(400, 'creative id is required');

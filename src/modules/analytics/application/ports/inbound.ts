@@ -1,5 +1,5 @@
 import type { RawActivityEvent } from '../../domain/activity-event';
 
 export interface ActivityIngestPort {
-  recordActivity(input: { events: RawActivityEvent[] }): Promise<{ stored: number }>;
+  recordActivity(input: { events: RawActivityEvent[]; country?: string | null; asn?: number | null }): Promise<{ stored: number }>;
 }

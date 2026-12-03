@@ -1,0 +1,21 @@
+---
+import DashboardLayout from '@/layouts/DashboardLayout.astro';
+import { checkAuth } from '@/lib/auth/middleware';
+import { userHasFeature, FEATURES } from '@/lib/rbac';
+import CurrencyPanel from '@/components/analytics/CurrencyPanel';
+import { buildPayload } from '@/pages/api/analytics/currency';
+
+const auth = await checkAuth(Astro);
+if (!auth.authenticated || !auth.user) return Astro.redirect('/login');
+if (!(await userHasFeature(auth.user.id, FEATURES.SETTINGS_CURRENCY))) return Astro.redirect('/');
+
+const initial = await buildPayload();
+---
+
+<DashboardLayout title="Currency rate for Analytics" activeNav="analytics.currency">
+  <div class="grid grid-cols-12 gap-5">
+    <div class="col-span-12 bg-ds-card border border-ds-line rounded-[10px] shadow-[0_1px_2px_rgba(17,24,39,.04)] px-6 py-5">
+      <CurrencyPanel client:load initial={initial} />
+    </div>
+  </div>
+</DashboardLayout>

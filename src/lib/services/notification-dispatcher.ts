@@ -1,6 +1,6 @@
 import { createHmac } from 'node:crypto';
 import { createLogger } from '@/lib/logger';
-import type { NotificationPairing } from '@/lib/services/notification-routing-types';
+import type { DeliveryChannel, NotificationPairing } from '@/lib/services/notification-routing-types';
 import { safeFetch } from '@/lib/utils/safe-url';
 
 const logger = createLogger('NotificationDispatcher');
@@ -8,7 +8,7 @@ const logger = createLogger('NotificationDispatcher');
 const HTTP_TIMEOUT_MS = 10_000;
 const MAX_LOG_CONTENT_LENGTH = 8000;
 
-export type NotificationChannel = 'email' | 'slack' | 'webhook';
+export type NotificationChannel = 'email' | 'slack' | 'webhook' | 'feishu';
 
 export interface DispatchResult {
   channel: NotificationChannel;
@@ -251,6 +251,102 @@ export async function dispatchWebhook(args: {
   }
 }
 
+const FEISHU_MAX_BODY = 4000;
+
+function feishuSign(secret: string, timestampSec: string): string {
+  return createHmac('sha256', `${timestampSec}\n${secret}`).update('').digest('base64');
+}
+
+// Feishu answers HTTP 200 for rejected messages too; only code 0 (StatusCode 0 on older bots) is success.
+function feishuError(parsed: unknown): string | null {
+  if (!parsed || typeof parsed !== 'object') return 'Feishu returned a non-JSON response';
+  const r = parsed as { code?: unknown; msg?: unknown; StatusCode?: unknown; StatusMessage?: unknown };
+  if (r.code === 0 || r.StatusCode === 0) return null;
+  return `Feishu error ${String(r.code ?? r.StatusCode ?? 'unknown')}: ${String(r.msg ?? r.StatusMessage ?? '')}`;
+}
+
+const originOf = (url: string) => {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return 'invalid url';
+  }
+};
+
+export async function dispatchFeishu(args: {
+  tenantId: string;
+  purpose: string;
+  subject: string;
+  body: string;
+  webhookUrl: string;
+  secret?: string;
+  now?: () => number;
+}): Promise<DispatchResult> {
+  const payload: Record<string, unknown> = {
+    msg_type: 'interactive',
+    card: {
+      header: { title: { tag: 'plain_text', content: args.subject }, template: 'blue' },
+      elements: [{ tag: 'div', text: { tag: 'plain_text', content: args.body.slice(0, FEISHU_MAX_BODY) } }],
+    },
+  };
+  if (args.secret) {
+    const timestamp = String(Math.floor((args.now ?? Date.now)() / 1000));
+    payload.timestamp = timestamp;
+    payload.sign = feishuSign(args.secret, timestamp);
+  }
+  // The hook path is the credential, so only its origin is logged.
+  const log = (status: 'sent' | 'failed', error?: string) =>
+    recordLog({ tenantId: args.tenantId, channel: 'feishu', purpose: args.purpose, recipient: originOf(args.webhookUrl), subject: args.subject, content: args.body, status, error });
+  try {
+    const res = await fetchWithTimeout(args.webhookUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+    const text = await res.text().catch(() => '');
+    let error: string | null;
+    if (!res.ok) {
+      error = `HTTP ${res.status} ${res.statusText}${text ? ` - ${text.slice(0, 300)}` : ''}`;
+    } else {
+      let parsed: unknown = null;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        parsed = null;
+      }
+      error = feishuError(parsed);
+    }
+    await log(error ? 'failed' : 'sent', error ?? undefined);
+    return error ? { channel: 'feishu', status: 'failed', error } : { channel: 'feishu', status: 'sent' };
+  } catch (err) {
+    const error = err instanceof Error ? err.message : String(err);
+    await log('failed', error);
+    return { channel: 'feishu', status: 'failed', error };
+  }
+}
+
+export async function dispatchToChannel(
+  channel: DeliveryChannel,
+  msg: { tenantId: string; purpose: string; subject: string; body: string },
+  send: EmailSender,
+): Promise<DispatchResult> {
+  switch (channel.type) {
+    case 'email':
+      return dispatchEmail({ ...msg, recipients: channel.recipients, send });
+    case 'slack':
+      if (!channel.webhookUrl) {
+        return { channel: 'slack', status: 'failed', error: 'Missing slack webhook URL' };
+      }
+      return dispatchSlack({ ...msg, webhookUrl: channel.webhookUrl });
+    case 'webhook':
+      if (!channel.url) {
+        return { channel: 'webhook', status: 'failed', error: 'Missing webhook URL' };
+      }
+      return dispatchWebhook({ ...msg, url: channel.url, secret: channel.secret });
+    case 'feishu':
+      if (!channel.webhookUrl) {
+        return { channel: 'feishu', status: 'failed', error: 'Missing Feishu webhook URL' };
+      }
+      return dispatchFeishu({ ...msg, webhookUrl: channel.webhookUrl, secret: channel.secret });
+  }
+}
+
 export async function sendTestNotification(args: {
   tenantId: string;
   pairing: NotificationPairing;
@@ -258,46 +354,12 @@ export async function sendTestNotification(args: {
 }): Promise<DispatchResult> {
   const subject = '[Autonnel] Test notification';
   const body = `This is a test notification from Autonnel. If you received this, your ${args.pairing.channel.type} integration is working.`;
-  const purpose = 'test';
-
-  switch (args.pairing.channel.type) {
-    case 'email':
-      return dispatchEmail({
-        tenantId: args.tenantId,
-        purpose,
-        subject,
-        body,
-        recipients: args.pairing.channel.recipients,
-        send: args.send,
-      });
-    case 'slack':
-      if (!args.pairing.channel.webhookUrl) {
-        return { channel: 'slack', status: 'failed', error: 'Missing slack webhook URL' };
-      }
-      return dispatchSlack({
-        tenantId: args.tenantId,
-        purpose,
-        subject,
-        body,
-        webhookUrl: args.pairing.channel.webhookUrl,
-      });
-    case 'webhook':
-      if (!args.pairing.channel.url) {
-        return { channel: 'webhook', status: 'failed', error: 'Missing webhook URL' };
-      }
-      return dispatchWebhook({
-        tenantId: args.tenantId,
-        purpose,
-        subject,
-        body,
-        url: args.pairing.channel.url,
-        secret: args.pairing.channel.secret,
-      });
-  }
+  return dispatchToChannel(args.pairing.channel, { tenantId: args.tenantId, purpose: 'test', subject, body }, args.send);
 }
 
 export const _internal = {
   truncate,
+  feishuSign,
   computeSignature,
   MAX_LOG_CONTENT_LENGTH,
 };

@@ -36,7 +36,7 @@ export interface SerializedSession {
   contact: { channel: 'email' | 'phone'; normalized: string; hashedIdentity: string } | null;
   // Buyer is frozen at main-checkout submit and reused for one-click upsell; it must
   // survive the session KV round-trip or the upsell loses its captured buyer.
-  buyer: { fullName: string; contact: { channel: 'email' | 'phone'; normalized: string; hashedIdentity: string }; address: AddressProps } | null;
+  buyer: { fullName: string; contact: { channel: 'email' | 'phone'; normalized: string; hashedIdentity: string }; address: AddressProps; phone?: string } | null;
   linkedSaleId: string | null;
   cartLines: SerializedCartLine[];
   coupon: SerializedCoupon | null;
@@ -61,6 +61,7 @@ export function serializeSession(session: FunnelSession): SerializedSession {
           fullName: session.buyer.fullName,
           contact: { channel: session.buyer.handle.channel, normalized: session.buyer.handle.normalized, hashedIdentity: session.buyer.handle.hashedIdentity },
           address: session.buyer.address.toJSON(),
+          ...(session.buyer.phone ? { phone: session.buyer.phone } : {}),
         }
       : null,
     linkedSaleId: session.linkedSaleId,
@@ -103,6 +104,7 @@ export function deserializeSession(raw: SerializedSession, fallbackMarket: Sessi
         fullName: raw.buyer.fullName,
         handle: ContactHandle.rehydrate(raw.buyer.contact.channel, raw.buyer.contact.normalized, raw.buyer.contact.hashedIdentity),
         address: Address.create(raw.buyer.address),
+        ...(raw.buyer.phone ? { phone: raw.buyer.phone } : {}),
       }),
     );
   }

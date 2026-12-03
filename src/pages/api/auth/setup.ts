@@ -5,7 +5,7 @@ import { RegistrationRequiresInvitationError } from '@/modules/identity/applicat
 import { resolveSetupState } from '@/lib/auth/setup-state';
 import { checkFeatureAccess } from '@/lib/auth/middleware';
 import { FEATURES } from '@/lib/rbac';
-import { setBrandingName, setSiteTimezone, setSetupCompleted } from '@/lib/config/keys';
+import { setSiteTimezone, setSetupCompleted } from '@/lib/config/keys';
 import { TIMEZONE_OPTIONS } from '@/lib/constants/timezone';
 import { Email } from '@/modules/identity/domain/email';
 import { createLogger } from '@/lib/logger';
@@ -13,7 +13,7 @@ import { createLogger } from '@/lib/logger';
 const logger = createLogger('AuthSetup');
 
 export async function POST(context: APIContext): Promise<Response> {
-  let body: { username?: unknown; password?: unknown; brandingName?: unknown; timezone?: unknown };
+  let body: { username?: unknown; password?: unknown; timezone?: unknown };
   try {
     body = await context.request.json();
   } catch {
@@ -25,10 +25,6 @@ export async function POST(context: APIContext): Promise<Response> {
     return jsonResponse({ error: 'Setup already completed' }, 409);
   }
 
-  const brandingName = typeof body.brandingName === 'string' ? body.brandingName.trim() : '';
-  if (!brandingName || brandingName.length > 60) {
-    return jsonResponse({ error: 'Site name is required (max 60 characters)' }, 400);
-  }
   const timezone = typeof body.timezone === 'string' ? body.timezone : '';
   if (!TIMEZONE_OPTIONS.some((o) => o.value === timezone)) {
     return jsonResponse({ error: 'Invalid timezone' }, 400);
@@ -60,13 +56,12 @@ export async function POST(context: APIContext): Promise<Response> {
       return jsonResponse({ error: 'Account creation failed' }, 400);
     }
   } else {
-    const allowed = await checkFeatureAccess(context, FEATURES.SETTINGS_BRANDING);
+    const allowed = await checkFeatureAccess(context, FEATURES.SETTINGS_DOMAINS);
     if (!allowed) {
       return jsonResponse({ error: 'Unauthorized' }, 401);
     }
   }
 
-  await setBrandingName(brandingName);
   await setSiteTimezone(timezone);
   await setSetupCompleted(true);
 

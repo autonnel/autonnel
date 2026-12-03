@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { createTextField, type TextFieldValue, getTextContent, getTextStyle, scaledFontSize } from '../TextField';
 import { useTranslation } from '../LanguageContext';
+import { PreviewCheckoutDisabled, isCheckoutPreview } from './payment/PreviewCheckoutDisabled';
 
 declare global {
   interface Window {
@@ -242,6 +243,13 @@ export function PayPalExpressButton(props: PayPalExpressButtonProps) {
 
   const isNotConfigured = notConfigured || (typeof window !== 'undefined' && !window.__PAYPAL_CLIENT_ID__);
   if (isNotConfigured) return null;
+  if (isCheckoutPreview()) {
+    return (
+      <div className="autonnel-paypal-express" style={{ background: backgroundColor, borderRadius, padding }}>
+        <PreviewCheckoutDisabled />
+      </div>
+    );
+  }
 
   const loadingLabel = retrying ? t('expressCheckout.retryingPayPal') : t('expressCheckout.loadingPayPal');
   const showLoading = !sdkReady && !error;

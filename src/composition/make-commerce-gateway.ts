@@ -21,6 +21,7 @@ import type {
   CatalogProjectionStorePort,
   BackendCatalogPort,
   BackendCurrencyRates,
+  SellingMarket,
 } from "@/modules/commerce-gateway/application/ports/outbound";
 import { getCurrentTenantId } from "@/lib/tenant/context";
 import { OutboxEventPublisher } from "@/modules/platform/infra/outbox-event-publisher";
@@ -122,21 +123,21 @@ export async function makeLiveCheckoutReadSides(countryCode: string): Promise<{
 
 const CURRENCY_RATES_TTL_MS = 60_000;
 
-type RatesCacheEntry = { value: Promise<BackendCurrencyRates | null>; expiry: number };
+type CacheEntry<T> = { value: Promise<T>; expiry: number };
 
-// Failures are never cached: a transient outage must not pin "no rates" for the TTL.
-export function createCurrencyRatesReader(
-  load: () => Promise<BackendCurrencyRates | null>,
+// Failures are never cached: a transient outage must not pin an empty answer for the TTL.
+export function createTenantCachedReader<T = BackendCurrencyRates | null>(
+  load: () => Promise<T>,
   ttlMs: number,
   clock: () => number = Date.now,
-  cache: Map<string, RatesCacheEntry> = new Map(),
-): (tenantId: string) => Promise<BackendCurrencyRates | null> {
+  cache: Map<string, CacheEntry<T>> = new Map(),
+): (tenantId: string) => Promise<T> {
   return (tenantId) => {
     const now = clock();
     for (const [key, entry] of cache) if (entry.expiry <= now) cache.delete(key);
     const hit = cache.get(tenantId);
     if (hit) return hit.value;
-    const entry: RatesCacheEntry = { value: load(), expiry: now + ttlMs };
+    const entry: CacheEntry<T> = { value: load(), expiry: now + ttlMs };
     cache.set(tenantId, entry);
     entry.value.catch(() => {
       if (cache.get(tenantId) === entry) cache.delete(tenantId);
@@ -147,7 +148,7 @@ export function createCurrencyRatesReader(
 
 // Coupon amounts are converted into the cart currency with the backend's fixed rates. No backend,
 // or one without a rates concept (real Shopify, WooCommerce), answers null; a failed read throws.
-const currencyRatesByTenant = createCurrencyRatesReader(async () => {
+const currencyRatesByTenant = createTenantCachedReader(async () => {
   let adapters;
   try {
     adapters = await loadAdapters();
@@ -160,6 +161,23 @@ const currencyRatesByTenant = createCurrencyRatesReader(async () => {
 
 export function readCurrencyRates(): Promise<BackendCurrencyRates | null> {
   return currencyRatesByTenant(getCurrentTenantId());
+}
+
+const sellingMarketsByTenant = createTenantCachedReader<SellingMarket[] | null>(async () => {
+  let adapters;
+  try {
+    adapters = await loadAdapters();
+  } catch (err) {
+    if (err instanceof CommerceNotConfiguredError) return null;
+    throw err;
+  }
+  return (await adapters.catalog.sellingMarkets?.()) ?? null;
+}, CURRENCY_RATES_TTL_MS);
+
+// The currencies the backend sells in, each with the country to price it with. null when no
+// backend is configured or it cannot report markets (WooCommerce, Shopify without read_markets).
+export function readSellingMarkets(): Promise<SellingMarket[] | null> {
+  return sellingMarketsByTenant(getCurrentTenantId());
 }
 
 export async function makeSubmitHandoffService(): Promise<SubmitHandoffService> {

@@ -31,8 +31,9 @@ export interface FunnelAggregate {
   aov: number | null;
 }
 
-const firstLp = (s: FunnelStatsBag) => s.lp1 || s.lp2 || s.lp3 || 0;
-const lastLp = (s: FunnelStatsBag) => s.lp3 || s.lp2 || s.lp1 || 0;
+// lp1 = visitors of the funnel's first landing step, lp2 = visitors of its last landing step.
+// A funnel with one landing step has no separate last step, so that stage is left out.
+const hasLastLp = (s: FunnelStatsBag) => (s.landingSteps || 0) >= 2;
 
 // `ad` prepends the two platform-side steps that come BEFORE anyone reaches the site, so the
 // funnel reads end to end: impression -> link click -> first page -> ... -> order. Only those two
@@ -42,8 +43,8 @@ const lastLp = (s: FunnelStatsBag) => s.lp3 || s.lp2 || s.lp1 || 0;
 // that never happened.
 export function buildFunnel(stats: FunnelStatsBag, ad?: FunnelAdTotalsDto | null): FunnelAggregate {
   const onsiteRaw = [
-    { key: 'firstLp', label: 'First Landing Page', value: firstLp(stats) },
-    { key: 'lastLp', label: 'Last Landing Page', value: lastLp(stats) },
+    { key: 'firstLp', label: 'First Landing Page', value: stats.lp1 || 0 },
+    ...(hasLastLp(stats) ? [{ key: 'lastLp', label: 'Last Landing Page', value: stats.lp2 || 0 }] : []),
     { key: 'checkout', label: 'Checkout', value: stats.checkout || 0, platformValue: ad?.initiateCheckout ?? null },
     { key: 'payClicks', label: 'Payment Clicks', value: stats.totalUclick || 0 },
     { key: 'success', label: 'Successful Payments', value: stats.totalSuccess || 0 },

@@ -37,8 +37,9 @@ export default function LocalizationPanel({ initial }: LocalizationPanelProps) {
   return (
     <div className="flex flex-col gap-5">
       <div className="text-[12.5px] text-ds-muted">
-        The default timezone applied across the dashboard — analytics windows, order timestamps, and dates
-        shown in transactional emails. Times are stored in UTC and displayed in this zone.
+        The default timezone applied across the dashboard: analytics windows, order timestamps, and dates shown
+        in transactional emails unless the sale's domain sets its own time zone (Pages, Domains). Times are stored
+        in UTC and displayed in this zone.
       </div>
       {error && <AlertBox type="error">{error}</AlertBox>}
 

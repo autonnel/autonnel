@@ -11,6 +11,7 @@ export interface DispatchRow {
   templateKey: string;
   templateVersionId: string;
   senderIdentityId: string;
+  senderHost: string | null;
   status: string;
   attemptCount: number;
   providerSlug: string | null;
@@ -37,6 +38,7 @@ export function dispatchToRow(d: Dispatch): Omit<DispatchRow, 'id' | 'nextRetryA
     templateKey: s.templateKey,
     templateVersionId: s.templateVersionId,
     senderIdentityId: s.senderIdentityId,
+    senderHost: s.senderHost ?? null,
     status: s.status,
     attemptCount: s.attemptCount,
     providerSlug: s.providerSlug ?? null,
@@ -62,6 +64,7 @@ export function rowToDispatch(row: DispatchRow): Dispatch {
     templateKey: row.templateKey,
     templateVersionId: row.templateVersionId,
     senderIdentityId: row.senderIdentityId,
+    senderHost: row.senderHost ?? null,
     status: row.status as never,
     attemptCount: row.attemptCount,
     providerSlug: row.providerSlug ?? undefined,

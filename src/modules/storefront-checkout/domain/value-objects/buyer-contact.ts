@@ -31,6 +31,7 @@ export interface BuyerContactProps {
   fullName: string;
   handle: ContactHandle;
   address: Address;
+  phone?: string;
 }
 
 export class BuyerContact {
@@ -44,4 +45,5 @@ export class BuyerContact {
   get fullName() { return this.props.fullName; }
   get handle() { return this.props.handle; }
   get address() { return this.props.address; }
+  get phone() { return this.props.phone; }
 }

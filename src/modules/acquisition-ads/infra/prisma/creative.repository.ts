@@ -91,4 +91,8 @@ export class PrismaAdCreativeRepository implements AdCreativeRepositoryPort {
   async setManualFunnel(creativeId: string, funnelId: string | null): Promise<void> {
     await this.delegate.update({ where: { id: creativeId }, data: { manualFunnelId: funnelId } });
   }
+
+  async setAutoFunnel(creativeId: string, funnelId: string): Promise<void> {
+    await this.delegate.update({ where: { id: creativeId }, data: { autoFunnelId: funnelId, matchState: 'MATCHED' } });
+  }
 }

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { makeAuthoring } from "@/composition/make-authoring";
 import { authoringDepsFromLocals } from "@/composition/authoring-runtime";
+import { McpNotFoundError, McpRequestError } from "../tool-errors";
 import type { AnyMcpToolDefinition, McpToolContext } from "../tool-definition";
 
 function composing(ctx: McpToolContext) {
@@ -38,7 +39,7 @@ export function funnelStepTools(): AnyMcpToolDefinition[] {
       name: "replace_funnel_page",
       title: "Replace page in funnel",
       description:
-        "Point an existing step at a different page, keeping its slug and position. Steps are identified by the page they reference.",
+        "Point an existing step at a different page, keeping its slug and position. Steps are identified by the page they reference. A step whose page is locked cannot be changed (PAGE_LOCKED); tell the user instead of retrying.",
       requiredFeature: "FUNNELS",
       writeAccess: true,
       inputSchema: z
@@ -61,7 +62,7 @@ export function funnelStepTools(): AnyMcpToolDefinition[] {
       name: "remove_funnel_page",
       title: "Remove page from funnel",
       description:
-        "Remove the step referencing this page. The page itself is not deleted. Works on an orphaned step whose page was already deleted.",
+        "Remove the step referencing this page. The page itself is not deleted. Works on an orphaned step whose page was already deleted. A step whose page is locked cannot be changed (PAGE_LOCKED); tell the user instead of retrying.",
       requiredFeature: "FUNNELS",
       writeAccess: true,
       inputSchema: z
@@ -76,7 +77,7 @@ export function funnelStepTools(): AnyMcpToolDefinition[] {
       name: "set_funnel_step_slug",
       title: "Rename funnel step slug",
       description:
-        "Change an existing step's slug, which changes its /n/{funnelId}/{stepSlug} URL. The new slug must be unique within the funnel.",
+        "Change an existing step's slug, which changes its /n/{funnelId}/{stepSlug} URL. The new slug must be unique within the funnel. A step whose page is locked cannot be changed (PAGE_LOCKED); tell the user instead of retrying.",
       requiredFeature: "FUNNELS",
       writeAccess: true,
       inputSchema: z
@@ -93,6 +94,20 @@ export function funnelStepTools(): AnyMcpToolDefinition[] {
           stepSlug: input.stepSlug,
         });
         return { funnelId: input.funnelId, pageId: input.pageId, stepSlug: input.stepSlug };
+      },
+      async preview(input, ctx) {
+        const row = await authoringDepsFromLocals(ctx.locals).db.funnel.findUnique({
+          where: { id: input.funnelId },
+          select: { steps: true },
+        });
+        if (!row) throw new McpNotFoundError(`Funnel not found: ${input.funnelId}`);
+        const steps = Array.isArray(row.steps) ? (row.steps as Array<{ stepSlug?: string; pageId?: string }>) : [];
+        const step = steps.find((s) => s.pageId === input.pageId);
+        if (!step) throw new McpRequestError(`No step references page: ${input.pageId}`);
+        if (steps.some((s) => s !== step && s.stepSlug === input.stepSlug)) {
+          throw new McpRequestError(`stepSlug must be unique within funnel: "${input.stepSlug}"`);
+        }
+        return { changes: [{ field: "stepSlug", before: step.stepSlug ?? null, after: input.stepSlug }] };
       },
     },
   ];

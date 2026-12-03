@@ -5,6 +5,12 @@ import type { HostTenantResolverPort } from './ports/outbound';
 import type { AuthenticationService } from './authentication-service';
 import type { ApiAuthenticationService } from './api-authentication-service';
 
+// API keys authenticate only the external surface. Admin routes gate on the ambient principal
+// without checking writeAccess, so a key accepted there could act beyond its scope (even mint keys).
+export function acceptsApiKey(pathname: string): boolean {
+  return pathname === '/api/mcp' || pathname.startsWith('/api/v1.1/');
+}
+
 export class TenantContextService {
   private readonly resolver = new TenantContextResolver();
 
@@ -15,8 +21,9 @@ export class TenantContextService {
   ) {}
 
   async establish<T>(req: Request, fn: () => Promise<T>): Promise<T> {
-    const authHeader = req.headers.get('authorization');
-    const apiPrincipal = await this.apiAuth.authenticate(authHeader);
+    const apiPrincipal = acceptsApiKey(new URL(req.url).pathname)
+      ? await this.apiAuth.authenticate(req.headers.get('authorization'))
+      : null;
 
     let sessionPrincipal: Principal | null = null;
     let sessionTenantId: string | null = null;

@@ -29,12 +29,13 @@ export function parseDiagnosticsRequest(query: URLSearchParams): ParsedDiagnosti
   const endStr = query.get('endDate') || isoDate(now);
   const startStr = query.get('startDate') || isoDate(new Date(now.getTime() - DEFAULT_LOOKBACK_DAYS * DAY_MS));
   const timezone = query.get('timezone') || 'UTC';
+  const clickIdOnly = query.get('clid') === '1';
 
   const { startDate, endDate } = convertDateRangeToUtc(startStr, endStr, timezone);
 
   return {
-    range: { funnelId, from: startDate, to: endDate },
-    echo: { funnelId, startDate: startDate.toISOString(), endDate: endDate.toISOString(), timezone },
+    range: { funnelId, from: startDate, to: endDate, clickIdOnly },
+    echo: { funnelId, startDate: startDate.toISOString(), endDate: endDate.toISOString(), timezone, clickIdOnly },
   };
 }
 

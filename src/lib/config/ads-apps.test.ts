@@ -56,11 +56,11 @@ describe('getAdsOAuthApp', () => {
 });
 
 describe('relayEnabledFor', () => {
-  it('enables the relay for META and GOOGLE but not TIKTOK or BING_ADS', () => {
+  it('enables the relay for META, GOOGLE and TIKTOK but not BING_ADS', () => {
     expect(relayEnabledFor('META')).toBe(true);
     expect(relayEnabledFor('FACEBOOK')).toBe(true);
     expect(relayEnabledFor('GOOGLE')).toBe(true);
-    expect(relayEnabledFor('TIKTOK')).toBe(false);
+    expect(relayEnabledFor('TIKTOK')).toBe(true);
     expect(relayEnabledFor('BING_ADS')).toBe(false);
   });
 });

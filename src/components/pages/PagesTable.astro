@@ -1,0 +1,253 @@
+---
+import { cn } from '@/lib/utils';
+import { SearchableSelect } from '@/components/primitives/SearchableSelect';
+import { dsFieldClass, dsSelectClass } from '@/components/primitives/field-styles';
+import DeletePageButton from '@/components/DeletePageButton';
+import DuplicatePageButton from '@/components/DuplicatePageButton';
+import SaveAsTemplateButton from '@/components/SaveAsTemplateButton';
+import PageLockButton from '@/components/pages/PageLockButton';
+import { PAGE_TYPES, PAGE_STATUSES, type PagesTableData } from '@/lib/dashboard/pages-table';
+
+interface Props extends PagesTableData {
+  title: string;
+  action: string;
+  hidden?: Record<string, string>;
+  domainOptions?: Array<{ id: string; host: string }>;
+  domainFilter?: string;
+  funnelOptions?: Array<{ id: string; name: string }>;
+  canCreatePage: boolean;
+  canDeletePage: boolean;
+  canLockPage?: boolean;
+  emptyText?: string;
+}
+
+const {
+  title,
+  action,
+  hidden = {},
+  items,
+  bindings,
+  total,
+  page,
+  totalPages,
+  search,
+  filterType,
+  filterStatus,
+  domainOptions,
+  domainFilter = '',
+  funnelOptions,
+  filterFunnel,
+  canCreatePage,
+  canDeletePage,
+  canLockPage = false,
+  emptyText = 'No pages match these filters.',
+} = Astro.props;
+
+function statusBadge(tone: 'ok' | 'warn' | 'muted'): string {
+  if (tone === 'ok') return 'bg-ds-okBg border-ds-okBorder text-ds-okText';
+  if (tone === 'warn') return 'bg-ds-warnBg border-ds-warnBorder text-ds-warnText';
+  return 'bg-ds-surface2 border-ds-line text-ds-muted';
+}
+
+function pageHref(p: number): string {
+  const params = new URLSearchParams(Astro.url.searchParams);
+  params.set('page', String(p));
+  return `${action}?${params.toString()}`;
+}
+
+function editorLabel(editorType: string): string {
+  return editorType === 'HTML' ? 'HTML' : 'Component';
+}
+---
+
+<div class="bg-ds-card border border-ds-line rounded-[10px] shadow-[0_1px_2px_rgba(17,24,39,.04)]" data-testid="pages-table">
+  <div class="px-6 pt-5 pb-4 flex items-start justify-between gap-4 flex-wrap">
+    <div class="min-w-0">
+      <div class="text-[14px] font-semibold text-ds-ink">{title}</div>
+      <div class="text-[12.5px] text-ds-muted mt-0.5">
+        <span class="font-ds-mono tabular">{total}</span> total · showing
+        <span class="font-ds-mono tabular"> {items.length}</span>
+      </div>
+    </div>
+    <form method="get" action={action} class="flex items-center gap-2 min-w-0 flex-wrap">
+      {Object.entries(hidden).map(([name, value]) => <input type="hidden" name={name} value={value} />)}
+      <input
+        type="text"
+        name="q"
+        value={search}
+        placeholder="Search by name or slug…"
+        class={cn(dsFieldClass, "h-8 w-[220px]")}
+      />
+      <select name="type" class={cn(dsSelectClass, "h-8 w-auto")}>
+        <option value="">All types</option>
+        {PAGE_TYPES.map((t) => (
+          <option value={t} selected={filterType === t}>{t}</option>
+        ))}
+      </select>
+      <select name="status" class={cn(dsSelectClass, "h-8 w-auto")}>
+        <option value="">All status</option>
+        {PAGE_STATUSES.map((s) => (
+          <option value={s} selected={filterStatus === s}>{s}</option>
+        ))}
+      </select>
+      {domainOptions && (
+        <SearchableSelect
+          client:load
+          name="domain"
+          aria-label="Domain"
+          size="sm"
+          className="w-[200px]"
+          clearable={false}
+          defaultValue={domainFilter ?? ''}
+          options={[
+            { value: '', label: 'All domains' },
+            ...domainOptions.map((d) => ({ value: d.id, label: d.host })),
+            { value: 'none', label: 'No domain' },
+          ]}
+        />
+      )}
+      {funnelOptions && (
+        <SearchableSelect
+          client:load
+          name="funnel"
+          aria-label="Funnel"
+          size="sm"
+          className="w-[200px]"
+          clearable={false}
+          defaultValue={filterFunnel ?? ''}
+          options={[
+            { value: '', label: 'All funnels' },
+            ...funnelOptions.map((f) => ({ value: f.id, label: f.name })),
+            { value: 'none', label: 'No funnel' },
+          ]}
+        />
+      )}
+      <button
+        type="submit"
+        class="inline-flex items-center justify-center font-medium rounded-[7px] h-8 px-3 text-[13px] gap-2 bg-ds-card border border-ds-line text-ds-ink hover:bg-[#F9FAFB]"
+      >
+        Filter
+      </button>
+    </form>
+  </div>
+
+  {items.length === 0 ? (
+    <div class="px-6 py-16 text-center text-[13px] text-ds-muted">{emptyText}</div>
+  ) : (
+    <div class="overflow-x-auto">
+      <table class="w-full table-fixed border-collapse">
+        <thead class="bg-ds-surface2 border-b border-ds-line">
+          <tr>
+            <th class="px-4 py-2.5 text-[11.5px] uppercase tracking-[0.02em] font-medium text-ds-muted text-left">Title</th>
+            <th class="w-[150px] px-4 py-2.5 text-[11.5px] uppercase tracking-[0.02em] font-medium text-ds-muted text-left">Domains</th>
+            <th class="hidden xl:table-cell w-[110px] px-4 py-2.5 text-[11.5px] uppercase tracking-[0.02em] font-medium text-ds-muted text-left">Type</th>
+            <th class="w-[110px] px-4 py-2.5 text-[11.5px] uppercase tracking-[0.02em] font-medium text-ds-muted text-left">Funnel</th>
+            <th class="w-[96px] px-4 py-2.5 text-[11.5px] uppercase tracking-[0.02em] font-medium text-ds-muted text-left">Status</th>
+            <th class="hidden xl:table-cell w-[92px] px-4 py-2.5 text-[11.5px] uppercase tracking-[0.02em] font-medium text-ds-muted text-right">Updated</th>
+            <th class="w-[264px] px-4 py-2.5 text-[11.5px] uppercase tracking-[0.02em] font-medium text-ds-muted text-right">Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          {items.map((p) => {
+            const funnels = bindings.get(p.id) || [];
+            return (
+              <tr class="hover:bg-ds-surface2 transition-colors">
+                <td class="px-4 py-3 text-[13.5px] text-ds-ink border-b border-[#F3F4F6]">
+                  <a href={`/page/${p.id}`} title={p.name} class="flex items-center gap-1.5 truncate text-ds-ink no-underline hover:text-ds-accent font-medium">
+                    {p.lockedAt && (
+                      <svg data-testid="page-locked" aria-label="Locked" class="h-3.5 w-3.5 shrink-0 text-ds-muted" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" /><path d="M7 11V7a5 5 0 0 1 10 0v4" /></svg>
+                    )}
+                    <span class="truncate">{p.name}</span>
+                  </a>
+                  <div class="truncate text-[12px] text-ds-muted font-ds-mono tabular mt-0.5" title={`/${p.slug}`}>/{p.slug}</div>
+                </td>
+                <td class="px-4 py-3 border-b border-[#F3F4F6]" data-testid="page-domains">
+                  {p.domains.length === 0 ? (
+                    <span class={`inline-flex items-center rounded-full border px-2 py-[3px] text-[11.5px] font-medium leading-none ${statusBadge('warn')}`}>
+                      No domain
+                    </span>
+                  ) : (
+                    <div class="flex flex-wrap gap-1 min-w-0">
+                      {p.domains.map((d) => (
+                        <span
+                          class={cn(
+                            'inline-flex max-w-full items-center gap-1 rounded-[5px] border px-1.5 py-[2px] text-[11.5px] font-ds-mono leading-none',
+                            d.isDefault ? 'border-ds-slate bg-ds-card text-ds-ink font-semibold' : 'border-ds-line bg-ds-surface2 text-ds-slate',
+                          )}
+                          data-default={d.isDefault ? 'true' : undefined}
+                          title={d.isDefault ? 'Default domain: uploads for this page use its storage' : undefined}
+                        >
+                          <span class="truncate" title={d.host}>{d.host}</span>
+                          {d.isDefault && p.domains.length > 1 && <span class="font-sans font-medium text-[10.5px] text-ds-muted">default</span>}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </td>
+                <td class="hidden xl:table-cell px-4 py-3 text-[12.5px] text-ds-slate border-b border-[#F3F4F6] font-ds-mono truncate">
+                  {editorLabel(p.editorType)} · {p.type}
+                </td>
+                <td class="px-4 py-3 text-[12.5px] text-ds-slate border-b border-[#F3F4F6]">
+                  {funnels.length === 0 ? (
+                    <span class="text-ds-faint">—</span>
+                  ) : (
+                    <div class="flex flex-col gap-0.5 min-w-0">
+                      {funnels.slice(0, 2).map((b) => (
+                        <a href={`/funnel/${b.funnelId}`} title={b.funnelName} class="block text-ds-accent no-underline hover:underline truncate">
+                          {b.funnelName}
+                        </a>
+                      ))}
+                      {funnels.length > 2 && <span class="text-[11px] text-ds-muted">+{funnels.length - 2} more</span>}
+                    </div>
+                  )}
+                </td>
+                <td class="px-4 py-3 border-b border-[#F3F4F6]">
+                  <span class={`inline-flex items-center gap-1.5 rounded-full border px-2 py-[3px] text-[11.5px] font-medium leading-none ${statusBadge(p.status === 'PUBLISHED' ? 'ok' : 'muted')}`}>
+                    {p.status}
+                  </span>
+                </td>
+                <td class="hidden xl:table-cell px-4 py-3 text-[12.5px] text-ds-muted border-b border-[#F3F4F6] text-right font-ds-mono tabular whitespace-nowrap">
+                  {new Date(p.updatedAt).toLocaleDateString()}
+                </td>
+                <td class="px-4 py-3 border-b border-[#F3F4F6] text-right">
+                  <div class="inline-flex gap-1.5">
+                    <a
+                      href={`/page/${p.id}`}
+                      class="inline-flex items-center justify-center font-medium rounded-[6px] h-7 px-2.5 text-[12px] bg-ds-card border border-ds-line text-ds-ink hover:bg-[#F9FAFB] no-underline"
+                    >
+                      Edit
+                    </a>
+                    {canCreatePage && <DuplicatePageButton client:load pageId={p.id} />}
+                    {p.editorType === 'PUCK' && <SaveAsTemplateButton client:load pageId={p.id} pageName={p.name} />}
+                    {canLockPage && <PageLockButton client:load pageId={p.id} locked={!!p.lockedAt} />}
+                    {canDeletePage && !p.lockedAt && <DeletePageButton client:load pageId={p.id} pageName={p.name} />}
+                  </div>
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  )}
+
+  {totalPages > 1 && (
+    <div class="px-6 py-3 flex items-center justify-between border-t border-ds-line bg-ds-surface2 text-[12px] text-ds-muted">
+      <div>
+        Page <span class="font-ds-mono tabular">{page}</span> of <span class="font-ds-mono tabular">{totalPages}</span>
+      </div>
+      <div class="flex items-center gap-1">
+        {page > 1 ? (
+          <a href={pageHref(page - 1)} class="inline-flex items-center justify-center rounded-[6px] h-7 px-2 text-[12px] bg-ds-card border border-ds-line text-ds-ink hover:bg-[#F9FAFB] no-underline">Prev</a>
+        ) : (
+          <span class="inline-flex items-center justify-center rounded-[6px] h-7 px-2 text-[12px] bg-ds-card border border-ds-line text-ds-faint">Prev</span>
+        )}
+        {page < totalPages ? (
+          <a href={pageHref(page + 1)} class="inline-flex items-center justify-center rounded-[6px] h-7 px-2 text-[12px] bg-ds-card border border-ds-line text-ds-ink hover:bg-[#F9FAFB] no-underline">Next</a>
+        ) : (
+          <span class="inline-flex items-center justify-center rounded-[6px] h-7 px-2 text-[12px] bg-ds-card border border-ds-line text-ds-faint">Next</span>
+        )}
+      </div>
+    </div>
+  )}
+</div>

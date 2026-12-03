@@ -41,23 +41,24 @@ function getFormValue(name: string): string {
 
 export function readCustomerFromForm(): CustomerInfo | null {
   const email = getFormValue('email');
-  const firstName = getFormValue('firstName');
-  const lastName = getFormValue('lastName');
-  if (!email || !firstName || !lastName) return null;
-  return { email, firstName, lastName, phone: getFormValue('phone') || undefined };
+  if (!email) return null;
+  return {
+    email,
+    firstName: getFormValue('firstName'),
+    lastName: getFormValue('lastName'),
+    phone: getFormValue('phone') || undefined,
+  };
 }
 
 export function readAddressFromForm(): ShippingAddress | null {
   const address1 = getFormValue('address1');
-  const city = getFormValue('city');
-  const postalCode = getFormValue('postalCode');
-  if (!address1 || !city || !postalCode) return null;
+  if (!address1) return null;
   return {
     address1,
     address2: getFormValue('address2') || undefined,
-    city,
+    city: getFormValue('city'),
     state: getFormValue('state') || undefined,
-    postalCode,
+    postalCode: getFormValue('postalCode'),
     country: getFormValue('country') || 'US',
   };
 }

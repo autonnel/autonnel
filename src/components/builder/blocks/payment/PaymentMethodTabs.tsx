@@ -140,7 +140,7 @@ export function PaymentMethodTabs({
           style={chipStyle(paymentMethod === id, id, borderColor)}
         >
           {chips[id as BuiltInTabId] ?? (
-            <>💳 {redirectOptions.find((option) => option.method === id)?.label}</>
+            <>{redirectOptions.find((option) => option.method === id)?.icon ?? '💳'} {redirectOptions.find((option) => option.method === id)?.label}</>
           )}
         </button>
       ))}

@@ -1,4 +1,6 @@
+import type { Banner } from '@/lib/plugins/types';
 import type { Data } from '@puckeditor/core';
+import type { PageDomainDto } from '@/contracts/pages';
 
 export interface PageMeta {
   title?: string;
@@ -32,6 +34,14 @@ export interface PageEditorProps {
   page: Page;
   products: any[];
   user: User | null;
+  backHref?: string;
+  storefrontHosts?: string[];
+  availableDomains?: PageDomainDto[];
+  initialDomainIds?: string[];
+  initialDefaultDomainId?: string | null;
+  publishNotice?: Banner | null;
+  canLockPage?: boolean;
+  historyHref?: string | null;
 }
 
 export type SaveStatus = 'saving' | 'saved' | 'error';
@@ -43,6 +53,14 @@ export interface SettingsPanelProps {
   setSlug: (v: string) => void;
   slugError: string;
   setSlugError: (v: string) => void;
+  availableDomains: PageDomainDto[];
+  domainIds: string[];
+  setDomainIds: (v: string[]) => void;
+  domainError: string;
+  /** Effective default among `domainIds`. */
+  defaultDomainId: string | null;
+  setDefaultDomainId: (id: string) => void;
+  savedDefaultDomainId: string | null;
   meta: PageMeta;
   setMeta: (v: PageMeta) => void;
   showCustomScripts: boolean;

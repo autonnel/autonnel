@@ -10,6 +10,9 @@ import {
   prettyTemplateType,
   prettyPaymentMethod,
   formatMoney,
+  parseOrderListFilters,
+  orderListFilterParams,
+  orderExportHref,
 } from '@/lib/dashboard/orders-helpers';
 
 const NOW = new Date('2026-04-24T12:00:00Z');
@@ -173,5 +176,47 @@ describe('formatters', () => {
     expect(formatMoney(1234.5)).toBe('$1,234.50');
     expect(formatMoney('99.99', 'EUR')).toBe('99.99 EUR');
     expect(formatMoney(null)).toBe('$0.00');
+  });
+});
+
+describe('order list filter params', () => {
+  it('parses q, statuses, dates and a normalized domain, ignoring unknown statuses', () => {
+    const f = parseOrderListFilters(
+      new URLSearchParams('q=+ann+&status=PAID&status=NOPE&from=2026-01-01&to=2026-01-31&domain=Shop.Example.com&page=3'),
+    );
+    expect(f).toEqual({
+      search: 'ann',
+      status: ['PAID'],
+      dateFrom: '2026-01-01',
+      dateTo: '2026-01-31',
+      domain: 'shop.example.com',
+    });
+  });
+
+  it('accepts the API aliases and drops blank values', () => {
+    expect(parseOrderListFilters(new URLSearchParams('search=x&dateFrom=2026-02-01&dateTo=2026-02-02&domain=&q='))).toEqual({
+      search: 'x',
+      dateFrom: '2026-02-01',
+      dateTo: '2026-02-02',
+    });
+    expect(parseOrderListFilters(new URLSearchParams(''))).toEqual({});
+  });
+
+  it('round-trips filters into the export link without the page param', () => {
+    const filters = parseOrderListFilters(
+      new URLSearchParams('q=ann&status=PAID&status=SHIPPED&from=2026-01-01&domain=brand-a.com&page=4'),
+    );
+    expect(parseOrderListFilters(orderListFilterParams(filters))).toEqual(filters);
+    const href = orderExportHref(filters);
+    expect(href.startsWith('/api/order/export?')).toBe(true);
+    const params = new URL(href, 'http://x').searchParams;
+    expect(params.get('format')).toBe('csv');
+    expect(params.get('domain')).toBe('brand-a.com');
+    expect(params.getAll('status')).toEqual(['PAID', 'SHIPPED']);
+    expect(params.has('page')).toBe(false);
+  });
+
+  it('builds a bare export link when nothing is filtered', () => {
+    expect(orderExportHref({})).toBe('/api/order/export?format=csv');
   });
 });

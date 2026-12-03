@@ -19,6 +19,7 @@ export const GET: APIRoute = async ({ params, locals }) => {
     id: conn.id,
     platform: conn.platform,
     externalAccountId: conn.externalAccountId,
+    displayName: conn.displayName,
     status: conn.status,
     tokenVersion: conn.tokenVersion,
     accessTokenExpiresAt: conn.accessTokenExpiresAt,
@@ -47,8 +48,6 @@ export const PUT: APIRoute = async ({ params, request, locals }) => {
   if (!conn) {
     return new Response(JSON.stringify({ error: 'Not found' }), { status: 404, headers: { 'content-type': 'application/json' } });
   }
-  // name is cosmetic/derived from externalAccountId and is not persisted; only
-  // credential changes mutate the connection.
   try {
     await ads.updateTokenConnection.update({ connectionId: id, name: body.name, credentials: body.credentials });
     return new Response(JSON.stringify({ success: true }), { status: 200, headers: { 'content-type': 'application/json' } });

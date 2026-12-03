@@ -4,6 +4,8 @@ import { SaleRef, CaptureMethod } from '../../../modules/payments/domain/value-o
 import { makePaymentsCommand } from '../../../composition/make-payments';
 import { makeStorefrontCheckout } from '@/composition/make-storefront-checkout';
 import { storefrontCheckoutDepsFromLocals } from '@/composition/storefront-runtime';
+import { findTenantDomain, requestHost } from '@/lib/branding/domain-identity';
+import { NoPaymentAccountError } from '../../../modules/payments/application/create-payment-intent.service';
 import type { PaymentIntentCommandPort } from '../../../modules/payments/application/ports/inbound';
 
 export const prerender = false;
@@ -33,12 +35,15 @@ export interface AuthoritativeAmount {
 // when the cookie is absent/invalid so the route can reject before touching any payment provider.
 export type ResolveAmount = (sessionCookie: string | null) => Promise<AuthoritativeAmount | null>;
 
+export type FindDomain = (host: string) => Promise<{ id: string } | null>;
+
 // The amount charged is ALWAYS the server-recomputed total (cart + applied coupon), never the
 // client-supplied amount; a mismatching client amount is rejected as tampering.
 export async function handleCreateIntent(
   request: Request,
   service: PaymentIntentCommandPort,
   resolveAmount: ResolveAmount,
+  findDomain: FindDomain = findTenantDomain,
 ): Promise<Response> {
   const body = (await request.json().catch(() => null)) as any;
   if (!body?.saleRef) return json({ error: 'invalid_request' }, 400);
@@ -54,13 +59,21 @@ export async function handleCreateIntent(
     return json({ error: 'amount_mismatch' }, 409);
   }
 
-  const out = await service.create({
-    saleRef: SaleRef.of(body.saleRef),
-    amount: Money.of(authoritative.amountMinor, authoritative.currencyCode),
-    captureMethod: body.captureMethod === 'manual' ? CaptureMethod.MANUAL : CaptureMethod.AUTOMATIC,
-    provider: body.provider,
-  });
-  return json(out, 200);
+  // An unbound host or the admin host has no domain, which the service rejects like an unbound domain.
+  const domain = await findDomain(requestHost(request));
+  try {
+    const out = await service.create({
+      domainId: domain?.id ?? '',
+      saleRef: SaleRef.of(body.saleRef),
+      amount: Money.of(authoritative.amountMinor, authoritative.currencyCode),
+      captureMethod: body.captureMethod === 'manual' ? CaptureMethod.MANUAL : CaptureMethod.AUTOMATIC,
+      provider: body.provider,
+    });
+    return json(out, 200);
+  } catch (err) {
+    if (err instanceof NoPaymentAccountError) return json({ error: err.message }, 409);
+    throw err;
+  }
 }
 
 export async function POST(context: APIContext): Promise<Response> {

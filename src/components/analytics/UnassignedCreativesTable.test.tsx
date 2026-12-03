@@ -33,6 +33,20 @@ function item(overrides: Partial<UnassignedCreativeVM> = {}): UnassignedCreative
   };
 }
 
+function trigger() {
+  return screen.getByRole('button', { name: 'Assign to funnel' }) as HTMLButtonElement;
+}
+
+function openOptions(): string[] {
+  fireEvent.click(trigger());
+  return screen.getAllByRole('option').map((o) => o.textContent ?? '');
+}
+
+function pick(label: string) {
+  fireEvent.click(trigger());
+  fireEvent.click(screen.getByRole('option', { name: label }));
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
 });
@@ -45,9 +59,7 @@ describe('UnassignedCreativesTable', () => {
 
   it('lists every funnel as a candidate for an UNMATCHED creative', () => {
     render(<UnassignedCreativesTable items={[item({ matchState: 'UNMATCHED' })]} funnelOptions={FUNNELS} />);
-    const select = screen.getByRole('combobox') as unknown as HTMLSelectElement;
-    const optionLabels = Array.from(select.options).map((o) => o.text);
-    expect(optionLabels).toEqual(['Assign to funnel', 'Glow Funnel', 'Wellness Funnel', 'Other Funnel']);
+    expect(openOptions()).toEqual(['Glow Funnel', 'Wellness Funnel', 'Other Funnel']);
   });
 
   it('lists only candidateFunnelIds for an AMBIGUOUS creative', () => {
@@ -57,9 +69,7 @@ describe('UnassignedCreativesTable', () => {
         funnelOptions={FUNNELS}
       />,
     );
-    const select = screen.getByRole('combobox') as unknown as HTMLSelectElement;
-    const optionLabels = Array.from(select.options).map((o) => o.text);
-    expect(optionLabels).toEqual(['Assign to funnel', 'Glow Funnel', 'Other Funnel']);
+    expect(openOptions()).toEqual(['Glow Funnel', 'Other Funnel']);
   });
 
   it('shows a disabled placeholder when an AMBIGUOUS creative has no live candidate funnel left', () => {
@@ -69,16 +79,15 @@ describe('UnassignedCreativesTable', () => {
         funnelOptions={FUNNELS}
       />,
     );
-    const select = screen.getByRole('combobox') as unknown as HTMLSelectElement;
-    expect(select.disabled).toBe(true);
-    expect(select.options[0].text).toBe('No candidate funnel');
+    expect(trigger().disabled).toBe(true);
+    expect(trigger().textContent).toBe('No candidate funnel');
   });
 
   it('assigns the creative and removes the row from view on success', async () => {
     h.apiCall.mockResolvedValue({ ok: true });
     render(<UnassignedCreativesTable items={[item()]} funnelOptions={FUNNELS} />);
 
-    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'funnel-a' } });
+    pick('Glow Funnel');
 
     await waitFor(() => expect(h.apiCall).toHaveBeenCalledWith(
       'POST /api/ads/creatives/:id/assign',
@@ -92,7 +101,7 @@ describe('UnassignedCreativesTable', () => {
     h.apiCall.mockRejectedValue(new Error('boom'));
     render(<UnassignedCreativesTable items={[item()]} funnelOptions={FUNNELS} />);
 
-    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'funnel-a' } });
+    pick('Glow Funnel');
 
     await screen.findByText('Could not assign this creative.');
     expect(screen.getByText('Spring ad')).toBeTruthy();

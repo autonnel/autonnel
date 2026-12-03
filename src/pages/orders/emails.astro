@@ -15,6 +15,7 @@ import { getSiteTimezone } from '@/lib/config/keys';
 import { cn } from '@/lib/utils';
 import { dsFieldClass, dsSelectClass } from '@/components/primitives/field-styles';
 import Stat from '@/components/primitives/ds/Stat';
+import EmailBodyDrawer from '@/components/primitives/ds/EmailBodyDrawer';
 
 const auth = await checkAuth(Astro);
 if (!auth.authenticated || !auth.user) {
@@ -174,15 +175,17 @@ function pageHref(p: number): string {
               <th class="px-4 py-2.5 text-[11.5px] uppercase tracking-[0.02em] font-medium text-ds-muted text-left">Status</th>
               <th class="px-4 py-2.5 text-[11.5px] uppercase tracking-[0.02em] font-medium text-ds-muted text-left">Recipient</th>
               <th class="px-4 py-2.5 text-[11.5px] uppercase tracking-[0.02em] font-medium text-ds-muted text-left">Template</th>
+              <th class="px-4 py-2.5 text-[11.5px] uppercase tracking-[0.02em] font-medium text-ds-muted text-left">Domain</th>
               <th class="px-4 py-2.5 text-[11.5px] uppercase tracking-[0.02em] font-medium text-ds-muted text-right">Attempts</th>
               <th class="px-4 py-2.5 text-[11.5px] uppercase tracking-[0.02em] font-medium text-ds-muted text-left">Last error</th>
               <th class="px-4 py-2.5 text-[11.5px] uppercase tracking-[0.02em] font-medium text-ds-muted text-right">Created</th>
+              <th class="px-4 py-2.5"><span class="sr-only">Content</span></th>
             </tr>
           </thead>
           <tbody>
             {paged.items.length === 0 ? (
               <tr>
-                <td colspan="6" class="px-4 py-12 text-center text-[13px] text-ds-muted">
+                <td colspan="8" class="px-4 py-12 text-center text-[13px] text-ds-muted">
                   No emails match the current filters.
                 </td>
               </tr>
@@ -203,6 +206,13 @@ function pageHref(p: number): string {
                       <div class="text-[11.5px] text-ds-muted truncate max-w-[280px]" title={row.subject}>{row.subject}</div>
                     )}
                   </td>
+                  <td class="px-4 py-3 text-[12.5px] border-b border-[#F3F4F6] whitespace-nowrap">
+                    {row.senderHost ? (
+                      <span class="text-ds-ink truncate inline-block max-w-[200px] align-bottom" title={row.senderHost}>{row.senderHost}</span>
+                    ) : (
+                      <span class="text-ds-faint">-</span>
+                    )}
+                  </td>
                   <td class="px-4 py-3 text-[13.5px] text-ds-ink border-b border-[#F3F4F6] text-right font-ds-mono tabular">
                     {row.attemptCount}
                   </td>
@@ -217,6 +227,15 @@ function pageHref(p: number): string {
                   </td>
                   <td class="px-4 py-3 text-[12.5px] text-ds-muted border-b border-[#F3F4F6] text-right font-ds-mono tabular whitespace-nowrap" title={`${formatDateTimeInTimezone(row.createdAt, tz)} ${timezoneLabel(tz)}`}>
                     {relativeTime(row.createdAt, now)}
+                  </td>
+                  <td class="px-4 py-3 text-right border-b border-[#F3F4F6]">
+                    <button
+                      type="button"
+                      data-email-body-id={row.id}
+                      class="text-[12.5px] text-ds-accent hover:underline whitespace-nowrap"
+                    >
+                      View
+                    </button>
                   </td>
                 </tr>
               ))
@@ -260,4 +279,5 @@ function pageHref(p: number): string {
       )}
     </div>
   </div>
+  <EmailBodyDrawer client:load />
 </DashboardLayout>

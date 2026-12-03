@@ -28,6 +28,9 @@ export interface ApiKeyDto {
   id: string;
   name: string;
   key: string;
+  // Name (or email) of the user the key acts as; null for a key that has no owner yet.
+  owner: string | null;
+  mine: boolean;
   writeAccess: boolean;
   isActive: boolean;
   expiresAt: string | null;

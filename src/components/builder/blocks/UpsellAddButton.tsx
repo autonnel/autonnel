@@ -255,7 +255,11 @@ export function UpsellAddButton({
         window.location.href = data.redirectUrl;
         return;
       }
-      if (data.success && data.nextStepUrl) {
+      if (data.success && data.action === 'skipped' && data.nextStepUrl) {
+        window.location.href = withPropagatedParams(data.nextStepUrl);
+        return;
+      }
+      if (data.success && data.action === 'accepted' && data.nextStepUrl) {
         window.dispatchEvent(
           new CustomEvent(EVT_ACCEPTED, {
             detail: {

@@ -9,8 +9,6 @@ interface Deps {
 export class UpdateTokenConnectionService {
   constructor(private readonly deps: Deps) {}
 
-  // `name` is cosmetic/derived from externalAccountId and is not persisted; only
-  // credential rotation mutates the connection.
   async update(input: {
     connectionId: string;
     name?: string;
@@ -19,9 +17,13 @@ export class UpdateTokenConnectionService {
     const connection = await this.deps.connectionRepo.findById(input.connectionId);
     if (!connection) throw new Error('connection not found');
 
+    const renamed = input.name !== undefined && input.name.trim() !== (connection.displayName ?? '');
+    if (renamed) connection.rename(input.name);
+
     const credentials = input.credentials;
     if (!credentials || Object.keys(credentials).length === 0) {
-      return { updated: false };
+      if (renamed) await this.deps.connectionRepo.save(connection);
+      return { updated: renamed };
     }
 
     const spec = TOKEN_PLATFORMS[connection.platform];

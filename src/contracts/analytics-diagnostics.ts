@@ -13,6 +13,7 @@ export interface DiagnosticsQueryEcho {
   startDate: string;
   endDate: string;
   timezone: string;
+  clickIdOnly: boolean;
 }
 
 export type SegmentDimension = 'channel' | 'campaign';

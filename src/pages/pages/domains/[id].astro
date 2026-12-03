@@ -1,0 +1,212 @@
+---
+import DashboardLayout from '@/layouts/DashboardLayout.astro';
+import { WHITE_LABEL } from '@/lib/dashboard/white-label';
+import { checkAuth } from '@/lib/auth/middleware';
+import { userHasFeature, FEATURES } from '@/lib/rbac';
+import { makeSiteConfig } from '@/composition/make-site-config';
+import { toDomainDto } from '@/composition/domain-dto';
+import { getDefaultCdnUrl, getSiteNoindex } from '@/lib/config/keys';
+import { globalStaticFallback } from '@/lib/static-url';
+import { getBasePrisma } from '@/lib/db';
+import { withTenantWhere } from '@/lib/repositories/tenant-helpers';
+import { toTransportDto } from '@/lib/email/domain-transport';
+import { Badge } from '@/components/primitives/ds';
+import PagesTable from '@/components/pages/PagesTable.astro';
+import { loadPagesTable, readPagesTableFiltersWithFunnels, type PagesTableData } from '@/lib/dashboard/pages-table';
+import { makeAuthoring } from '@/composition/make-authoring';
+import { authoringDepsFromLocals } from '@/composition/authoring-runtime';
+import DomainBrandingPanel from '@/components/pages/DomainBrandingPanel';
+import DomainEmailPanel from '@/components/pages/DomainEmailPanel';
+import DomainPaymentPanel from '@/components/pages/DomainPaymentPanel';
+import { getDomainPaymentView } from '@/lib/payments/domain-payment-view';
+import DomainStoragePanel from '@/components/pages/DomainStoragePanel';
+import DomainScriptsManager from '@/components/pages/DomainScriptsManager';
+import DomainMaintenancePanel from '@/components/pages/DomainMaintenancePanel';
+import DomainFilesPanel from '@/components/pages/DomainFilesPanel';
+import { isNoindexHost } from '@/lib/seo/noindex';
+import { getPolicyHooks, getUiSlot } from '@/lib/plugins/registry';
+import { getCurrentTenantId } from '@/lib/tenant/context';
+import { auditHistoryHref } from '@/lib/audit/links';
+
+const auth = await checkAuth(Astro);
+if (!auth.authenticated || !auth.user) {
+  return Astro.redirect('/login');
+}
+const canPages = await userHasFeature(auth.user.id, FEATURES.PAGES);
+const canManage = await userHasFeature(auth.user.id, FEATURES.SETTINGS_DOMAINS);
+const canMaintenance = await userHasFeature(auth.user.id, FEATURES.SETTINGS_MAINTENANCE);
+if (!canPages && !canManage && !canMaintenance) {
+  return Astro.redirect('/');
+}
+
+const id = Astro.params.id ?? '';
+const domain = (await makeSiteConfig().domains.list().catch(() => [])).find((d) => d.id === id);
+if (!domain) {
+  return Astro.redirect('/pages?tab=domains', 302);
+}
+
+type Tab = 'pages' | 'branding' | 'email' | 'payment' | 'storage' | 'code' | 'files' | 'maintenance';
+const TABS: Array<{ id: Tab; label: string }> = [
+  ...(canPages ? [{ id: 'pages' as const, label: 'Pages' }] : []),
+  ...(canManage
+    ? [
+        { id: 'branding' as const, label: 'Branding' },
+        { id: 'email' as const, label: 'Email' },
+        { id: 'payment' as const, label: 'Payment' },
+        { id: 'storage' as const, label: 'Storage' },
+        { id: 'code' as const, label: 'Custom code' },
+        { id: 'files' as const, label: 'Files' },
+      ]
+    : []),
+  ...(canMaintenance ? [{ id: 'maintenance' as const, label: 'Maintenance' }] : []),
+];
+const requested = Astro.url.searchParams.get('tab');
+const tab: Tab = TABS.find((t) => t.id === requested)?.id ?? TABS[0].id;
+
+let pagesTable: PagesTableData | null = null;
+let funnelOptions: Array<{ id: string; name: string }> = [];
+let canCreatePage = false;
+let canDeletePage = false;
+let canLockPage = false;
+if (tab === 'pages') {
+  const read = await readPagesTableFiltersWithFunnels(Astro.url.searchParams);
+  funnelOptions = read.funnelOptions;
+  [pagesTable, canCreatePage, canDeletePage, canLockPage] = await Promise.all([
+    loadPagesTable(makeAuthoring(authoringDepsFromLocals(Astro.locals)), read.filters, domain.id),
+    userHasFeature(auth.user.id, FEATURES.PAGES_CREATE),
+    userHasFeature(auth.user.id, FEATURES.PAGES_DELETE),
+    userHasFeature(auth.user.id, FEATURES.PAGES_LOCK),
+  ]);
+}
+
+const dto = canManage ? toDomainDto(domain) : null;
+let transport = null;
+let testRecipient = '';
+let globalStaticSubdomain: string | null = null;
+if (canManage && tab === 'email') {
+  const row = await getBasePrisma().domain.findFirst({ where: withTenantWhere({ id }) });
+  transport = row ? await toTransportDto(row) : null;
+  testRecipient =
+    auth.user.email ||
+    (await getBasePrisma().user.findUnique({ where: { id: auth.user.id }, select: { email: true } }).catch(() => null))?.email ||
+    '';
+}
+const filesNoindex = canManage && tab === 'files' ? await isNoindexHost(domain.host).catch(() => false) : false;
+const siteNoindex = canManage && tab === 'branding' ? await getSiteNoindex().catch(() => false) : false;
+let paymentView = null;
+let canEditPayment = false;
+if (canManage && tab === 'payment') {
+  [paymentView, canEditPayment] = await Promise.all([
+    getDomainPaymentView(id),
+    userHasFeature(auth.user.id, FEATURES.SETTINGS_PAYMENT),
+  ]);
+}
+if (canManage && tab === 'storage') {
+  const [globalStatic, primary] = await Promise.all([
+    getDefaultCdnUrl().catch(() => undefined),
+    getBasePrisma().domain.findFirst({ where: withTenantWhere({ isPrimary: true }), select: { host: true } }),
+  ]);
+  globalStaticSubdomain = globalStaticFallback(globalStatic, primary?.host);
+}
+const maintenanceRow = canMaintenance
+  ? await getBasePrisma().domain.findFirst({
+      where: withTenantWhere({ id }),
+      select: { maintenanceEnabled: true, maintenanceMessage: true, maintenancePasswordHash: true },
+    })
+  : null;
+const maintenance = maintenanceRow && tab === 'maintenance'
+  ? {
+      domainId: id,
+      enabled: maintenanceRow.maintenanceEnabled,
+      message: maintenanceRow.maintenanceMessage ?? '',
+      hasPassword: !!maintenanceRow.maintenancePasswordHash,
+      canEdit: await getPolicyHooks().canEditMaintenance({ id: getCurrentTenantId() }),
+      tooltip: getUiSlot('maintenance.toggle.tooltip')?.entrypoint ?? null,
+    }
+  : null;
+const breadcrumbs = [
+  ...(WHITE_LABEL ? [] : [{ label: 'Autonnel', href: '/' }]),
+  { label: 'Pages', href: '/pages' },
+  { label: 'Domains', href: '/pages?tab=domains' },
+  { label: domain.host },
+];
+const historyHref = (await userHasFeature(auth.user.id, FEATURES.SETTINGS_AUDIT)) ? auditHistoryHref('domain', domain.id) : null;
+const href = (t: Tab) => `/pages/domains/${encodeURIComponent(id)}?tab=${t}`;
+---
+
+<DashboardLayout title={domain.host} activeNav="funnels.pages" breadcrumbs={breadcrumbs}>
+  {historyHref && (
+    <a
+      slot="header-actions"
+      href={historyHref}
+      class="inline-flex items-center justify-center font-medium rounded-[7px] h-8 px-3 text-[13px] gap-2 bg-ds-card border border-ds-line text-ds-ink hover:bg-[#F9FAFB] no-underline"
+    >
+      History
+    </a>
+  )}
+  <div class="grid grid-cols-12 gap-5">
+    <div class="col-span-12 flex items-center gap-3 flex-wrap">
+      <a href="/pages?tab=domains" class="text-[12.5px] text-ds-muted hover:text-ds-ink no-underline">&larr; Domains</a>
+      {domain.isPrimary && <Badge tone="ok">Fallback default</Badge>}
+      {maintenanceRow?.maintenanceEnabled && <Badge tone="warn">Maintenance on</Badge>}
+      {domain.identity.storeName && <span class="text-[12.5px] text-ds-muted">{domain.identity.storeName}</span>}
+    </div>
+    <div class="col-span-12 -mb-2">
+      <div class="border-b border-ds-line">
+        <nav class="flex items-center gap-1" aria-label="Domain sections">
+          {TABS.map((t) => (
+            <a
+              href={href(t.id)}
+              aria-current={tab === t.id ? 'page' : undefined}
+              class={tab === t.id
+                ? 'inline-flex items-center px-3 py-2.5 text-[13px] font-medium text-ds-ink border-b-2 border-ds-ink no-underline'
+                : 'inline-flex items-center px-3 py-2.5 text-[13px] font-medium text-ds-muted hover:text-ds-ink border-b-2 border-transparent no-underline'}
+            >
+              {t.label}
+            </a>
+          ))}
+        </nav>
+      </div>
+    </div>
+    <div class="col-span-12">
+      {tab === 'pages' && pagesTable && (
+        <PagesTable
+          title={`Pages on ${domain.host}`}
+          action={`/pages/domains/${encodeURIComponent(id)}`}
+          hidden={{ tab: 'pages' }}
+          {...pagesTable}
+          funnelOptions={funnelOptions}
+          canCreatePage={canCreatePage}
+          canDeletePage={canDeletePage}
+          canLockPage={canLockPage}
+          emptyText={pagesTable.search || pagesTable.filterType || pagesTable.filterStatus || pagesTable.filterFunnel
+            ? 'No pages on this domain match these filters.'
+            : "No pages are served on this domain. Add this domain in a page's Settings to serve it here."}
+        />
+      )}
+      {tab === 'branding' && dto && <DomainBrandingPanel client:load domain={dto} siteNoindex={siteNoindex} />}
+      {tab === 'email' && dto && transport && (
+        <DomainEmailPanel client:load domain={dto} transport={transport} testRecipient={testRecipient} />
+      )}
+      {tab === 'payment' && paymentView && <DomainPaymentPanel client:load view={paymentView} canEdit={canEditPayment} />}
+      {tab === 'storage' && dto && (
+        <div class="max-w-[720px]">
+          <DomainStoragePanel client:load domain={dto} globalStaticSubdomain={globalStaticSubdomain} />
+        </div>
+      )}
+      {tab === 'files' && canManage && (
+        <DomainFilesPanel client:load domainId={domain.id} host={domain.host} noindex={filesNoindex} />
+      )}
+      {tab === 'maintenance' && maintenance && (
+        <div class="max-w-[720px]">
+          <DomainMaintenancePanel client:load initial={maintenance} />
+        </div>
+      )}
+      {tab === 'code' && (
+        <div class="bg-ds-card border border-ds-line rounded-[10px] shadow-[0_1px_2px_rgba(17,24,39,.04)] px-6 py-5">
+          <DomainScriptsManager client:load domainId={domain.id} host={domain.host} />
+        </div>
+      )}
+    </div>
+  </div>
+</DashboardLayout>

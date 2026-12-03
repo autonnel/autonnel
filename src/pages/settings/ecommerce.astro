@@ -10,9 +10,7 @@ const auth = await checkAuth(Astro);
 if (!auth.authenticated || !auth.user) {
   return Astro.redirect('/login');
 }
-const hasAccess =
-  (await userHasFeature(auth.user.id, FEATURES.SETTINGS_ECOMMERCE)) ||
-  (await userHasFeature(auth.user.id, FEATURES.SETTINGS));
+const hasAccess = await userHasFeature(auth.user.id, FEATURES.SETTINGS_ECOMMERCE);
 if (!hasAccess) {
   return Astro.redirect('/');
 }

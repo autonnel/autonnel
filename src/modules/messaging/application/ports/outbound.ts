@@ -58,9 +58,9 @@ export interface ResolvedSender {
 }
 
 export interface TenantConfigPort {
-  channelProviders(channel: ChannelType): Promise<{ primary: string; fallback?: string }>;
-  defaultSender(channel: ChannelType): Promise<ResolvedSender>;
-  unsubscribeBaseUrl(): Promise<string>;
+  channelProviders(channel: ChannelType, host?: string | null): Promise<{ primary: string; fallback?: string }>;
+  defaultSender(channel: ChannelType, host?: string | null): Promise<ResolvedSender>;
+  unsubscribeBaseUrl(host?: string | null): Promise<string | undefined>;
 }
 
 export interface ClockPort {

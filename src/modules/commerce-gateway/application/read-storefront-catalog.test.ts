@@ -48,6 +48,31 @@ function fakeStore(over: Partial<CatalogProjectionStorePort> = {}): CatalogProje
 }
 
 describe("ReadStorefrontCatalogService", () => {
+  it("prefers the variant image over the product thumbnail", async () => {
+    const product = CatalogProductView.create({
+      backendKind: "shopify",
+      externalProductRef: ExternalRef.of("gid://p/2"),
+      title: "Mug",
+      status: "active",
+      mediaRefs: ["https://cdn/p2.jpg"],
+      variants: ["red", "blue"].map((color) =>
+        CatalogVariantView.create({
+          externalVariantRef: ExternalRef.of(`gid://v/${color}`),
+          title: color,
+          presentmentPrices: PresentmentPriceMap.from([
+            { market: Market.of("US", "USD"), price: Money.of(999, "USD") },
+          ]),
+          inventory: InventorySnapshot.of(5, "deny", new Date()),
+          imageUrl: color === "red" ? "https://cdn/red.jpg" : undefined,
+        }),
+      ),
+    });
+    const svc = new ReadStorefrontCatalogService(fakeStore({ findByProductRef: async () => product }));
+    const view = await svc.getByRef("gid://p/2", {});
+    expect(view?.thumbnail).toBe("https://cdn/p2.jpg");
+    expect(view?.variants.map((v) => v.thumbnail)).toEqual(["https://cdn/red.jpg", null]);
+  });
+
   it("lists product-grouped views and propagates hasMore", async () => {
     const svc = new ReadStorefrontCatalogService(fakeStore());
     const result = await svc.list({ limit: 10, offset: 0 });

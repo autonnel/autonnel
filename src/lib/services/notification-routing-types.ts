@@ -16,10 +16,30 @@ export interface WebhookChannelConfig {
   secret?: string;
 }
 
+// Feishu (Lark) custom bot. Personal channels and watches use it; notification pairings do not yet.
+export interface FeishuChannelConfig {
+  type: 'feishu';
+  webhookUrl: string;
+  secret?: string;
+}
+
+const FEISHU_HOOK_HOSTS = new Set(['open.feishu.cn', 'open.larksuite.com']);
+
+export function isFeishuWebhookUrl(v: string): boolean {
+  try {
+    const u = new URL(v);
+    return u.protocol === 'https:' && FEISHU_HOOK_HOSTS.has(u.hostname) && u.pathname.startsWith('/open-apis/bot/v2/hook/');
+  } catch {
+    return false;
+  }
+}
+
 export type NotificationChannelConfig =
   | EmailChannelConfig
   | SlackChannelConfig
   | WebhookChannelConfig;
+
+export type DeliveryChannel = NotificationChannelConfig | FeishuChannelConfig;
 
 export interface NotificationPairing {
   id: string;

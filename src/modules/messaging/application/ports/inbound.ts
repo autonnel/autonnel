@@ -11,6 +11,7 @@ export interface SendNotificationCommand {
   sourceEventId?: string;
   traceId?: string;
   unsubscribeUrl?: string;    // optional override; otherwise tenant default
+  senderHost?: string | null; // storefront host whose Domain sender identity overrides the default
 }
 
 export interface SendNotificationResult {

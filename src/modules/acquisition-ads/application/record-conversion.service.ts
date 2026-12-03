@@ -6,11 +6,14 @@ import { HashedIdentity } from '../domain/value-objects/hashed-identity';
 import { ConsentState, type ConsentLevel } from '../domain/value-objects/consent-state';
 import type { Money } from '../../shared-kernel/money';
 import type { InternalTrigger } from '../domain/mapping/event-mapping-profile';
+import { defaultRulesForUnconfigured } from '../domain/mapping/platform-events';
 import type {
   EventMappingRepositoryPort,
   PostbackRepositoryPort,
   AttributionStorePort,
+  ConnectionRepositoryPort,
 } from './ports/outbound';
+import type { FunnelBindingRepo } from './ports/funnel-binding-repo';
 
 interface Deps {
   mappingRepo: EventMappingRepositoryPort;
@@ -19,6 +22,8 @@ interface Deps {
   jobQueue: { enqueue(job: { kind: string; idempotencyKey: string; payload: unknown }): Promise<void> };
   events: { publish(event: { type: string; payload: unknown }): Promise<void> };
   newId: () => string;
+  funnelBindings?: Pick<FunnelBindingRepo, 'listByFunnel'>;
+  connectionRepo?: Pick<ConnectionRepositoryPort, 'findById'> & Partial<Pick<ConnectionRepositoryPort, 'list'>>;
 }
 
 export class RecordConversionService {
@@ -34,20 +39,33 @@ export class RecordConversionService {
     funnelId: string;
     eventTimeMs: number;
     value?: Money;
+    sourceUrl?: string;
     consentLevel: ConsentLevel;
     contactHandle?: { emailSha256?: string; phoneSha256?: string };
-  }): Promise<{ enqueuedPostbacks: number }> {
+    eventIdOverride?: string;
+    requireFunnelBinding?: boolean;
+  }): Promise<{ enqueuedPostbacks: number; skipReason?: 'no-funnel' | 'unbound-funnel' | 'no-mapping' }> {
     const profile = await this.deps.mappingRepo.findActive();
-    if (!profile) return { enqueuedPostbacks: 0 };
+    const fallbackRules = await this.fallbackRules(input.trigger, profile);
+    if (!profile && fallbackRules.length === 0) return { enqueuedPostbacks: 0, skipReason: 'no-mapping' };
 
     const conversions = this.normalizer.normalize({
       trigger: input.trigger,
       profile,
+      fallbackRules,
       sessionId: input.sessionId,
       saleId: input.saleId,
       eventTimeMs: input.eventTimeMs,
       value: input.value,
+      sourceUrl: input.sourceUrl,
+      eventIdOverride: input.eventIdOverride,
     });
+    const allowed = await this.boundDestinationIds(input.funnelId);
+    if (input.requireFunnelBinding && !allowed) {
+      return { enqueuedPostbacks: 0, skipReason: input.funnelId ? 'unbound-funnel' : 'no-funnel' };
+    }
+    const scoped = allowed ? conversions.filter((c) => allowed.has(c.destinationId)) : conversions;
+    if (input.requireFunnelBinding && scoped.length === 0) return { enqueuedPostbacks: 0, skipReason: 'no-mapping' };
 
     const decision = this.consentGate.decide(ConsentState.fromLevel(input.consentLevel));
 
@@ -57,7 +75,7 @@ export class RecordConversionService {
 
     let enqueued = 0;
 
-    for (const c of conversions) {
+    for (const c of scoped) {
       const existing = await this.deps.postbackRepo.findByDedup(c.destinationId, c.event.eventId);
       if (existing) continue;
 
@@ -89,5 +107,33 @@ export class RecordConversionService {
     }
 
     return { enqueuedPostbacks: enqueued };
+  }
+
+  private async fallbackRules(trigger: InternalTrigger, profile: Awaited<ReturnType<EventMappingRepositoryPort['findActive']>>) {
+    const list = this.deps.connectionRepo?.list;
+    if (!list) return [];
+    const connections = await list.call(this.deps.connectionRepo);
+    return defaultRulesForUnconfigured({
+      trigger,
+      configuredDestinationIds: new Set((profile?.rules ?? []).map((r) => r.destinationId)),
+      destinations: connections
+        .filter((c) => c.isCapiCapable())
+        .flatMap((c) => c.destinations.map((d) => ({ destinationId: d.id, platform: c.platform }))),
+    });
+  }
+
+  // A funnel bound to ad accounts (its Marketing tab) reports only to those accounts, so each brand's
+  // sales reach only its own pixels. An unbound funnel keeps reporting to every mapped destination.
+  private async boundDestinationIds(funnelId: string): Promise<Set<string> | null> {
+    const { funnelBindings, connectionRepo } = this.deps;
+    if (!funnelId || !funnelBindings || !connectionRepo) return null;
+    const bindings = await funnelBindings.listByFunnel(funnelId);
+    if (bindings.length === 0) return null;
+    const ids = new Set<string>();
+    for (const b of bindings) {
+      const connection = await connectionRepo.findById(b.connectionId);
+      for (const d of connection?.destinations ?? []) ids.add(d.id);
+    }
+    return ids;
   }
 }

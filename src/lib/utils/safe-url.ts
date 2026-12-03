@@ -33,6 +33,8 @@ export interface SafeFetchOptions extends SafeUrlOptions {
   // Narrowed from BodyInit: the pinned Node path can only forward a string/bytes body, and every
   // caller already passes a JSON string. Keeping the constraint visible avoids a silent drop.
   body?: string | Uint8Array;
+  // false returns a 3xx as is, so the caller decides whether the next hop gets the same headers.
+  followRedirects?: boolean;
 }
 
 const DEFAULT_TIMEOUT_MS = 30_000;
@@ -217,7 +219,7 @@ export async function safeFetch(url: string, opts: SafeFetchOptions = {}): Promi
 
     if (res.status >= 300 && res.status < 400) {
       const location = res.headers.get('location');
-      if (!location) return res;
+      if (!location || opts.followRedirects === false) return res;
       if (hops >= maxRedirects) {
         throw new UnsafeUrlError(`exceeded ${maxRedirects} redirects`);
       }

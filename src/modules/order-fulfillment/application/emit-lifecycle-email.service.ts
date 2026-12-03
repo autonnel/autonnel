@@ -50,7 +50,7 @@ export class EmitLifecycleEmailService {
     private readonly branding: BrandingInfoPort,
   ) {}
 
-  async emit(order: Order, templateKey: LifecycleTemplateKey): Promise<void> {
+  async emit(order: Order, templateKey: LifecycleTemplateKey, options: { idempotencyKey?: string } = {}): Promise<void> {
     const autonnelSends = await this.disableNotifications();
     if (!autonnelSends) {
       logger.info("Lifecycle email skipped; backend sends", { orderId: order.id, templateKey });
@@ -63,15 +63,17 @@ export class EmitLifecycleEmailService {
     const subtotalMinor = order.lines.reduce((acc, l) => acc + l.lineTotal.amountMinor, 0);
     const { first, last } = splitName(order.customer.name);
     const address = order.contact?.address;
-    const branding = await this.branding.load();
+    const host = order.attribution?.storefrontHost ?? null;
+    const branding = await this.branding.load(host);
     const today = formatDate(new Date(), locale, branding.timeZone);
 
     await this.messaging.send({
       channel: "EMAIL",
       templateKey,
       recipient: order.customer.email,
-      idempotencyKey: `order:${order.id}:${templateKey}`,
+      idempotencyKey: options.idempotencyKey ?? `order:${order.id}:${templateKey}`,
       locale,
+      senderHost: host,
       mergeVariables: {
         orderNumber: order.orderNumber,
         customerEmail: order.customer.email,

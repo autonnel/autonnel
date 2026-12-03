@@ -5,14 +5,9 @@ import {
 } from "@/modules/platform/application/invoke-mcp-tool.service";
 import { WriteAccessDeniedError } from "@/composition/external-auth";
 import { ForbiddenError } from "@/modules/identity/published/principal";
-import { PageDashboardError } from "@/modules/authoring/application/page-dashboard-service";
-import { FunnelStepError } from "@/modules/authoring/domain/funnel";
-import { FunnelNotFoundError } from "@/modules/funnel-dashboard/application/manage-funnels.service";
-import { CommerceNotConfiguredError } from "@/composition/make-commerce-gateway";
-import { UnsafeUrlError, ResponseTooLargeError } from "@/lib/utils/safe-url";
-import { StorageNotConfiguredError } from "@/lib/s3";
 import { createLogger } from "@/lib/logger";
 import { McpRequestError } from "./tool-errors";
+import { userFacingToolMessage } from "./user-facing-error";
 
 const logger = createLogger("McpErrors");
 
@@ -32,27 +27,8 @@ export function toMcpError(err: unknown): Error {
   if (err instanceof ForbiddenError) {
     return new ProtocolError(ProtocolErrorCode.InvalidRequest, "This API key is not granted the feature this tool requires.");
   }
-  if (err instanceof McpRequestError) return new ProtocolError(ProtocolErrorCode.InvalidRequest, err.message);
-  if (err instanceof PageDashboardError) return new ProtocolError(ProtocolErrorCode.InvalidRequest, err.message);
-  if (err instanceof FunnelNotFoundError) return new ProtocolError(ProtocolErrorCode.InvalidRequest, err.message);
-  if (err instanceof FunnelStepError) return new ProtocolError(ProtocolErrorCode.InvalidRequest, err.message);
-  if (err instanceof CommerceNotConfiguredError) {
-    return new ProtocolError(
-      ProtocolErrorCode.InvalidRequest,
-      "No ecommerce backend is connected. Configure one in Settings -> Ecommerce before reading the catalog.",
-    );
-  }
-
-  // Actionable by whoever runs the instance, so the "Settings -> Storage" wording has to reach
-  // the caller instead of collapsing into the generic internal-error string below.
-  if (err instanceof StorageNotConfiguredError) {
-    return new ProtocolError(ProtocolErrorCode.InvalidRequest, err.message);
-  }
-
-  // A rejected or oversized outbound URL is the caller's input, not a server fault; without
-  // these the SSRF guard reports "check the server logs" and the caller cannot self-correct.
-  if (err instanceof UnsafeUrlError) return new ProtocolError(ProtocolErrorCode.InvalidRequest, err.message);
-  if (err instanceof ResponseTooLargeError) return new ProtocolError(ProtocolErrorCode.InvalidRequest, err.message);
+  const message = userFacingToolMessage(err);
+  if (message !== null) return new ProtocolError(ProtocolErrorCode.InvalidRequest, message);
 
   // Unrecognized failures may carry connection strings or provider payloads, so the
   // client gets a fixed string and the detail stays in the server log.

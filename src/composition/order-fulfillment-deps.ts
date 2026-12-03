@@ -1,3 +1,5 @@
+import { OrderTagsService } from "@/modules/order-fulfillment/application/order-tags.service";
+import { PrismaOrderTagStoreAdapter } from "@/modules/order-fulfillment/infra/prisma/order-tag-store.adapter";
 import type { APIContext } from "astro";
 import { getTenantPrisma } from "../modules/platform/infra/prisma-tenant-extension";
 import { OutboxEventPublisher } from "../modules/platform/infra/outbox-event-publisher";
@@ -34,6 +36,7 @@ export const realMessaging: SendNotificationPort = {
       idempotencyKey: input.idempotencyKey,
       sourceContext: 'order-fulfillment',
       locale: input.locale,
+      senderHost: input.senderHost,
     });
   },
 };
@@ -48,6 +51,9 @@ const gatewayFulfillment: CommerceBackendFulfillmentPort = {
       trackingCarrier: raw.carrier,
       trackingUrl: raw.trackingUrl,
     };
+  },
+  async readOrderNumber(backendOrderRef) {
+    return (await makeReadFulfillmentService()).readOrderNumber(backendOrderRef);
   },
 };
 
@@ -122,6 +128,7 @@ export function makeOrderDashboardQuery(_locals?: Locals): OrderDashboardQuerySe
     new PrismaOrderReadAdapter(db),
     new PrismaOrderVisitReadAdapter(db),
     new PrismaOrderEmailReadAdapter(db),
+    new OrderTagsService(new PrismaOrderTagStoreAdapter(db)),
   );
 }
 

@@ -2,7 +2,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { SiteS3Config } from '@/lib/s3';
 import { StorageNotConfiguredError } from '@/lib/s3';
 
-const { uploadToS3Mock, uploadFromUrlMock, uploadBase64ImageMock, getStorageContextMock } = vi.hoisted(() => ({
+const { uploadToS3Mock, uploadFromUrlMock, uploadBase64ImageMock, getStorageContextMock, byPageMock } = vi.hoisted(() => ({
+  byPageMock: vi.fn(),
   uploadToS3Mock: vi.fn(),
   uploadFromUrlMock: vi.fn(),
   uploadBase64ImageMock: vi.fn(),
@@ -21,6 +22,7 @@ vi.mock('@/lib/s3', async () => {
 
 vi.mock('@/lib/config/storage', () => ({
   getStorageContext: getStorageContextMock,
+  getStorageContextByPage: byPageMock,
 }));
 
 import { normalizeVideoToS3Url, ensureImageUrl } from '@/lib/llm/video-output';
@@ -38,14 +40,30 @@ beforeEach(() => {
   uploadFromUrlMock.mockReset();
   uploadBase64ImageMock.mockReset();
   getStorageContextMock.mockReset();
+  byPageMock.mockReset();
 });
 
 describe('normalizeVideoToS3Url', () => {
+  it('with pageId stores in the page default domain storage', async () => {
+    const own = { ...S3_CONFIG, bucket: 'own' };
+    byPageMock.mockResolvedValue({ s3Config: own, staticDomain: null, primaryDomain: 'www.own.com', staticBase: 'https://static.own.com' });
+    uploadFromUrlMock.mockResolvedValue('ai-generated/v.mp4');
+    const url = await normalizeVideoToS3Url(
+      { id: 'j', status: 'succeeded', outputUrl: 'https://prov/v.mp4' },
+      undefined,
+      { pageId: 'p1' },
+    );
+    expect(url).toBe('https://static.own.com/ai-generated/v.mp4');
+    expect(uploadFromUrlMock.mock.calls[0][2]).toBe(own);
+    expect(getStorageContextMock).not.toHaveBeenCalled();
+  });
+
   it('uploads outputBytes and returns a permanent URL', async () => {
     getStorageContextMock.mockResolvedValue({
       s3Config: S3_CONFIG,
       staticDomain: 'static.example.com',
       primaryDomain: 'example.com',
+      staticBase: 'https://static.example.com',
     });
     uploadToS3Mock.mockResolvedValue('ai-generated/user-1/abc.mp4');
     const url = await normalizeVideoToS3Url(
@@ -66,6 +84,7 @@ describe('normalizeVideoToS3Url', () => {
       s3Config: S3_CONFIG,
       staticDomain: 'static.example.com',
       primaryDomain: 'example.com',
+      staticBase: 'https://static.example.com',
     });
     uploadFromUrlMock.mockResolvedValue('ai-generated/user-1/xyz.mp4');
     const url = await normalizeVideoToS3Url(
@@ -85,6 +104,7 @@ describe('normalizeVideoToS3Url', () => {
       s3Config: S3_CONFIG,
       staticDomain: 'static.example.com',
       primaryDomain: 'example.com',
+      staticBase: 'https://static.example.com',
     });
     uploadToS3Mock.mockResolvedValue('ai-generated/abc.mp4');
     await normalizeVideoToS3Url(
@@ -104,6 +124,7 @@ describe('normalizeVideoToS3Url', () => {
       s3Config: S3_CONFIG,
       staticDomain: 'static.example.com',
       primaryDomain: 'example.com',
+      staticBase: 'https://static.example.com',
     });
     await expect(
       normalizeVideoToS3Url({ id: 'j', status: 'succeeded' }, 'user-1'),
@@ -112,7 +133,7 @@ describe('normalizeVideoToS3Url', () => {
 
   it('throws StorageNotConfiguredError when s3Config null', async () => {
     getStorageContextMock.mockResolvedValue({
-      s3Config: null, staticDomain: null, primaryDomain: null,
+      s3Config: null, staticDomain: null, primaryDomain: null, staticBase: '',
     });
     await expect(
       normalizeVideoToS3Url(
@@ -127,6 +148,7 @@ describe('normalizeVideoToS3Url', () => {
       s3Config: S3_CONFIG,
       staticDomain: 'static.example.com',
       primaryDomain: 'example.com',
+      staticBase: 'https://static.example.com',
     });
     uploadToS3Mock.mockResolvedValue('ai-generated/x.webm');
     await normalizeVideoToS3Url(
@@ -155,6 +177,7 @@ describe('ensureImageUrl', () => {
       s3Config: S3_CONFIG,
       staticDomain: 'static.example.com',
       primaryDomain: 'example.com',
+      staticBase: 'https://static.example.com',
     });
     uploadBase64ImageMock.mockResolvedValue('ai-generated/user-1/img.png');
     const out = await ensureImageUrl(
@@ -175,7 +198,7 @@ describe('ensureImageUrl', () => {
 
   it('throws StorageNotConfiguredError when uploading data URL without s3', async () => {
     getStorageContextMock.mockResolvedValue({
-      s3Config: null, staticDomain: null, primaryDomain: null,
+      s3Config: null, staticDomain: null, primaryDomain: null, staticBase: '',
     });
     await expect(
       ensureImageUrl('data:image/png;base64,AAAA', 'user-1'),

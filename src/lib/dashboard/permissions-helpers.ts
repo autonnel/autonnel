@@ -1,8 +1,8 @@
 
 import {
-  FEATURES,
-  FEATURE_LABELS,
-  FEATURE_DESCRIPTIONS,
+  allFeatureIds,
+  featureLabel,
+  featureDescription,
   NAV_FEATURE_MAP,
   VIRTUAL_ADMIN_ROLE_ID,
   type FeatureId,
@@ -44,6 +44,7 @@ const GROUP_LABELS: Record<string, string> = {
   orders: 'Orders',
   analytics: 'Analytics',
   permissions: 'Permissions',
+  'api-keys': 'API Keys',
   settings: 'Settings',
 };
 
@@ -53,10 +54,10 @@ export function buildFeatureGroups(): FeatureGroup[] {
     navByFeature.set(featureId, navId);
   }
 
-  const allFeatures: FeatureNode[] = (Object.values(FEATURES) as FeatureId[]).map((id) => ({
+  const allFeatures: FeatureNode[] = allFeatureIds().map((id) => ({
     id,
-    label: FEATURE_LABELS[id] ?? id,
-    description: FEATURE_DESCRIPTIONS[id] ?? '',
+    label: featureLabel(id),
+    description: featureDescription(id),
   }));
 
   const groupKey = (f: FeatureNode): string => {

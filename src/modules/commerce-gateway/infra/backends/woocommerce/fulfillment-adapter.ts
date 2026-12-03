@@ -13,6 +13,7 @@ interface WooMetaItem {
 
 interface WooOrderResponse {
   status?: string;
+  number?: string | number;
   meta_data?: WooMetaItem[];
 }
 
@@ -78,5 +79,13 @@ export class WooCommerceFulfillmentAdapter implements BackendFulfillmentReaderPo
       trackingNumber: tracking.trackingNumber,
       trackingUrl: tracking.trackingUrl,
     };
+  }
+
+  async readOrderNumber(backendOrderRef: ExternalRef): Promise<string | null> {
+    const order = await this.client.request<WooOrderResponse>(
+      "GET",
+      `/orders/${encodeURIComponent(backendOrderRef.toString())}`,
+    );
+    return order.number == null ? null : String(order.number).trim() || null;
   }
 }

@@ -1,0 +1,226 @@
+---
+import DashboardLayout from '@/layouts/DashboardLayout.astro';
+import { RangeFormFields, WINDOW_PRESETS } from '@/components/analytics/RangeFields';
+import { checkAuth } from '@/lib/auth/middleware';
+import { userHasFeature, FEATURES } from '@/lib/rbac';
+import { loadAdReconciliation } from '@/lib/dashboard/ads-reconciliation-data';
+import { loadFunnelOptions } from '@/lib/dashboard/analytics-data';
+import { resolveAnalyticsWindow } from '@/lib/dashboard/analytics-helpers';
+import { getTenantPrisma } from '@/modules/platform/infra/prisma-tenant-extension';
+import { cn } from '@/lib/utils';
+import { createLogger } from '@/lib/logger';
+import MarketingTabs from '@/components/marketing/MarketingTabs.astro';
+import AdReconciliationTable from '@/components/analytics/AdReconciliationTable';
+import UnassignedCreativesTable from '@/components/analytics/UnassignedCreativesTable';
+import AdsRefreshButton from '@/components/analytics/AdsRefreshButton';
+import { formatMoney, formatCount } from '@/components/analytics/ad-diff-cells';
+import Stat from '@/components/primitives/ds/Stat';
+import { dsSelectClass } from '@/components/primitives/field-styles';
+import { getSiteTimezone } from '@/lib/config/keys';
+import DomainMultiFilter from '@/components/analytics/DomainMultiFilter.astro';
+import { loadMultiDomainFilter } from '@/lib/dashboard/domain-filter-data';
+import { TIMEZONE_OPTIONS, timezoneDisplay, timezoneOffsetMinutes } from '@/lib/constants/timezone';
+
+const logger = createLogger('marketing:ads-page');
+
+const auth = await checkAuth(Astro);
+if (!auth.authenticated || !auth.user) return Astro.redirect('/login');
+if (!(await userHasFeature(auth.user.id, FEATURES.MARKETING))) return Astro.redirect('/');
+
+const url = new URL(Astro.request.url);
+const siteTimezone = await getSiteTimezone().catch(() => undefined);
+const tzParam = url.searchParams.get('tz');
+// No picked zone means each row is compared on its ad account's own days.
+const pickedTimezone = tzParam && timezoneOffsetMinutes(tzParam, new Date()) !== null ? tzParam : null;
+const timezoneOptions = [
+  { value: '', label: 'Ad account time' },
+  ...[siteTimezone, pickedTimezone]
+    .filter((tz): tz is string => !!tz && !TIMEZONE_OPTIONS.some((o) => o.value === tz))
+    .filter((tz, i, all) => all.indexOf(tz) === i)
+    .map((tz) => ({ value: tz, label: timezoneDisplay(tz) })),
+  ...TIMEZONE_OPTIONS,
+].map((o) => ({ ...o, label: o.value && o.value === siteTimezone ? `${o.label} (site)` : o.label }));
+// Defaults to 7 days, not resolveAnalyticsWindow's own 24h default: ad spend is usually reviewed
+// over a week, and a single day of platform-vs-onsite noise is far more likely to false-positive.
+const timeWindow = resolveAnalyticsWindow({
+  range: url.searchParams.get('range') || '7d',
+  start: url.searchParams.get('start'),
+  end: url.searchParams.get('end'),
+  tz: pickedTimezone ?? siteTimezone,
+});
+
+const domainFilter = await loadMultiDomainFilter(url);
+const domainScope = domainFilter.scope;
+const domainLabel = domainScope
+  ? domainScope.hosts.length <= 2
+    ? domainScope.hosts.join(', ')
+    : `${domainScope.hosts.length} domains`
+  : null;
+
+const [vm, funnelOptions, connectionCount] = await Promise.all([
+  loadAdReconciliation({
+    start: timeWindow.start,
+    end: timeWindow.end,
+    startDateStr: timeWindow.startDateStr,
+    endDateStr: timeWindow.endDateStr,
+    domainFunnelIds: domainScope?.funnelIds ?? null,
+    timezone: pickedTimezone ?? undefined,
+  }).catch((err) => {
+    logger.error('ad reconciliation failed to load', { error: err });
+    return null;
+  }),
+  loadFunnelOptions().catch(() => []),
+  getTenantPrisma()
+    .adAccountConnection.count()
+    .catch(() => 0),
+]);
+
+const loadFailed = vm === null;
+const noConnections = connectionCount === 0;
+
+const presetRange = timeWindow.range === 'custom' ? '' : timeWindow.range;
+const customStart = timeWindow.range === 'custom' ? timeWindow.startDateStr : '';
+const customEnd = timeWindow.range === 'custom' ? timeWindow.endDateStr : '';
+---
+
+<DashboardLayout title="Marketing - Ad spend" activeNav="marketing">
+  <div class="grid grid-cols-12 gap-5">
+    <MarketingTabs active="ads" />
+
+    <div class="col-span-12 bg-ds-card border border-ds-line rounded-[10px] shadow-[0_1px_2px_rgba(17,24,39,.04)] px-6 py-4">
+      <form method="get" action="/marketing/ads" class="flex items-end justify-between gap-4 flex-wrap">
+        <div class="flex items-end gap-3 flex-wrap">
+          <DomainMultiFilter options={domainFilter.options} selected={domainScope?.hosts ?? []} />
+          <div class="flex flex-col gap-1">
+            <label class="text-[11.5px] uppercase tracking-[0.02em] text-ds-muted" for="ad-tz">Timezone</label>
+            <select
+              name="tz"
+              id="ad-tz"
+              class={cn(dsSelectClass, "h-8 w-[170px] text-[13px]")}
+              title="Ad account time compares each row on its ad account's own days. A picked timezone cuts onsite figures on it, and re-cuts spend, impressions and link clicks from hourly data where the account has it."
+            >
+              {timezoneOptions.map((o) => (
+                <option value={o.value} selected={o.value === (pickedTimezone ?? '')}>{o.label}</option>
+              ))}
+            </select>
+          </div>
+          <RangeFormFields
+            client:load
+            presets={WINDOW_PRESETS}
+            range={presetRange}
+            start={customStart}
+            end={customEnd}
+          />
+          <button
+            type="submit"
+            class="inline-flex items-center justify-center font-medium rounded-[7px] h-8 px-4 text-[13px] bg-ds-ink border border-ds-ink text-ds-card hover:bg-[#1F2937]"
+          >
+            Apply
+          </button>
+        </div>
+        <div class="flex items-end gap-4">
+          <div class="text-right">
+            <div class="text-[12.5px] text-ds-muted">Showing</div>
+            <div class="text-[14px] font-semibold text-ds-ink mt-0.5">{domainLabel && `${domainLabel} · `}{timeWindow.label} · {pickedTimezone ? timezoneDisplay(pickedTimezone) : 'ad account time'}</div>
+          </div>
+          <AdsRefreshButton client:load />
+        </div>
+      </form>
+    </div>
+
+    {vm?.staleConnections && vm.staleConnections.length > 0 && (
+      <div class="col-span-12 bg-ds-warnBg border border-ds-warnBorder rounded-[10px] px-5 py-3 text-[12.5px] text-ds-warnText">
+        These ad accounts need to be reconnected, and their numbers are stale: {vm.staleConnections.join(', ')}.
+      </div>
+    )}
+
+    {domainScope && !loadFailed && !noConnections && (
+      <div class="col-span-12 bg-ds-surface2 border border-ds-line rounded-[10px] px-5 py-3 text-[12.5px] text-ds-muted">
+        Showing ad spend for funnels whose landing pages are on {domainScope.hosts.join(', ')}. A funnel whose landing pages are on several domains shows its full spend and onsite figures, which are not split by domain.
+        {vm?.domainExcludedSpend && vm.domainExcludedSpend.length > 0 && (
+          <>
+            {' '}Spend not matched to a single funnel cannot be placed on a domain and is left out here
+            ({vm.domainExcludedSpend.map((e) => formatMoney(e.spendMinor, e.currency)).join(' · ')}); choose All domains to see it.
+          </>
+        )}
+      </div>
+    )}
+
+    {loadFailed ? (
+      <div class="col-span-12 bg-ds-card border border-ds-line rounded-[10px] px-6 py-12 text-center text-[13px] text-ds-muted">
+        Could not load ad reconciliation data. This is a query failure, not an empty range. Try again, and check server logs if it persists.
+      </div>
+    ) : noConnections ? (
+      <div class="col-span-12 bg-ds-card border border-ds-line rounded-[10px] px-6 py-16 text-center">
+        <div class="text-[14px] font-semibold text-ds-ink mb-1.5">No ad accounts connected yet</div>
+        <p class="text-[13px] text-ds-muted max-w-md mx-auto mb-4">
+          Connect a Facebook, TikTok, Google Ads, or Bing Ads account to see spend, clicks, and conversions compared against what this installation recorded.
+        </p>
+        <a
+          href="/settings/ads"
+          class="inline-flex items-center justify-center font-medium rounded-[7px] h-8 px-4 text-[13px] bg-ds-ink border border-ds-ink text-ds-card hover:bg-[#1F2937] no-underline"
+        >
+          Go to Settings
+        </a>
+      </div>
+    ) : (
+      <>
+        {vm.currencyGroups.length === 0 && vm.unassigned.length === 0 && (
+          <div class="col-span-12 bg-ds-card border border-ds-line rounded-[10px] px-6 py-12 text-center text-[13px] text-ds-muted">
+            No ad spend recorded in this range.
+          </div>
+        )}
+
+        {vm.currencyGroups.map((group) => (
+          <div class="col-span-12 bg-ds-card border border-ds-line rounded-[10px] shadow-[0_1px_2px_rgba(17,24,39,.04)]">
+            <div class="px-6 pt-5 pb-4 flex items-center justify-between flex-wrap gap-4">
+              <div>
+                <div class="text-[14px] font-semibold text-ds-ink">{group.currency}</div>
+                <div class="text-[12.5px] text-ds-muted mt-0.5">Per-funnel ad spend versus what this installation recorded &#183; {timeWindow.label}</div>
+              </div>
+              <div class="flex items-center gap-6 flex-wrap">
+                <Stat label="Spend" value={formatMoney(group.totals.spendMinor, group.currency)} />
+                <Stat label="Impressions" value={formatCount(group.totals.impressions)} />
+                <Stat label="Link clicks" value={formatCount(group.totals.linkClicks)} />
+                <Stat label="Checkout init" value={group.totals.platformCheckoutInit === null ? '-' : formatCount(group.totals.platformCheckoutInit)} />
+                <Stat label="Checkouts" value={formatCount(group.totals.onsiteCheckouts)} />
+                <Stat
+                  label="Pay success"
+                  value={group.totals.paymentAttempts > 0 ? `${Math.round((group.totals.paymentSucceeded / group.totals.paymentAttempts) * 100)}%` : '-'}
+                />
+              </div>
+            </div>
+
+            {group.unattributedSpendMinor > 0 && (
+              <div class="mx-6 mb-4 bg-ds-surface2 border border-ds-line rounded-[8px] px-4 py-3 text-[12.5px] text-ds-muted">
+                <span class="font-medium text-ds-ink">{formatMoney(group.unattributedSpendMinor, group.currency)}</span> in unattributed spend
+                across {group.unattributedCreatives} creative(s) is excluded from the table below. Click Assign under Unassigned creatives at the bottom of the page to include them.
+              </div>
+            )}
+
+            <AdReconciliationTable client:load rows={group.rows} currency={group.currency} />
+          </div>
+        ))}
+
+        {vm.unassigned.length > 0 && (
+          <details id="unassigned-creatives" class="group col-span-12 bg-ds-card border border-ds-line rounded-[10px] shadow-[0_1px_2px_rgba(17,24,39,.04)]">
+            <summary class="list-none [&::-webkit-details-marker]:hidden px-6 py-4 flex items-center justify-between gap-4 cursor-pointer">
+              <div>
+                <div class="text-[14px] font-semibold text-ds-ink">Unassigned creatives ({vm.unassigned.length})</div>
+                <div class="text-[12.5px] text-ds-muted mt-0.5">
+                  Ads whose destination page could not be matched to exactly one funnel. Their spend is excluded from the tables above until assigned.
+                </div>
+              </div>
+              <span class="shrink-0 inline-flex items-center justify-center font-medium rounded-[7px] h-8 px-4 text-[13px] bg-ds-card border border-ds-line text-ds-slate hover:bg-[#F9FAFB]">
+                <span class="group-open:hidden">Assign</span>
+                <span class="hidden group-open:inline">Hide</span>
+              </span>
+            </summary>
+            <UnassignedCreativesTable client:load items={vm.unassigned} funnelOptions={funnelOptions} />
+          </details>
+        )}
+      </>
+    )}
+  </div>
+
+</DashboardLayout>

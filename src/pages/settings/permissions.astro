@@ -1,7 +1,6 @@
 ---
 import DashboardLayout from '@/layouts/DashboardLayout.astro';
 import { checkAuth, checkPermissionsAccess } from '@/lib/auth/middleware';
-import { userHasFeature, FEATURES } from '@/lib/rbac';
 import RolesAndFeaturesPanel from '@/components/settings/permissions/RolesAndFeaturesPanel';
 import { loadPermissionsPageData } from '@/lib/dashboard/permissions-data';
 import { buildFeatureGroups } from '@/lib/dashboard/permissions-helpers';
@@ -10,13 +9,8 @@ const auth = await checkAuth(Astro);
 if (!auth.authenticated || !auth.user) {
   return Astro.redirect('/login');
 }
-const hasAccess = await userHasFeature(auth.user.id, FEATURES.SETTINGS);
-if (!hasAccess) {
+if (!(await checkPermissionsAccess(Astro))) {
   return Astro.redirect('/');
-}
-const canManagePermissions = await checkPermissionsAccess(Astro);
-if (!canManagePermissions) {
-  return Astro.redirect('/settings/branding');
 }
 
 const permissionsData = await loadPermissionsPageData().catch(() => null);

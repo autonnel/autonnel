@@ -3,6 +3,7 @@ import 'dotenv/config';
 import { fileURLToPath } from 'node:url';
 import { readFileSync, existsSync, realpathSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
+import { runCollectingAudit } from '@/lib/tenant/context';
 
 const PACKAGE_NAME = 'autonnel';
 const VALID_NAME = /^(?:@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/;
@@ -24,6 +25,14 @@ function printHelp(): void {
 Usage:
   npx autonnel admin:create <email> <password>      Create (or grant) a full-access admin user
   npx autonnel password:reset <email>               Reset a user's password (auto-generated)
+  npx autonnel pages:backfill-domains                Attach existing pages and custom code to all existing domains (one-time)
+  npx autonnel pages:unlock --page <id> | --all      Unlock pages without a code (lost authenticator)
+  npx autonnel totp:reset --email <email>            Remove a user's authenticator app (lost phone)
+  npx autonnel ads:mark-token-connections          Mark pixel/token ad connections as conversions-only so the insights sync skips them
+  npx autonnel ads:backfill-breakdowns [--days 90] Backfill hourly and per-country ad spend history (max 400 days)
+  npx autonnel api-keys:assign-owner [--email a@b.c] Give API keys without an owner to the first Admin (or the given member)
+  npx autonnel orders:backfill-payment-provider    Record the payment provider on existing orders from their payment intents (idempotent)
+  npx autonnel payments:migrate-accounts           Turn the old payment config into payment accounts (no domain is bound)
   npx autonnel schema:compose [--plugins src/plugins.ts] [--out prisma/schema]
                                                      Merge plugin schemaExtension models into a multi-file schema
   npx autonnel --help                                Show this message
@@ -75,8 +84,10 @@ export async function runCli(argv: string[]): Promise<void> {
     process.stdout.write(`${PACKAGE_NAME} v${readVersion()}\n`);
     return;
   }
-  const command = args[0];
-  const rest = args.slice(1);
+  await runCollectingAudit({ kind: 'cli' }, () => runCommand(args[0], args.slice(1)));
+}
+
+async function runCommand(command: string, rest: string[]): Promise<void> {
   switch (command) {
     case 'create': {
       const { runCreate } = await import('./create.js');
@@ -91,6 +102,46 @@ export async function runCli(argv: string[]): Promise<void> {
     case 'password:reset': {
       const { runPasswordReset } = await import('./password-reset.js');
       await runPasswordReset(rest);
+      return;
+    }
+    case 'pages:backfill-domains': {
+      const { runPagesBackfillDomains } = await import('./pages-backfill-domains.js');
+      await runPagesBackfillDomains(rest);
+      return;
+    }
+    case 'api-keys:assign-owner': {
+      const { runApiKeysAssignOwner } = await import('./api-keys-assign-owner.js');
+      await runApiKeysAssignOwner(rest);
+      return;
+    }
+    case 'pages:unlock': {
+      const { runPagesUnlock } = await import('./page-lock-cli.js');
+      await runPagesUnlock(rest);
+      return;
+    }
+    case 'totp:reset': {
+      const { runTotpReset } = await import('./page-lock-cli.js');
+      await runTotpReset(rest);
+      return;
+    }
+    case 'orders:backfill-payment-provider': {
+      const { runOrdersBackfillPaymentProvider } = await import('./orders-backfill-payment-provider.js');
+      await runOrdersBackfillPaymentProvider(rest);
+      return;
+    }
+    case 'payments:migrate-accounts': {
+      const { runPaymentsMigrateAccountsCli } = await import('./payments-migrate-accounts.js');
+      await runPaymentsMigrateAccountsCli(rest);
+      return;
+    }
+    case 'ads:mark-token-connections': {
+      const { runAdsMarkTokenConnectionsCli } = await import('./ads-mark-token-connections.js');
+      await runAdsMarkTokenConnectionsCli(rest);
+      return;
+    }
+    case 'ads:backfill-breakdowns': {
+      const { runAdsBackfillBreakdownsCli } = await import('./ads-backfill-breakdowns.js');
+      await runAdsBackfillBreakdownsCli(rest);
       return;
     }
     case 'schema:compose': {

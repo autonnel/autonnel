@@ -34,6 +34,10 @@ name = "EMAIL"
 # [ai]
 # binding = "AI"
 
+# Browser Rendering. Uncomment to give the assistant the render_page tool (headless page checks).
+# [browser]
+# binding = "BROWSER"
+
 # Cron Triggers — auto-populated by scripts/generate-wrangler.mjs from the
 # cron registry in src/lib/cron/catalog.ts. Do not edit by hand;
 # add/remove entries in the TypeScript registry instead.

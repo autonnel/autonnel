@@ -28,6 +28,7 @@ const PAGE_TYPE_ICON: Record<string, LucideIcon> = {
 };
 import { Button as DsButton, Badge as DsBadge } from '../primitives/ds';
 import { Input } from '../primitives';
+import { apiErrorMessage, type ApiErrorBody } from './api-error';
 
 export interface FunnelPageCardProps {
   funnelPage: FunnelPage;
@@ -153,8 +154,7 @@ export default function FunnelPageCard(props: FunnelPageCardProps) {
         setEditingStepSlug(false);
         window.location.reload();
       } else {
-        const error = (await response.json().catch(() => ({}))) as { error?: string };
-        setStepSlugError(error.error || 'Failed to save');
+        setStepSlugError(apiErrorMessage((await response.json().catch(() => null)) as ApiErrorBody | null, 'Failed to save'));
       }
     } catch (err) {
       console.error(err);
@@ -244,9 +244,10 @@ export default function FunnelPageCard(props: FunnelPageCardProps) {
           ) : (
             <DsBadge tone={pageStatusTone(page?.status)}>{formatStatus(page?.status)}</DsBadge>
           )}
+          {page?.lockedAt && <DsBadge tone="muted">Locked</DsBadge>}
           {!isMissing && (
             <DsButton asChild size="sm" leftIcon={<SettingsIcon className="w-3.5 h-3.5" aria-hidden="true" />}>
-              <a href={`/page/${funnelPage.pageId}`}>Edit page</a>
+              <a href={`/page/${funnelPage.pageId}?from=${encodeURIComponent(`/funnel/${funnelId}/pages`)}`}>Edit page</a>
             </DsButton>
           )}
           <DsButton

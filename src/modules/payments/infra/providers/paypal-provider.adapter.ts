@@ -1,6 +1,15 @@
 import type { PaymentProviderPort, ProviderCreateIntentInput, ProviderCreateIntentResult, ProviderCaptureResult, ProviderRefundResult, ParsedWebhook } from '../../application/ports/outbound';
 
 type FetchFn = typeof fetch;
+
+export interface PayPalTokenCache {
+  get(key: string): Promise<string | null>;
+  set(key: string, token: string, ttlSeconds: number): Promise<void>;
+  delete(key: string): Promise<void>;
+}
+
+// PayPal tokens live ~9h; refresh well before expiry so a token never dies mid-request.
+const TOKEN_EXPIRY_MARGIN_SECONDS = 300;
 const PAYPAL_TYPE_MAP: Record<string, string> = {
   'PAYMENT.CAPTURE.COMPLETED': 'PAYMENT_CAPTURED',
   'PAYMENT.CAPTURE.DENIED': 'PAYMENT_FAILED',
@@ -8,33 +17,68 @@ const PAYPAL_TYPE_MAP: Record<string, string> = {
   'CUSTOMER.DISPUTE.CREATED': 'DISPUTE_CREATED',
 };
 
+function paymentSource(input: ProviderCreateIntentInput): Record<string, unknown> {
+  const ctx = input.context;
+  if (ctx?.instrument === 'card') {
+    // Card Fields: 3DS runs in the SDK when the issuer or regulation requires it.
+    return { card: { attributes: { verification: { method: 'SCA_WHEN_REQUIRED' } }, ...(ctx.returnUrl ? { experience_context: { return_url: ctx.returnUrl, cancel_url: ctx.returnUrl } } : {}) } };
+  }
+  // IMMEDIATE_PAYMENT_REQUIRED rejects eCheck and other delayed funding; default UNRESTRICTED would accept them.
+  return { paypal: { experience_context: { payment_method_preference: 'IMMEDIATE_PAYMENT_REQUIRED', ...(ctx?.brandName ? { brand_name: ctx.brandName.slice(0, 127) } : {}) } } };
+}
+
 export class PayPalProviderAdapter implements PaymentProviderPort {
   readonly slug = 'PAYPAL' as const;
   private readonly fetchFn: FetchFn;
-  constructor(private readonly cfg: { clientId: string; clientSecret: string; baseUrl: string; webhookId: string; fetchFn?: FetchFn }) {
+  constructor(private readonly cfg: { clientId: string; clientSecret: string; baseUrl: string; webhookId: string; fetchFn?: FetchFn; tokenCache?: PayPalTokenCache }) {
     // Wrap, never bare `fetch`: stored on `this` and called as `this.fetchFn(...)`, a bare
     // reference rebinds `this` to the adapter and Workers throws "Illegal invocation". The
     // arrow always calls global fetch unbound.
     this.fetchFn = cfg.fetchFn ?? ((input, init) => fetch(input, init));
   }
 
+  private tokenKey: Promise<string> | null = null;
+
+  private cacheKey(): Promise<string> {
+    this.tokenKey ??= (async () => {
+      const raw = new TextEncoder().encode(`${this.cfg.baseUrl}|${this.cfg.clientId}|${this.cfg.clientSecret}`);
+      const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', raw));
+      return `paypal:token:${Array.from(digest.slice(0, 16), (b) => b.toString(16).padStart(2, '0')).join('')}`;
+    })();
+    return this.tokenKey;
+  }
+
   private async accessToken(): Promise<string> {
+    const cache = this.cfg.tokenCache;
+    if (cache) {
+      const cached = await cache.get(await this.cacheKey());
+      if (cached) return cached;
+    }
     const basic = btoa(`${this.cfg.clientId}:${this.cfg.clientSecret}`);
     const res = await this.fetchFn(`${this.cfg.baseUrl}/v1/oauth2/token`, { method: 'POST', headers: { Authorization: `Basic ${basic}`, 'Content-Type': 'application/x-www-form-urlencoded' }, body: 'grant_type=client_credentials' });
     const json: any = await res.json();
     if (!res.ok || !json.access_token) {
       throw new Error(`PayPal auth failed (${res.status}) at ${this.cfg.baseUrl}: ${json.error ?? ''} ${json.error_description ?? ''}`.trim());
     }
+    const ttl = Number(json.expires_in) - TOKEN_EXPIRY_MARGIN_SECONDS;
+    if (cache && ttl > 0) await cache.set(await this.cacheKey(), json.access_token, ttl);
     return json.access_token;
   }
 
+  // A cached token can be revoked early (credential rotation); on 401 drop it and retry once.
+  private async authed(path: string, init: RequestInit = {}): Promise<Response> {
+    const send = async () => this.fetchFn(`${this.cfg.baseUrl}${path}`, { ...init, headers: { ...(init.headers as Record<string, string>), Authorization: `Bearer ${await this.accessToken()}` } });
+    const res = await send();
+    if (res.status !== 401 || !this.cfg.tokenCache) return res;
+    await this.cfg.tokenCache.delete(await this.cacheKey());
+    return send();
+  }
+
   async createIntent(input: ProviderCreateIntentInput): Promise<ProviderCreateIntentResult> {
-    const token = await this.accessToken();
-    const res = await this.fetchFn(`${this.cfg.baseUrl}/v2/checkout/orders`, {
+    const res = await this.authed(`/v2/checkout/orders`, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'PayPal-Request-Id': input.idempotencyKey },
-      // IMMEDIATE_PAYMENT_REQUIRED rejects eCheck and other delayed funding; default UNRESTRICTED would accept them.
-      body: JSON.stringify({ intent: 'CAPTURE', purchase_units: [{ custom_id: input.saleRef, amount: { currency_code: input.currencyCode, value: (input.amountMinor / 100).toFixed(2) } }], payment_source: { paypal: { experience_context: { payment_method_preference: 'IMMEDIATE_PAYMENT_REQUIRED' } } } }),
+      headers: { 'Content-Type': 'application/json', 'PayPal-Request-Id': input.idempotencyKey },
+      body: JSON.stringify({ intent: 'CAPTURE', purchase_units: [{ custom_id: input.saleRef, amount: { currency_code: input.currencyCode, value: (input.amountMinor / 100).toFixed(2) } }], payment_source: paymentSource(input) }),
     });
     const json: any = await res.json();
     if (!res.ok || !json.id) {
@@ -49,14 +93,13 @@ export class PayPalProviderAdapter implements PaymentProviderPort {
   // Raise the total of an approved-but-uncaptured order so an accepted upsell is captured in the
   // same payment. Items aren't set on our orders, so an amount-only PATCH stays consistent.
   async patchOrderAmount(orderId: string, currencyCode: string, totalMinor: number): Promise<void> {
-    const token = await this.accessToken();
-    const getRes = await this.fetchFn(`${this.cfg.baseUrl}/v2/checkout/orders/${orderId}`, { headers: { Authorization: `Bearer ${token}` } });
+    const getRes = await this.authed(`/v2/checkout/orders/${orderId}`);
     const order: any = await getRes.json();
     if (!getRes.ok) throw new Error(`PayPal get order failed (${getRes.status}): ${order?.message ?? ''}`.trim());
     const refId = order.purchase_units?.[0]?.reference_id || 'default';
-    const res = await this.fetchFn(`${this.cfg.baseUrl}/v2/checkout/orders/${orderId}`, {
+    const res = await this.authed(`/v2/checkout/orders/${orderId}`, {
       method: 'PATCH',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify([
         { op: 'replace', path: `/purchase_units/@reference_id=='${refId}'/amount`, value: { currency_code: currencyCode, value: (totalMinor / 100).toFixed(2) } },
       ]),
@@ -67,12 +110,27 @@ export class PayPalProviderAdapter implements PaymentProviderPort {
     }
   }
 
+  async getPayerEmail(orderId: string): Promise<string | null> {
+    const res = await this.authed(`/v2/checkout/orders/${orderId}`);
+    const order: any = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(`PayPal get order failed (${res.status}): ${order?.message ?? ''}`.trim());
+    const email = order?.payer?.email_address;
+    return typeof email === 'string' && email ? email : null;
+  }
+
   async capture(providerIntentId: string, idempotencyKey: string): Promise<ProviderCaptureResult> {
-    const token = await this.accessToken();
-    const res = await this.fetchFn(`${this.cfg.baseUrl}/v2/checkout/orders/${providerIntentId}/capture`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'PayPal-Request-Id': idempotencyKey } });
-    const json: any = await res.json();
-    const cap = json.purchase_units?.[0]?.payments?.captures?.[0] ?? {};
-    const amount = cap.amount ?? { value: '0', currency_code: 'USD' };
+    const res = await this.authed(`/v2/checkout/orders/${providerIntentId}/capture`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'PayPal-Request-Id': idempotencyKey } });
+    let json: any = await res.json().catch(() => ({}));
+    if (!res.ok && json?.details?.some((d: any) => d.issue === 'ORDER_ALREADY_CAPTURED')) {
+      const existing = await this.authed(`/v2/checkout/orders/${providerIntentId}`);
+      if (existing.ok) json = await existing.json();
+    }
+    const cap = json.purchase_units?.[0]?.payments?.captures?.[0];
+    if (!cap?.id || !cap.amount) {
+      const issues = (json.details ?? []).map((d: any) => d.issue).filter(Boolean).join(',');
+      throw new Error(`PayPal capture failed (${res.status}): ${json.name ?? json.status ?? ''} ${issues} ${json.message ?? ''}`.replace(/\s+/g, ' ').trim());
+    }
+    const amount = cap.amount;
     const payerObj = json.payer ?? {};
     const ship = json.purchase_units?.[0]?.shipping;
     const addr = ship?.address ?? payerObj.address ?? {};
@@ -92,8 +150,7 @@ export class PayPalProviderAdapter implements PaymentProviderPort {
   async cancel() { return { status: 'CANCELED' }; }
 
   async getIntent(providerIntentId: string) {
-    const token = await this.accessToken();
-    const res = await this.fetchFn(`${this.cfg.baseUrl}/v2/checkout/orders/${providerIntentId}`, { headers: { Authorization: `Bearer ${token}` } });
+    const res = await this.authed(`/v2/checkout/orders/${providerIntentId}`);
     const json: any = await res.json();
     if (json.status === 'COMPLETED') {
       const cap = json.purchase_units?.[0]?.payments?.captures?.[0] ?? {};
@@ -104,18 +161,16 @@ export class PayPalProviderAdapter implements PaymentProviderPort {
   }
 
   async refund(input: { providerChargeId: string; amountMinor: number; currencyCode: string; idempotencyKey: string }): Promise<ProviderRefundResult> {
-    const token = await this.accessToken();
-    const res = await this.fetchFn(`${this.cfg.baseUrl}/v2/payments/captures/${input.providerChargeId}/refund`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'PayPal-Request-Id': input.idempotencyKey }, body: JSON.stringify({ amount: { value: (input.amountMinor / 100).toFixed(2), currency_code: input.currencyCode } }) });
+    const res = await this.authed(`/v2/payments/captures/${input.providerChargeId}/refund`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'PayPal-Request-Id': input.idempotencyKey }, body: JSON.stringify({ amount: { value: (input.amountMinor / 100).toFixed(2), currency_code: input.currencyCode } }) });
     const json: any = await res.json();
     return { providerRefundRef: json.id };
   }
 
   // PayPal verifies webhooks via an API call (no local HMAC); call verify-webhook-signature.
   async verifyWebhookSignature(rawBody: string, headers: Record<string, string>, _signingSecret: string): Promise<boolean> {
-    const token = await this.accessToken();
-    const res = await this.fetchFn(`${this.cfg.baseUrl}/v1/notifications/verify-webhook-signature`, {
+    const res = await this.authed(`/v1/notifications/verify-webhook-signature`, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         auth_algo: headers['paypal-auth-algo'],
         cert_url: headers['paypal-cert-url'],

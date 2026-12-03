@@ -1,5 +1,6 @@
 import type { DomainEvent } from '../domain/page';
 import type { Funnel } from '../domain/funnel';
+import type { CoveragePage } from '../domain/page-domains';
 
 export interface FunnelRepositoryPort {
   load(funnelId: string): Promise<Funnel | null>;
@@ -13,4 +14,8 @@ export interface PageExistencePort {
 
 export interface DomainEventPort {
   publish(events: DomainEvent[]): Promise<void>;
+}
+
+export interface FunnelPageCoveragePort {
+  coveragePages(pageIds: string[]): Promise<CoveragePage[]>;
 }

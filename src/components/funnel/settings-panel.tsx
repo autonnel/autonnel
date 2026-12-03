@@ -1,15 +1,17 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Loader2, Trash2 } from 'lucide-react';
 import FormInput from '../primitives/FormInput';
 import AlertBox from '../primitives/AlertBox';
 import { Modal, Button, Input, Textarea } from '../primitives';
 import { Button as DsButton, Card as DsCard, Badge as DsBadge } from '../primitives/ds';
 import { apiCall, ApiCallError } from '@/lib/api/client';
+import TagInput from '../funnels/TagInput';
 
 interface Funnel {
   id: string;
   name: string;
   description?: string | null;
+  tags?: string[];
   createdAt: string;
   updatedAt: string;
 }
@@ -21,6 +23,9 @@ interface FunnelSettingsProps {
 export default function FunnelSettings({ funnel }: FunnelSettingsProps) {
   const [name, setName] = useState(funnel.name);
   const [description, setDescription] = useState(funnel.description || '');
+  const [savedTags, setSavedTags] = useState<string[]>(funnel.tags ?? []);
+  const [tags, setTags] = useState<string[]>(funnel.tags ?? []);
+  const [tagSuggestions, setTagSuggestions] = useState<string[]>([]);
   const [isSaving, setIsSaving] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -28,6 +33,12 @@ export default function FunnelSettings({ funnel }: FunnelSettingsProps) {
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
   const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  useEffect(() => {
+    apiCall('GET /api/funnel/tags', null)
+      .then((res) => setTagSuggestions(res.tags.map((t) => t.tag)))
+      .catch(() => setTagSuggestions([]));
+  }, []);
 
   const handleSave = async () => {
     if (!name.trim()) {
@@ -40,7 +51,9 @@ export default function FunnelSettings({ funnel }: FunnelSettingsProps) {
     setSuccess(false);
 
     try {
-      await apiCall('PUT /api/funnel/:funnelId', { name: name.trim(), description: description.trim() }, { params: { funnelId: funnel.id } });
+      const saved = await apiCall('PUT /api/funnel/:funnelId', { name: name.trim(), description: description.trim(), tags }, { params: { funnelId: funnel.id } });
+      setTags(saved.tags);
+      setSavedTags(saved.tags);
       setSuccess(true);
       setTimeout(() => setSuccess(false), 3000);
     } catch (err) {
@@ -82,7 +95,7 @@ export default function FunnelSettings({ funnel }: FunnelSettingsProps) {
     }
   };
 
-  const hasChanges = name !== funnel.name || description !== (funnel.description || '');
+  const hasChanges = name !== funnel.name || description !== (funnel.description || '') || tags.join('\n') !== savedTags.join('\n');
 
   return (
     <div className="flex flex-col gap-5">
@@ -102,6 +115,7 @@ export default function FunnelSettings({ funnel }: FunnelSettingsProps) {
             <label className="block text-[12.5px] font-medium text-ds-ink mb-1.5">Funnel name</label>
             <FormInput
               value={name}
+              maxLength={100}
               onChange={e => setName(e.target.value)}
               placeholder="Enter funnel name"
             />
@@ -114,6 +128,11 @@ export default function FunnelSettings({ funnel }: FunnelSettingsProps) {
               placeholder="Optional description for this funnel"
               className="w-full resize-none h-24"
             />
+          </div>
+          <div>
+            <label className="block text-[12.5px] font-medium text-ds-ink mb-1.5">Tags</label>
+            <TagInput value={tags} onChange={setTags} suggestions={tagSuggestions} />
+            <div className="text-[12px] text-ds-faint mt-1">Group funnels to filter Page data and the funnel list. Press Enter or comma to add.</div>
           </div>
           <div className="flex justify-end">
             <DsButton variant="primary" onClick={handleSave} disabled={isSaving || !hasChanges}>

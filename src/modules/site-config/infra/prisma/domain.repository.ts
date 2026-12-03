@@ -1,13 +1,32 @@
 // tenantId is auto-injected by the Prisma extension on every write/where.
-import { Domain } from '../../domain/domain';
+import { Prisma } from '@prisma/client';
+import { Domain, type DomainIdentity } from '../../domain/domain';
 import type { DomainRepository } from '../../application/ports';
+import { assertPagesUnlocked } from '@/lib/pages/page-lock';
 
 type Client = ReturnType<typeof import('../../../platform/infra/prisma-tenant-extension').getTenantPrisma>;
 
-type Row = { id: string; tenantId: string; host: string; isPrimary: boolean };
+type Row = { id: string; tenantId: string; host: string; isPrimary: boolean; staticSubdomain?: string | null; storage?: unknown } & Partial<DomainIdentity>;
 
 function toDomain(row: Row): Domain {
-  return Domain.rehydrate({ id: row.id, tenantId: row.tenantId, host: row.host, isPrimary: row.isPrimary });
+  return Domain.rehydrate({
+    id: row.id,
+    tenantId: row.tenantId,
+    host: row.host,
+    isPrimary: row.isPrimary,
+    staticSubdomain: row.staticSubdomain ?? null,
+    storage: row.storage ?? null,
+    identity: {
+      storeName: row.storeName ?? null,
+      logoUrl: row.logoUrl ?? null,
+      faviconUrl: row.faviconUrl ?? null,
+      fromEmail: row.fromEmail ?? null,
+      fromName: row.fromName ?? null,
+      replyTo: row.replyTo ?? null,
+      timeZone: row.timeZone ?? null,
+      noindex: row.noindex ?? null,
+    },
+  });
 }
 
 interface UnscopedDomainDelegate {
@@ -51,7 +70,20 @@ export class PrismaDomainRepository implements DomainRepository {
     return toDomain(row as Row);
   }
 
+  async updateIdentity(id: string, identity: DomainIdentity): Promise<Domain> {
+    const row = await this.db.domain.update({ where: { id }, data: identity as never });
+    return toDomain(row as Row);
+  }
+
+  async updateStorage(id: string, input: { staticSubdomain: string | null; storage: unknown }): Promise<Domain> {
+    const storage = input.storage === null || input.storage === undefined ? Prisma.DbNull : (input.storage as Prisma.InputJsonValue);
+    const row = await this.db.domain.update({ where: { id }, data: { staticSubdomain: input.staticSubdomain, storage } as never });
+    return toDomain(row as Row);
+  }
+
   async delete(id: string): Promise<void> {
+    const rows = await this.db.pageDomain.findMany({ where: { domainId: id }, select: { pageId: true } });
+    await assertPagesUnlocked(this.db as never, rows.map((r) => r.pageId));
     await this.db.domain.delete({ where: { id } });
   }
 }

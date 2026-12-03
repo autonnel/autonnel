@@ -2,7 +2,8 @@
 
 // Once published, KV keys MUST NOT be renamed — SaaS tenants may have written
 // rows against them. Add new keys, never repurpose old ones.
-import { getConfig, setConfig } from './get-config';
+import { deleteConfig, getConfig, readStoredConfig, setConfig } from './get-config';
+import { recordAudit } from '@/lib/audit/record';
 import { readEnv } from '@/lib/runtime/env';
 import { DEFAULT_TIMEZONE } from '@/lib/constants/timezone';
 import type { NotificationPairing } from '@/lib/notifications/routing-types';
@@ -17,7 +18,6 @@ export interface LastConversionAnalysisResult {
 }
 
 export interface BrandingLogo { url: string; alt?: string }
-export interface BrandingFavicon { url: string }
 
 export interface MaintenanceConfig {
   enabled: boolean;
@@ -48,6 +48,7 @@ export const ConfigKeys = {
   OAUTH_SCOPES:           k<string>('oauth.scopes',           'OAUTH_SCOPES'),
 
   GOOGLE_MAPS_API_KEY:    k<string>('google_maps.api_key',    'GOOGLE_MAPS_API_KEY'),
+  GOOGLE_MAPS_SERVICE_ACCOUNT: k<string>('google_maps.service_account', 'GOOGLE_MAPS_SERVICE_ACCOUNT'),
 
   DEFAULT_CDN_URL:        k<string>('cdn.default_url',        'DEFAULT_CDN_URL'),
 
@@ -63,9 +64,7 @@ export const ConfigKeys = {
 
   SITE_NOINDEX:           k<boolean>('site.noindex',                'SITE_NOINDEX'),
 
-  BRANDING_NAME:          k<string>('branding.name',                'BRANDING_NAME'),
   BRANDING_LOGO:          k<BrandingLogo>('branding.logo',          'BRANDING_LOGO'),
-  BRANDING_FAVICON:       k<BrandingFavicon>('branding.favicon',    'BRANDING_FAVICON'),
   MAINTENANCE_CONFIG:     k<MaintenanceConfig>('maintenance.config','MAINTENANCE_CONFIG'),
 
   NOTIFICATIONS_CONVERSION_ANALYSIS_PROMPT:           k<string>('notifications.conversion_analysis.prompt',            'NOTIFICATIONS_CONVERSION_ANALYSIS_PROMPT'),
@@ -97,6 +96,13 @@ export const ConfigKeys = {
 
   // Hosted OAuth relay: no secret here, credentials live on the relay side.
   ADS_RELAY_BASE_URL: k<string>('ads.relay.base_url', 'ADS_OAUTH_RELAY_URL'),
+
+  AGENT_ACCESS: k<unknown>('agent.access', 'AGENT_ACCESS'),
+  AGENT_MODEL: k<string>('agent.model', 'AGENT_MODEL'),
+  AGENT_TOOL_CHECKS: k<unknown>('agent.tool_checks', 'AGENT_TOOL_CHECKS'),
+  AGENT_PROBE_SECRET: k<string>('agent.probe_secret', 'AGENT_PROBE_SECRET'),
+  // userId -> encrypted personal notification channel.
+  PERSONAL_CHANNELS: k<Record<string, string>>('notifications.personal_channels', 'PERSONAL_CHANNELS'),
 } as const;
 
 export type ConfigKeyName = keyof typeof ConfigKeys;
@@ -120,6 +126,7 @@ export const getOAuthRedirectUri     = () => readConfigKey<string>(ConfigKeys.OA
 export const getOAuthScopes          = () => readConfigKey<string>(ConfigKeys.OAUTH_SCOPES);
 
 export const getGoogleMapsApiKey     = () => readConfigKey<string>(ConfigKeys.GOOGLE_MAPS_API_KEY);
+export const getGoogleMapsServiceAccount = () => readConfigKey<string>(ConfigKeys.GOOGLE_MAPS_SERVICE_ACCOUNT);
 
 // Site-wide default timezone (Etc/GMT-* fixed offsets). Resolves to DEFAULT_TIMEZONE when unset so
 // every caller can treat the result as a guaranteed string.
@@ -174,12 +181,8 @@ export const getSiteNoindex = async (): Promise<boolean> => {
 };
 export const setSiteNoindex = (v: boolean) => setConfig(ConfigKeys.SITE_NOINDEX.key, v);
 
-export const getBrandingName     = () => readConfigKey<string>(ConfigKeys.BRANDING_NAME);
-export const setBrandingName     = (v: string) => setConfig(ConfigKeys.BRANDING_NAME.key, v);
+// Read-only: the pre-domain global logo, still backing the primary brand until a domain logo is set.
 export const getBrandingLogo     = () => readConfigKey<BrandingLogo>(ConfigKeys.BRANDING_LOGO);
-export const setBrandingLogo     = (v: BrandingLogo) => setConfig(ConfigKeys.BRANDING_LOGO.key, v);
-export const getBrandingFavicon  = () => readConfigKey<BrandingFavicon>(ConfigKeys.BRANDING_FAVICON);
-export const setBrandingFavicon  = (v: BrandingFavicon) => setConfig(ConfigKeys.BRANDING_FAVICON.key, v);
 export const getMaintenanceConfig = () => readConfigKey<MaintenanceConfig>(ConfigKeys.MAINTENANCE_CONFIG);
 export const setMaintenanceConfig = (v: MaintenanceConfig) => setConfig(ConfigKeys.MAINTENANCE_CONFIG.key, v);
 
@@ -187,3 +190,34 @@ export const getCfBrowserRenderingAccountId = () =>
   readConfigKey<string>(ConfigKeys.CF_BROWSER_RENDERING_ACCOUNT_ID);
 export const getCfBrowserRenderingApiToken = () =>
   readConfigKey<string>(ConfigKeys.CF_BROWSER_RENDERING_API_TOKEN);
+
+export interface AgentToolCheck { ok: boolean; checkedAt: string; reason?: string }
+const TOOL_CHECKS_KEPT = 20;
+
+// Keyed by modelSignature; the newest TOOL_CHECKS_KEPT are kept.
+export async function getAgentToolChecks(): Promise<Record<string, AgentToolCheck>> {
+  const raw = await readConfigKey<unknown>(ConfigKeys.AGENT_TOOL_CHECKS);
+  return raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, AgentToolCheck>) : {};
+}
+export async function recordAgentToolCheck(signature: string, check: AgentToolCheck): Promise<void> {
+  const rest = Object.entries(await getAgentToolChecks()).filter(([k]) => k !== signature);
+  rest.sort(([, a], [, b]) => b.checkedAt.localeCompare(a.checkedAt));
+  await setConfig(ConfigKeys.AGENT_TOOL_CHECKS.key, Object.fromEntries([[signature, check], ...rest.slice(0, TOOL_CHECKS_KEPT - 1)]));
+}
+
+export const getAgentModelName = async (): Promise<string | null> =>
+  (await readConfigKey<string>(ConfigKeys.AGENT_MODEL)) || null;
+export async function setAgentModelName(name: string | null): Promise<void> {
+  const before = ((await readStoredConfig(ConfigKeys.AGENT_MODEL.key)) as string | null) || null;
+  if (name) await setConfig(ConfigKeys.AGENT_MODEL.key, name);
+  else await deleteConfig(ConfigKeys.AGENT_MODEL.key);
+  if (before === (name || null)) return;
+  recordAudit({
+    action: 'agent.settings_changed',
+    entityType: 'agent_settings',
+    entityId: 'agent',
+    entityLabel: 'Assistant',
+    summary: name ? `Set the assistant model to ${name}` : 'Cleared the assistant model',
+    changes: [{ field: 'model', before, after: name || null }],
+  });
+}

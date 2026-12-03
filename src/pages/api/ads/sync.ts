@@ -33,10 +33,10 @@ function retryResponse(retryAfterSeconds: number, reason: 'cooldown' | 'busy'): 
 // POST { connectionId?: string } -> { started: true, scope: 'all' | 'connection' }.
 // Returns immediately; the actual sync runs in the background (see trigger-manual-ad-insights-sync.ts).
 // Poll GET /api/ads/sync/status for the outcome.
-// Gated on ANALYTICS or SETTINGS_ADS: this endpoint is a legitimate entry point from both the
-// analytics dashboard's global refresh button and the per-connection refresh button on
-// Settings -> Ads, which does not otherwise carry ANALYTICS.
-export const POST: APIRoute = withAuthAnyOf([FEATURES.ANALYTICS, FEATURES.SETTINGS_ADS], async ({ request, locals }) => {
+// Gated on MARKETING or SETTINGS_ADS: this endpoint is a legitimate entry point from both the
+// Marketing -> Ad spend refresh button and the per-connection refresh button on
+// Settings -> Ads, which does not otherwise carry MARKETING.
+export const POST: APIRoute = withAuthAnyOf([FEATURES.MARKETING, FEATURES.SETTINGS_ADS], async ({ request, locals }) => {
   let body: SyncRequestBody = {};
   try {
     body = await request.json();

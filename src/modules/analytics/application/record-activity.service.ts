@@ -40,11 +40,11 @@ function dedupeEngagementCandidates(rows: ReadonlyArray<ActivityEventRow>): Acti
 export class RecordActivityService implements ActivityIngestPort {
   constructor(private readonly deps: RecordActivityDeps) {}
 
-  async recordActivity(input: { events: RawActivityEvent[] }): Promise<{ stored: number }> {
+  async recordActivity(input: { events: RawActivityEvent[]; country?: string | null; asn?: number | null }): Promise<{ stored: number }> {
     const rows: ActivityEventRow[] = [];
     for (const raw of input.events.slice(0, MAX_BATCH)) {
       try {
-        rows.push(normalizeActivityEvent(raw));
+        rows.push({ ...normalizeActivityEvent(raw), country: input.country ?? null, asn: input.asn ?? null });
       } catch {
         // Best-effort log: a single invalid event never fails the batch.
       }

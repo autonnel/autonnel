@@ -17,6 +17,8 @@ vi.mock("@/composition/authoring-runtime", () => ({
 }));
 
 import { funnelTools } from "./funnels";
+import { FunnelNotFoundError } from "@/modules/funnel-dashboard/application/manage-funnels.service";
+import { McpRequestError } from "../tool-errors";
 
 const ctx = { locals: {} };
 const byName = (name: string) => {
@@ -159,5 +161,69 @@ describe("delete_funnel", () => {
     const out: any = await byName("delete_funnel").handler({ funnelId: "f1" }, ctx);
     expect(state.funnels.remove).toHaveBeenCalledWith("f1");
     expect(out).toEqual({ deleted: true, funnelId: "f1" });
+  });
+});
+
+describe("tags", () => {
+  it("both write tools state the tag limits", () => {
+    for (const name of ["create_funnel", "update_funnel"]) {
+      expect(byName(name).description).toContain("at most 32 characters");
+      expect(byName(name).description).not.toContain("${");
+    }
+  });
+
+  it("update_funnel forwards tags and returns them", async () => {
+    state.funnels.update.mockResolvedValue({
+      id: "f1", name: "A", description: null, tags: ["x"], createdAt: new Date(0), updatedAt: new Date(0),
+    });
+    const out: any = await byName("update_funnel").handler({ funnelId: "f1", tags: ["x"] }, ctx);
+    expect(state.funnels.update).toHaveBeenCalledWith("f1", { tags: ["x"] });
+    expect(out.tags).toEqual(["x"]);
+  });
+
+  it("create_funnel forwards tags", async () => {
+    state.createWithDefaults.mockResolvedValue({
+      id: "f9", name: "New", description: null, tags: ["vip"], createdAt: new Date(0), updatedAt: new Date(0),
+    });
+    const out: any = await byName("create_funnel").handler({ name: "New", tags: ["vip"] }, ctx);
+    expect(state.createWithDefaults).toHaveBeenCalledWith({ name: "New", description: undefined, tags: ["vip"], locals: ctx.locals });
+    expect(out.tags).toEqual(["vip"]);
+  });
+});
+
+describe("funnel previews", () => {
+  const current = { id: "f1", name: "A", description: "old", tags: ["x"], createdAt: new Date(0), updatedAt: new Date(0) };
+
+  it("update_funnel lists only the provided fields that change", async () => {
+    state.funnels.get.mockResolvedValue(current);
+    state.db.funnel.findUnique.mockResolvedValue({ id: "f1", steps: [] });
+    const out = await byName("update_funnel").preview!(
+      { funnelId: "f1", name: "A", description: null, tags: [" Y ", "z", "y"] },
+      ctx,
+    );
+    expect(out.changes).toEqual([
+      { field: "description", before: "old", after: null },
+      { field: "tags", before: "x", after: "Y, z" },
+    ]);
+    expect(state.funnels.update).not.toHaveBeenCalled();
+  });
+
+  it("delete_funnel notes the name and step count", async () => {
+    state.funnels.get.mockResolvedValue(current);
+    state.db.funnel.findUnique.mockResolvedValue({ id: "f1", steps: [{ stepSlug: "a", pageId: "p" }, { stepSlug: "b", pageId: "q" }] });
+    expect(await byName("delete_funnel").preview!({ funnelId: "f1" }, ctx)).toEqual({
+      changes: [],
+      note: 'Deletes funnel "A" with 2 steps. Pages are kept.',
+    });
+    expect(state.funnels.remove).not.toHaveBeenCalled();
+  });
+
+  it("throws the handler's not-found message", async () => {
+    state.funnels.get.mockRejectedValue(new FunnelNotFoundError("nope"));
+    for (const name of ["update_funnel", "delete_funnel"]) {
+      const err = await byName(name).preview!({ funnelId: "nope", name: "n" }, ctx).catch((e) => e);
+      expect(err).toBeInstanceOf(McpRequestError);
+      expect(err.message).toBe("Funnel not found: nope");
+    }
   });
 });

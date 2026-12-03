@@ -76,12 +76,31 @@ describe('UpsellAddButton', () => {
   });
 
   it('keeps accepted behavior', async () => {
-    apiCall.mockResolvedValue({ success: true, nextStepUrl: 'https://next.example/' });
+    apiCall.mockResolvedValue({ success: true, action: 'accepted', nextStepUrl: 'https://next.example/' });
     const loc = { href: window.location.href, pathname: window.location.pathname, search: window.location.search } as any;
     vi.spyOn(window, 'location', 'get').mockReturnValue(loc);
+    const accepted = vi.fn();
+    window.addEventListener('autonnel:upsellAccepted', accepted);
     mount();
     accept();
     await waitFor(() => expect(loc.href).toContain('https://next.example/'));
+    window.removeEventListener('autonnel:upsellAccepted', accepted);
+    expect(accepted).toHaveBeenCalledOnce();
+  });
+
+  it('a skipped upsell navigates on without an accept or decline event', async () => {
+    apiCall.mockResolvedValue({ success: true, action: 'skipped', nextStepUrl: 'https://next.example/thank-you' });
+    const loc = { href: window.location.href, pathname: window.location.pathname, search: window.location.search } as any;
+    vi.spyOn(window, 'location', 'get').mockReturnValue(loc);
+    const events = vi.fn();
+    window.addEventListener('autonnel:upsellAccepted', events);
+    window.addEventListener('autonnel:upsellDeclined', events);
+    mount();
+    accept();
+    await waitFor(() => expect(loc.href).toContain('https://next.example/thank-you'));
+    window.removeEventListener('autonnel:upsellAccepted', events);
+    window.removeEventListener('autonnel:upsellDeclined', events);
+    expect(events).not.toHaveBeenCalled();
   });
 
   it('keeps declined behavior', async () => {

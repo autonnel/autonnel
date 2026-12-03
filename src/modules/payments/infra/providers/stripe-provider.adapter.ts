@@ -30,6 +30,13 @@ async function hmacHex(secret: string, message: string): Promise<string> {
   return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+// Card statements read "<account prefix>* <suffix>" within 22 characters; the account prefix may
+// take 10, so the suffix stays within 10 Latin characters and must carry a letter, or is omitted.
+export function statementDescriptorSuffix(brandName: string | undefined): string | undefined {
+  const cleaned = (brandName ?? '').normalize('NFKD').replace(/[^A-Za-z0-9 .,-]/g, '').replace(/\s+/g, ' ').trim().slice(0, 10).trim();
+  return /[A-Za-z]/.test(cleaned) ? cleaned.toUpperCase() : undefined;
+}
+
 export class StripeProviderAdapter implements PaymentProviderPort {
   readonly slug = 'STRIPE' as const;
   private readonly fetchFn: FetchFn;
@@ -73,6 +80,8 @@ export class StripeProviderAdapter implements PaymentProviderPort {
       'automatic_payment_methods[enabled]': 'true',
       'automatic_payment_methods[allow_redirects]': 'never',
       'metadata[saleRef]': input.saleRef,
+      'metadata[brand]': input.context?.brandName,
+      statement_descriptor_suffix: statementDescriptorSuffix(input.context?.brandName),
       customer: customerId,
       setup_future_usage: customerId ? 'off_session' : undefined,
     }), input.idempotencyKey);
@@ -96,6 +105,8 @@ export class StripeProviderAdapter implements PaymentProviderPort {
         confirm: 'true',
         'metadata[saleRef]': input.saleRef,
         'metadata[kind]': 'upsell',
+        'metadata[brand]': input.context?.brandName,
+        statement_descriptor_suffix: statementDescriptorSuffix(input.context?.brandName),
       }), input.idempotencyKey);
       const status: string = json.status;
       if (status === 'succeeded') {

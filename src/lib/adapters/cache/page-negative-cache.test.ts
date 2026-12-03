@@ -1,37 +1,5 @@
-import { describe, it, expect, beforeEach } from "vitest";
-import {
-  setCache,
-  CACHE_TTL,
-  withJitter,
-  getPageMissFromCache,
-  setPageMissInCache,
-  invalidatePageCache,
-} from "./index";
-import { MemoryCacheAdapter } from "./memory";
-
-describe("page negative cache", () => {
-  beforeEach(() => {
-    setCache(new MemoryCacheAdapter());
-  });
-
-  it("reports a miss only after it is recorded", async () => {
-    expect(await getPageMissFromCache("default", "/ghost")).toBe(false);
-    await setPageMissInCache("default", "/ghost");
-    expect(await getPageMissFromCache("default", "/ghost")).toBe(true);
-  });
-
-  it("isolates miss markers per tenant and per slug", async () => {
-    await setPageMissInCache("default", "/ghost");
-    expect(await getPageMissFromCache("other", "/ghost")).toBe(false);
-    expect(await getPageMissFromCache("default", "/other-slug")).toBe(false);
-  });
-
-  it("invalidatePageCache clears the negative marker for that slug", async () => {
-    await setPageMissInCache("default", "/ghost");
-    await invalidatePageCache("default", "page_1", "/ghost");
-    expect(await getPageMissFromCache("default", "/ghost")).toBe(false);
-  });
-});
+import { describe, it, expect } from "vitest";
+import { CACHE_TTL, withJitter } from "./index";
 
 describe("withJitter", () => {
   it("stays within +/-10% of the base TTL", () => {

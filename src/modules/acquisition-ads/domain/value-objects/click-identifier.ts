@@ -1,11 +1,12 @@
-export type AdPlatform = 'META' | 'GOOGLE' | 'TIKTOK';
+export type AdPlatform = 'META' | 'GOOGLE' | 'TIKTOK' | 'BING';
 
-// Connections/UI persist provider aliases ('FACEBOOK', 'GOOGLE_ADS'); map them to the canonical
+// Connections/UI persist provider aliases ('FACEBOOK', 'GOOGLE_ADS', 'BING_ADS'); map them to the canonical
 // AdPlatform so identifier/platform comparisons line up.
 export function canonicalAdPlatform(raw: string): AdPlatform {
   const p = raw.toUpperCase();
   if (p === 'META' || p === 'FACEBOOK') return 'META';
   if (p === 'GOOGLE' || p === 'GOOGLE_ADS') return 'GOOGLE';
+  if (p === 'BING' || p === 'BING_ADS') return 'BING';
   return 'TIKTOK';
 }
 
@@ -22,6 +23,7 @@ const PARAM_MAP: Record<string, { platform: AdPlatform; field: string }> = {
   gbraid: { platform: 'GOOGLE', field: 'gbraid' },
   wbraid: { platform: 'GOOGLE', field: 'wbraid' },
   ttclid: { platform: 'TIKTOK', field: 'ttclid' },
+  msclkid: { platform: 'BING', field: 'msclkid' },
 };
 
 export class ClickIdentifier {

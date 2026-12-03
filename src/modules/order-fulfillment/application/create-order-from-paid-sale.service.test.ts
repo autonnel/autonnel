@@ -36,6 +36,7 @@ function deps(existing: Order | null) {
     findBySaleRef: async () => existing,
     findById: async () => null,
     findPaidWithBackendRef: async () => ({ orders: [], nextCursor: null }),
+    recordBackendOrderNumber: async () => {},
     save: async (o) => {
       saved.push(o);
     },

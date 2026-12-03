@@ -1,14 +1,12 @@
-import { v4 as uuidv4 } from 'uuid';
+import { withConfigAuditGroup } from '@/lib/config/config-audit';
 import { defineRoute, ApiError } from '@/lib/api/define-route';
 import { getConfig, setConfig, deleteConfig } from '@/lib/config/get-config';
 import { ConfigKeys } from '@/lib/config/keys';
-import {
-  createS3ClientFromConfig,
-  getSiteStaticUrl,
-  maskSecretKey,
-  type SiteS3Config,
-} from '@/lib/s3';
-import { safeFetch } from '@/lib/utils/safe-url';
+import { maskSecretKey, type SiteS3Config } from '@/lib/s3';
+import { getSiteStaticUrl, staticSubdomainError } from '@/lib/static-url';
+import { getBasePrisma } from '@/lib/db';
+import { getCurrentTenantId } from '@/lib/tenant/context';
+import { verifyStorageConfig } from '@/lib/storage/verify-storage';
 import type { StorageConfigWire } from '@/contracts/settings';
 
 const STORAGE_KEY = 'storage.s3';
@@ -26,7 +24,7 @@ export const GET = defineRoute('GET /api/settings/storage', { feature: 'SETTINGS
   };
 });
 
-export const PUT = defineRoute('PUT /api/settings/storage', { feature: 'SETTINGS_STORAGE' }, async ({ input }): Promise<StorageConfigWire> => {
+export const PUT = defineRoute('PUT /api/settings/storage', { feature: 'SETTINGS_STORAGE' }, async ({ input }): Promise<StorageConfigWire> => withConfigAuditGroup('Storage', async () => {
   if (!input || typeof input !== 'object') throw new ApiError(400, 'Invalid body');
   if (!input.endpoint || !input.bucket || !input.accessKeyId) {
     throw new ApiError(400, 'endpoint, bucket and accessKeyId are required');
@@ -54,8 +52,16 @@ export const PUT = defineRoute('PUT /api/settings/storage', { feature: 'SETTINGS
     typeof input.staticDomain === 'string' && input.staticDomain.trim().length > 0
       ? input.staticDomain.trim()
       : null;
+  const staticError = staticDomain ? staticSubdomainError(staticDomain) : null;
+  if (staticError) throw new ApiError(400, staticError);
 
-  const verify = await verifyStorage(merged, staticDomain);
+  // Verify what the primary domain would serve; skipped when that is a relative URL.
+  const primary = await getBasePrisma().domain.findFirst({
+    where: { tenantId: getCurrentTenantId(), isPrimary: true },
+    select: { host: true },
+  });
+  const staticBase = getSiteStaticUrl(staticDomain, primary?.host ?? null);
+  const verify = await verifyStorageConfig(merged, staticBase);
   if (!verify.ok) throw new ApiError(400, verify.error);
 
   await setConfig(STORAGE_KEY, merged);
@@ -75,58 +81,9 @@ export const PUT = defineRoute('PUT /api/settings/storage', { feature: 'SETTINGS
     staticDomain,
     test: verify.detail,
   };
-});
+}));
 
 export const DELETE = defineRoute('DELETE /api/settings/storage', { feature: 'SETTINGS_STORAGE' }, async () => {
   await deleteConfig(STORAGE_KEY);
   return { success: true } as const;
 });
-
-type VerifyResult =
-  | { ok: true; detail: { uploadedKey: string; fetched: boolean; url: string | null } }
-  | { ok: false; error: string };
-
-async function verifyStorage(config: SiteS3Config, staticDomain: string | null): Promise<VerifyResult> {
-  const { client } = createS3ClientFromConfig(config);
-  const expected = `autonnel-verify-${Date.now()}`;
-  const key = `.autonnel-verify/${uuidv4()}.txt`;
-
-  try {
-    await client.putObject(key, new TextEncoder().encode(expected), 'text/plain', 'public, max-age=60');
-  } catch (err) {
-    return { ok: false, error: `S3 upload failed: ${err instanceof Error ? err.message : 'unknown error'}` };
-  }
-
-  let fetched = false;
-  let url: string | null = null;
-  if (staticDomain) {
-    const baseUrl = getSiteStaticUrl(staticDomain, null);
-    if (!baseUrl) {
-      await client.deleteObject(key).catch(() => {});
-      return { ok: false, error: 'staticDomain must be a fully-qualified hostname (e.g. static.example.com)' };
-    }
-    url = `${baseUrl}/${key}`;
-    try {
-      const res = await safeFetch(url, { method: 'GET', maxBytes: 1024, timeoutMs: 10_000 });
-      if (!res.ok) {
-        await client.deleteObject(key).catch(() => {});
-        return { ok: false, error: `Static domain fetch failed: HTTP ${res.status} (${url})` };
-      }
-      const text = await res.text();
-      if (text.trim() !== expected) {
-        await client.deleteObject(key).catch(() => {});
-        return {
-          ok: false,
-          error: `Static domain returned unexpected body — confirm the domain points at the bucket (${url})`,
-        };
-      }
-      fetched = true;
-    } catch (err) {
-      await client.deleteObject(key).catch(() => {});
-      return { ok: false, error: `Static domain fetch failed: ${err instanceof Error ? err.message : 'unknown error'}` };
-    }
-  }
-
-  await client.deleteObject(key).catch(() => {});
-  return { ok: true, detail: { uploadedKey: key, fetched, url } };
-}

@@ -10,7 +10,15 @@ const mocks = vi.hoisted(() => ({
   setConfig: vi.fn(),
   deleteConfig: vi.fn(),
   getConfig: vi.fn(),
+  findPrimary: vi.fn(),
+  safeFetch: vi.fn(),
 }));
+
+vi.mock('@/lib/db', () => ({
+  getBasePrisma: () => ({ domain: { findFirst: mocks.findPrimary } }),
+}));
+
+vi.mock('@/lib/utils/safe-url', () => ({ safeFetch: mocks.safeFetch }));
 
 vi.mock('@/lib/config/get-config', () => ({
   getConfig: mocks.getConfig,
@@ -61,7 +69,17 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.putObject.mockResolvedValue(undefined);
   mocks.deleteObject.mockResolvedValue(undefined);
+  mocks.findPrimary.mockResolvedValue(null);
 });
+
+const base = { endpoint: 'https://s3.example.com', region: 'auto', bucket: 'bucket', accessKeyId: 'key', secretAccessKey: 'secret' };
+
+function echoUpload() {
+  mocks.safeFetch.mockImplementation(async () => {
+    const body = new TextDecoder().decode(mocks.putObject.mock.calls[0][1]);
+    return new Response(body, { status: 200 });
+  });
+}
 
 describe('PUT /api/settings/storage', () => {
   it('rejects private staticDomain verification URLs before persisting config', async () => {
@@ -80,5 +98,45 @@ describe('PUT /api/settings/storage', () => {
     expect(res.status).toBe(400);
     expect(fetchMock).not.toHaveBeenCalled();
     expect(mocks.setConfig).not.toHaveBeenCalled();
+  });
+});
+
+describe('PUT /api/settings/storage static domain', () => {
+  it.each(['http://cdn.example.com', 'static example', 'cdn.example.com/assets'])('rejects %s with 400', async (staticDomain) => {
+    const res = await run({ ...base, staticDomain });
+    expect(res.status).toBe(400);
+    expect(mocks.putObject).not.toHaveBeenCalled();
+    expect(mocks.setConfig).not.toHaveBeenCalled();
+  });
+
+  it('verifies static.<primary root> when the field is empty and a primary exists', async () => {
+    mocks.findPrimary.mockResolvedValue({ host: 'shop.example.co.uk' });
+    echoUpload();
+    const res = await run({ ...base, staticDomain: '' });
+    expect(res.status).toBe(200);
+    expect(mocks.safeFetch.mock.calls[0][0]).toMatch(/^https:\/\/static\.example\.co\.uk\/\.autonnel-verify\//);
+    expect(mocks.deleteConfig).toHaveBeenCalledWith('cdn.default_url');
+  });
+
+  it('verifies a bare label against the primary root and stores it', async () => {
+    mocks.findPrimary.mockResolvedValue({ host: 'www.example.com' });
+    echoUpload();
+    const res = await run({ ...base, staticDomain: 'cdn' });
+    expect(res.status).toBe(200);
+    expect(mocks.safeFetch.mock.calls[0][0]).toMatch(/^https:\/\/cdn\.example\.com\//);
+    expect(mocks.setConfig).toHaveBeenCalledWith('cdn.default_url', 'cdn');
+  });
+
+  it('skips the fetch when there is no primary domain', async () => {
+    const res = await run({ ...base, staticDomain: '' });
+    expect(res.status).toBe(200);
+    expect(mocks.safeFetch).not.toHaveBeenCalled();
+  });
+
+  it('skips the fetch when the primary host has no registrable root', async () => {
+    mocks.findPrimary.mockResolvedValue({ host: 'x.lxian981.workers.dev' });
+    const res = await run({ ...base, staticDomain: '' });
+    expect(res.status).toBe(200);
+    expect(mocks.safeFetch).not.toHaveBeenCalled();
   });
 });

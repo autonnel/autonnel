@@ -8,7 +8,7 @@ describe('makeAuthoring', () => {
 
     const authoring = makeAuthoring({
       db: fakeDb, events: fakeEvents,
-      tenantId: 't1', invalidatePageCache: async () => {},
+      tenantId: 't1', invalidatePageCache: async () => {}, invalidateTenantStorefrontCaches: async () => {},
     });
 
     expect(authoring.funnelComposing).toBeDefined();

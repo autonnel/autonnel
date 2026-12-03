@@ -8,7 +8,7 @@ const logger = createLogger('SystemHealth');
 const CACHE_TTL_SECONDS = 30;
 const CRON_STALL_THRESHOLD_MS = 10 * 60_000;
 const CRON_WATCH_THRESHOLD_MS = 5 * 60_000;
-const LAST_RUN_KEY_PREFIX = 'cron:lastrun:';
+const LAST_RUN_KEY_PREFIX = 'cron:last:';
 
 export type HealthStatus = 'healthy' | 'degraded';
 

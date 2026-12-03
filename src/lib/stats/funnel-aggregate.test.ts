@@ -68,6 +68,31 @@ describe('buildFunnel headline Visitors + overallCvr', () => {
   });
 });
 
+describe('buildFunnel landing stages', () => {
+  it('shows the last landing step from lp2 when the funnel has two landing pages', () => {
+    const out = buildFunnel(bag({ lp1: 26, lp2: 14, landingSteps: 2, checkout: 8 }));
+    expect(out.stages.map((s) => [s.key, s.value])).toEqual([
+      ['firstLp', 26],
+      ['lastLp', 14],
+      ['checkout', 8],
+      ['payClicks', 0],
+      ['success', 0],
+      ['orders', 0],
+    ]);
+  });
+
+  it('keeps a zero last landing step instead of falling back to the first', () => {
+    const out = buildFunnel(bag({ lp1: 26, lp2: 0, landingSteps: 2 }));
+    expect(out.stages.find((s) => s.key === 'lastLp')?.value).toBe(0);
+  });
+
+  it('leaves the last landing stage out for a single landing page funnel', () => {
+    const out = buildFunnel(bag({ lp1: 26, landingSteps: 1, checkout: 8 }));
+    expect(out.stages.some((s) => s.key === 'lastLp')).toBe(false);
+    expect(out.stages.find((s) => s.key === 'checkout')?.conversionPct).toBeCloseTo((8 / 26) * 100, 5);
+  });
+});
+
 describe('buildFunnel with ad platform totals', () => {
   const ad = { impressions: 1131, linkClicks: 65, initiateCheckout: 9, conversions: 0, platformTimezones: ['America/Los_Angeles'] };
 

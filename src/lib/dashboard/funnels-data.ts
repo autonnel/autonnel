@@ -1,16 +1,17 @@
 import { getTenantPrisma } from '@/modules/platform/infra/prisma-tenant-extension';
 import { getBasePrisma } from '@/lib/db';
 import { getCurrentTenantId } from '@/lib/tenant/context';
+import { loadPageHosts } from '@/lib/storefront/sibling-hosts';
 import { computeDelta, bucketByHour, formatCurrency, formatNumber, formatPercent, type DeltaResult } from './overview-helpers';
 import {
   aggregateFunnelList,
   buildFunnelViewUrl,
+  funnelHasEntryPage,
   buildStepDiagramFromCounts,
   eventTypesForPageType,
   formatActivityEntry,
   funnelRoleOf,
   stepsToPages,
-  toPublicFunnelUrl,
   type FunnelListRow,
   type FunnelStepDiagram,
   type FunnelStepJson,
@@ -56,21 +57,13 @@ export async function loadFunnelsListData(now: Date = new Date()): Promise<Funne
   const funnels = await safe(
     db.funnel.findMany({
       orderBy: { updatedAt: 'desc' },
-      select: { id: true, name: true, steps: true },
-    }) as Promise<Array<{ id: string; name: string; steps: unknown }>>,
+      select: { id: true, name: true, tags: true, steps: true },
+    }) as Promise<Array<{ id: string; name: string; tags: string[] | null; steps: unknown }>>,
     [],
   );
 
   const stepsByFunnel = new Map(funnels.map((f) => [f.id, stepsOf(f.steps)]));
-
-  const primaryDomain = await safe(
-    db.domain.findFirst({
-      orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
-      select: { host: true },
-    }) as Promise<{ host: string } | null>,
-    null,
-  );
-  const primaryHost = primaryDomain?.host ?? null;
+  const tagsByFunnel = new Map(funnels.map((f) => [f.id, f.tags ?? []]));
 
   const allPageIds = Array.from(
     new Set(
@@ -85,6 +78,7 @@ export async function loadFunnelsListData(now: Date = new Date()): Promise<Funne
         db.page.findMany({ where: { id: { in: allPageIds } }, select: { id: true, slug: true, type: true } }) as Promise<Array<{ id: string; slug: string; type: string }>>,
         [],
       );
+  const hostsById = allPageIds.length === 0 ? new Map<string, string[]>() : await safe(loadPageHosts(allPageIds), new Map<string, string[]>());
   const slugById = new Map<string, string>();
   const roleById = new Map<string, string>();
   for (const r of pageRows) {
@@ -97,19 +91,25 @@ export async function loadFunnelsListData(now: Date = new Date()): Promise<Funne
   );
 
   const publicUrlByFunnel = new Map<string, string | null>();
+  const hasEntryByFunnel = new Map<string, boolean>();
+  const hostsByFunnelRole = new Map<string, { LANDING: string[]; CHECKOUT: string[] }>();
   for (const [funnelId, pages] of pagesByFunnel) {
-    const viewUrl = buildFunnelViewUrl({
-      funnelId,
-      primaryHost,
-      pages: pages.map((p) => ({
-        pageType: p.pageType,
-        order: p.order,
-        subOrder: p.subOrder,
-        stepSlug: p.stepSlug,
-        pageSlug: slugById.get(p.pageId) ?? null,
-      })),
-    });
-    publicUrlByFunnel.set(funnelId, toPublicFunnelUrl(viewUrl, primaryHost));
+    const roleHosts = { LANDING: new Set<string>(), CHECKOUT: new Set<string>() };
+    for (const p of pages) {
+      const set = roleHosts[p.pageType as keyof typeof roleHosts];
+      for (const h of set ? hostsById.get(p.pageId) ?? [] : []) set.add(h);
+    }
+    hostsByFunnelRole.set(funnelId, { LANDING: [...roleHosts.LANDING], CHECKOUT: [...roleHosts.CHECKOUT] });
+    const viewPages = pages.map((p) => ({
+      pageType: p.pageType,
+      order: p.order,
+      subOrder: p.subOrder,
+      stepSlug: p.stepSlug,
+      pageSlug: slugById.get(p.pageId) ?? null,
+      hosts: hostsById.get(p.pageId) ?? [],
+    }));
+    publicUrlByFunnel.set(funnelId, buildFunnelViewUrl({ funnelId, pages: viewPages }));
+    hasEntryByFunnel.set(funnelId, funnelHasEntryPage(viewPages));
   }
 
   const windowStart = new Date(now.getTime() - DAY_MS);
@@ -147,6 +147,10 @@ export async function loadFunnelsListData(now: Date = new Date()): Promise<Funne
       convPct,
       conv: `${convPct.toFixed(2)}%`,
       publicUrl: publicUrlByFunnel.get(row.id) ?? null,
+      hasEntryPage: hasEntryByFunnel.get(row.id) ?? false,
+      tags: tagsByFunnel.get(row.id) ?? [],
+      landingHosts: hostsByFunnelRole.get(row.id)?.LANDING ?? [],
+      checkoutHosts: hostsByFunnelRole.get(row.id)?.CHECKOUT ?? [],
     };
   });
 
@@ -184,14 +188,6 @@ async function resolveViewUrl(
   pages: Array<{ pageType: string; order: number; subOrder: number; stepSlug: string | null; pageId: string }>,
 ): Promise<{ viewUrl: string | null; firstSiteUrl: string | null }> {
   const db = getTenantPrisma();
-  const primaryDomain = await safe(
-    db.domain.findFirst({
-      orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
-      select: { host: true },
-    }) as Promise<{ host: string } | null>,
-    null,
-  );
-
   const pageIds = pages.map((p) => p.pageId).filter(Boolean);
   const slugRows = pageIds.length === 0
     ? []
@@ -199,6 +195,7 @@ async function resolveViewUrl(
         db.page.findMany({ where: { id: { in: pageIds } }, select: { id: true, slug: true, type: true } }) as Promise<Array<{ id: string; slug: string; type: string }>>,
         [],
       );
+  const hostsById = pageIds.length === 0 ? new Map<string, string[]>() : await safe(loadPageHosts(pageIds), new Map<string, string[]>());
   const slugById = new Map<string, string>();
   const roleById = new Map<string, string>();
   for (const r of slugRows) {
@@ -206,19 +203,18 @@ async function resolveViewUrl(
     roleById.set(r.id, funnelRoleOf(r.type) ?? 'LANDING');
   }
 
-  const primaryHost = primaryDomain?.host ?? null;
   const viewUrl = buildFunnelViewUrl({
     funnelId,
-    primaryHost,
     pages: pages.map((p) => ({
       pageType: roleById.get(p.pageId) ?? 'LANDING',
       order: p.order,
       subOrder: p.subOrder,
       stepSlug: p.stepSlug,
       pageSlug: slugById.get(p.pageId) ?? null,
+      hosts: hostsById.get(p.pageId) ?? [],
     })),
   });
-  return { viewUrl, firstSiteUrl: primaryHost ? `https://${primaryHost}` : null };
+  return { viewUrl, firstSiteUrl: viewUrl ? new URL(viewUrl).origin : null };
 }
 
 // Funnel-role page types for the funnel's steps, resolved from each page's stored Page.type.

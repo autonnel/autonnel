@@ -1,9 +1,18 @@
 import type { PrismaClient, Prisma } from '@prisma/client';
 import { dbAll } from '@/lib/db';
+import { pageSnapshot } from '../../domain/page-snapshot';
+import { assertPagesUnlocked, PageLockedError } from '@/lib/pages/page-lock';
+import {
+  asSlugConflict,
+  createPageDomainRows,
+  syncPageDefaults,
+  syncPageDomainSlug,
+  writePageDomainRows,
+} from './page-domain-repository';
 import type {
   PageDashboardRepositoryPort,
-  PageDashboardRow,
-  PageDetailRow,
+  PageRowBase,
+  PageDetailBase,
   PageFunnelBinding,
   PageListQuery,
   CreatePageInput,
@@ -37,21 +46,33 @@ interface DetailSelectRow {
   meta: unknown;
   planContent: unknown;
   publishedAt: Date | null;
+  lockedAt: Date | null;
 }
 
-function toDetail(row: DetailSelectRow): PageDetailRow {
+function toDetail(row: DetailSelectRow): PageDetailBase {
   return { ...row };
+}
+
+function preferredDefault(pageId: string, domainId: string | null): Map<string, string> {
+  return domainId ? new Map([[pageId, domainId]]) : new Map();
 }
 
 export class PrismaPageDashboardRepository implements PageDashboardRepositoryPort {
   constructor(
     private readonly db: PrismaClient,
     private readonly tenantId: string,
-    private readonly invalidate: (tenantId: string, pageId: string, slug: string) => Promise<void>,
+    private readonly invalidate: (tenantId: string, pageId: string, slug: string, hosts: string[]) => Promise<void>,
+    private readonly invalidateTenant: (tenantId: string) => Promise<void>,
   ) {}
 
-  async list(query: PageListQuery): Promise<{ items: PageDashboardRow[]; total: number }> {
+  async list(query: PageListQuery): Promise<{ items: PageRowBase[]; total: number }> {
     const where: Prisma.PageWhereInput = {};
+    if (query.domainId === 'none') where.domains = { none: {} };
+    else if (query.domainId) where.domains = { some: { domainId: query.domainId } };
+    if (query.funnelId) {
+      const stepPageIds = await this.funnelStepPageIds(query.funnelId === 'none' ? undefined : query.funnelId);
+      where.id = query.funnelId === 'none' ? { notIn: stepPageIds } : { in: stepPageIds };
+    }
     if (query.type) where.type = query.type.toUpperCase();
     if (query.status) where.status = query.status.toUpperCase();
     const search = query.search?.trim();
@@ -79,11 +100,22 @@ export class PrismaPageDashboardRepository implements PageDashboardRepositoryPor
             editorType: true,
             createdAt: true,
             updatedAt: true,
+            lockedAt: true,
           },
         }),
       () => this.db.page.count({ where }),
     ]);
-    return { items: rows as PageDashboardRow[], total };
+    return { items: rows as PageRowBase[], total };
+  }
+
+  private async funnelStepPageIds(funnelId?: string): Promise<string[]> {
+    const funnels = await this.db.funnel.findMany({ where: funnelId ? { id: funnelId } : {}, select: { steps: true } });
+    const ids = new Set<string>();
+    for (const f of funnels) {
+      const steps = Array.isArray(f.steps) ? (f.steps as Array<{ pageId?: string }>) : [];
+      for (const s of steps) if (s?.pageId) ids.add(s.pageId);
+    }
+    return [...ids];
   }
 
   async funnelBindings(pageIds: string[]): Promise<PageFunnelBinding[]> {
@@ -104,17 +136,12 @@ export class PrismaPageDashboardRepository implements PageDashboardRepositoryPor
     return bindings;
   }
 
-  async findDetail(pageId: string): Promise<PageDetailRow | null> {
+  async findDetail(pageId: string): Promise<PageDetailBase | null> {
     const row = (await this.db.page.findFirst({ where: { id: pageId } })) as DetailSelectRow | null;
     return row ? toDetail(row) : null;
   }
 
-  async findBySlug(slug: string): Promise<PageDetailRow | null> {
-    const row = (await this.db.page.findFirst({ where: { slug } })) as DetailSelectRow | null;
-    return row ? toDetail(row) : null;
-  }
-
-  async create(input: CreatePageInput): Promise<PageDetailRow> {
+  async create(input: CreatePageInput): Promise<PageDetailBase> {
     const status = input.status ?? 'DRAFT';
     const data: Record<string, unknown> = {
       name: input.name,
@@ -127,18 +154,43 @@ export class PrismaPageDashboardRepository implements PageDashboardRepositoryPor
     if (input.draftData !== undefined) data.draftData = input.draftData;
     if (input.publishedData !== undefined) data.publishedData = input.publishedData;
     if (input.meta !== undefined) data.meta = input.meta;
+    if (input.settings !== undefined) {
+      data.draftSettings = input.settings;
+      data.settings = input.settings;
+    }
+    if (input.planContent !== undefined) data.planContent = input.planContent;
     if (status === 'PUBLISHED') {
       data.publishState = 'published';
       data.publishedAt = new Date();
     }
-    const row = await this.db.page.create({ data: data as never });
+    return this.createWithDomains(data, input.slug, input.domainIds ?? [], input.defaultDomainId ?? null);
+  }
+
+  private async createWithDomains(
+    data: Record<string, unknown>,
+    slug: string,
+    domainIds: string[],
+    defaultDomainId: string | null,
+  ): Promise<PageDetailBase> {
+    if (domainIds.length === 0) {
+      return toDetail((await this.db.page.create({ data: data as never })) as unknown as DetailSelectRow);
+    }
+    const row = await asSlugConflict(slug, () =>
+      this.db.$transaction(async (tx) => {
+        const created = await tx.page.create({ data: data as never });
+        await createPageDomainRows(tx, this.tenantId, created.id, slug, domainIds);
+        await syncPageDefaults(tx, [created.id], preferredDefault(created.id, defaultDomainId));
+        return created;
+      }),
+    );
     return toDetail(row as unknown as DetailSelectRow);
   }
 
-  async update(pageId: string, input: UpdatePageInput): Promise<PageDetailRow> {
+  async update(pageId: string, input: UpdatePageInput): Promise<PageDetailBase> {
     const current = await this.db.page.findFirst({ where: { id: pageId } });
     if (!current) throw new Error('Page not found');
     const row = current as unknown as DetailSelectRow;
+    if (row.lockedAt) throw new PageLockedError([pageId]);
     const data: Prisma.PageUncheckedUpdateInput = {};
     if (input.name !== undefined) data.name = input.name;
     if (input.slug !== undefined) data.slug = input.slug;
@@ -198,41 +250,62 @@ export class PrismaPageDashboardRepository implements PageDashboardRepositoryPor
       }
     }
 
-    await this.db.page.update({ where: { id: pageId }, data });
+    const slug = input.slug ?? row.slug;
+    const slugChanged = slug !== row.slug;
+    if (input.domainIds === undefined && input.defaultDomainId === undefined && !slugChanged) {
+      await this.db.page.update({ where: { id: pageId }, data });
+    } else {
+      await asSlugConflict(slug, () =>
+        this.db.$transaction(async (tx) => {
+          await tx.page.update({ where: { id: pageId }, data });
+          if (input.domainIds !== undefined) await writePageDomainRows(tx, this.tenantId, pageId, slug, input.domainIds);
+          else await syncPageDomainSlug(tx, pageId, slug);
+          await syncPageDefaults(tx, [pageId], preferredDefault(pageId, input.defaultDomainId ?? null));
+        }),
+      );
+    }
     const updated = await this.findDetail(pageId);
     if (!updated) throw new Error('Page not found after update');
     return updated;
   }
 
-  private copyData(source: PageDetailRow): Prisma.PageUncheckedUpdateInput {
+  private copyData(source: PageDetailBase): Prisma.PageUncheckedUpdateInput {
+    const snap = pageSnapshot(source);
+    const settings = (snap.settings ?? undefined) as Prisma.InputJsonValue | undefined;
     return {
-      draftData: (source.publishedData ?? source.draftData ?? undefined) as Prisma.InputJsonValue | undefined,
-      htmlContent: source.htmlContent,
-      draftHtml: source.draftHtml,
-      draftSettings: (source.draftSettings ?? undefined) as Prisma.InputJsonValue | undefined,
-      settings: (source.settings ?? undefined) as Prisma.InputJsonValue | undefined,
-      meta: (source.meta ?? { title: source.name }) as Prisma.InputJsonValue,
+      draftData: (snap.draftData ?? undefined) as Prisma.InputJsonValue | undefined,
+      htmlContent: snap.html,
+      draftHtml: snap.html,
+      draftSettings: settings,
+      settings,
+      meta: snap.meta as Prisma.InputJsonValue,
+      planContent: (snap.planContent ?? undefined) as Prisma.InputJsonValue | undefined,
     };
   }
 
-  async copyToNew(source: PageDetailRow, name: string, slug: string): Promise<PageDetailRow> {
-    const row = await this.db.page.create({
-      data: {
-        name,
-        slug,
-        type: source.type,
-        templateName: source.templateName,
-        editorType: source.editorType,
-        status: 'DRAFT',
-        ...this.copyData(source),
-      } as never,
-    });
-    return toDetail(row as unknown as DetailSelectRow);
+  async copyToNew(
+    source: PageDetailBase,
+    name: string,
+    slug: string,
+    domainIds: string[],
+    defaultDomainId: string | null,
+  ): Promise<PageDetailBase> {
+    const data = {
+      name,
+      slug,
+      type: source.type,
+      templateName: source.templateName,
+      editorType: source.editorType,
+      status: 'DRAFT',
+      ...this.copyData(source),
+    };
+    return this.createWithDomains(data, slug, domainIds, defaultDomainId);
   }
 
-  async copyOnto(source: PageDetailRow, targetPageId: string): Promise<PageDetailRow | null> {
+  async copyOnto(source: PageDetailBase, targetPageId: string): Promise<PageDetailBase | null> {
     const target = await this.db.page.findFirst({ where: { id: targetPageId } });
     if (!target) return null;
+    if ((target as { lockedAt?: Date | null }).lockedAt) throw new PageLockedError([targetPageId]);
     await this.db.page.update({
       where: { id: targetPageId },
       data: {
@@ -246,11 +319,16 @@ export class PrismaPageDashboardRepository implements PageDashboardRepositoryPor
   }
 
   async delete(pageId: string): Promise<boolean> {
+    await assertPagesUnlocked(this.db as never, [pageId]);
     const result = await this.db.page.deleteMany({ where: { id: pageId } });
     return result.count > 0;
   }
 
-  async invalidateCache(pageId: string, slug: string): Promise<void> {
-    await this.invalidate(this.tenantId, pageId, slug);
+  async invalidateCache(pageId: string, slug: string, hosts: string[]): Promise<void> {
+    await this.invalidate(this.tenantId, pageId, slug, hosts);
+  }
+
+  async invalidateTenantCaches(): Promise<void> {
+    await this.invalidateTenant(this.tenantId);
   }
 }

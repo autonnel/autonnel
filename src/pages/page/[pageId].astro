@@ -5,8 +5,18 @@ import PageEditor from '@/components/PageEditor';
 import { checkAuth } from '@/lib/auth/middleware';
 import { userHasFeature, FEATURES } from '@/lib/rbac';
 import { getTenantPrisma } from '@/modules/platform/infra/prisma-tenant-extension';
-import { getPaymentProviderEntryWithCredentials } from '@/lib/config/payment';
+import { getPaymentConfig, extractProductCurrencyFromPuckData, type PaymentConfigPublic } from '@/lib/storefront/storefront-data.loaders';
 import { migratePuckData } from '@/components/builder/migrate-keys';
+import { loadPageHosts } from '@/lib/storefront/sibling-hosts';
+import { safeLocalPath } from '@/composition/payment-request-context';
+import { makeAuthoring } from '@/composition/make-authoring';
+import { authoringDepsFromLocals } from '@/composition/authoring-runtime';
+import { getPolicyHooks } from '@/lib/plugins/registry';
+import { getCurrentTenantId } from '@/lib/tenant/context';
+import { LockedPageView } from '@/components/page-editor/LockedPageView';
+import { buildPreviewUrl } from '@/components/page-editor/preview-url';
+import { getBasePrisma } from '@/lib/db';
+import { auditHistoryHref } from '@/lib/audit/links';
 
 const auth = await checkAuth(Astro);
 if (!auth.authenticated || !auth.user) {
@@ -24,6 +34,12 @@ const page = await db.page.findFirst({ where: { id: pageId } });
 if (!page) {
   return Astro.redirect('/pages');
 }
+
+const canLockPage = await userHasFeature(auth.user.id, FEATURES.PAGES_LOCK);
+const historyHref = (await userHasFeature(auth.user.id, FEATURES.SETTINGS_AUDIT)) ? auditHistoryHref('page', page.id) : null;
+const lockedBy = page.lockedAt && page.lockedById
+  ? (await getBasePrisma().user.findUnique({ where: { id: page.lockedById }, select: { name: true, email: true } }))
+  : null;
 
 const editorPage = {
   ...page,
@@ -49,61 +65,30 @@ async function resolveFunnelCtaUrl(targetPageId: string): Promise<string | null>
   return null;
 }
 
+const storefrontHosts = (await loadPageHosts([page.id])).get(page.id) ?? [];
+const availableDomains = (await makeAuthoring(authoringDepsFromLocals(Astro.locals)).pageDashboard.listDomains().catch(() => []))
+  .map((d) => ({ id: d.id, host: d.host, isPrimary: d.isPrimary }));
+const attachedDomains = await db.pageDomain.findMany({
+  where: { pageId: page.id },
+  orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+  select: { domainId: true, isDefault: true },
+});
+const initialDomainIds = attachedDomains.map((r) => r.domainId);
+const initialDefaultDomainId = attachedDomains.find((r) => r.isDefault)?.domainId ?? null;
 const funnelCtaUrl = await resolveFunnelCtaUrl(page.id);
+const backHref = safeLocalPath(Astro.url.searchParams.get('from'), '/pages');
+
+const publishNotice = await Promise.resolve(getPolicyHooks().publishNotice?.({ id: getCurrentTenantId() }) ?? null).catch(() => null);
 
 const products: any[] = [];
 
-const paymentConfig: { paypal: any } = { paypal: null };
-const paypalEntry = await getPaymentProviderEntryWithCredentials('PAYPAL');
-if (paypalEntry && paypalEntry.isActive) {
-  const creds = (paypalEntry.credentials as Record<string, any>) || {};
-  const settings = (paypalEntry.settings as Record<string, any>) || {};
-  paymentConfig.paypal = {
-    clientId:
-      creds.clientId ||
-      creds.client_id ||
-      process.env.PAYPAL_APP_CLIENT_ID ||
-      import.meta.env.PAYPAL_APP_CLIENT_ID ||
-      '',
-    merchantId: creds.merchantIdInPayPal || '',
-    mode: creds.mode || settings.mode || 'sandbox',
-    currency: settings.currency || 'USD',
-    enableCardFields: settings.enableCardFields || false,
-  };
-}
-
-if (paymentConfig.paypal) {
-  const puckData = migratePuckData(page.draftData || page.publishedData) as any;
-
-  function scanComponents(content: any[]): string | null {
-    if (!Array.isArray(content)) return null;
-    for (const component of content) {
-      if (
-        component?.type === 'VariantSelector' &&
-        Array.isArray(component?.props?.selectedItems) &&
-        component.props.selectedItems.length > 0
-      ) {
-        const currency = component.props.selectedItems[0]?.currency;
-        if (currency) return currency;
-      }
-    }
-    return null;
-  }
-
-  let detectedCurrency: string | null = null;
-  if (puckData) {
-    detectedCurrency = scanComponents(puckData.content);
-    if (!detectedCurrency && puckData.zones) {
-      detectedCurrency = Object.values(puckData.zones).reduce<string | null>(
-        (found, zoneContent) => found || scanComponents(zoneContent as any[]),
-        null,
-      );
-    }
-  }
-
-  if (detectedCurrency) {
-    paymentConfig.paypal.currency = detectedCurrency;
-  }
+// The editor canvas shows the methods of the page's default domain; checkout is disabled here.
+const paymentDomainId = initialDefaultDomainId ?? initialDomainIds[0] ?? null;
+const paymentConfig: PaymentConfigPublic = { ...(await getPaymentConfig('CHECKOUT', paymentDomainId)), previewMode: true };
+const editorPuckData = paymentConfig.paypal ? migratePuckData(page.draftData || page.publishedData) : null;
+const detectedCurrency = editorPuckData ? extractProductCurrencyFromPuckData(editorPuckData) : null;
+if (paymentConfig.paypal && detectedCurrency) {
+  paymentConfig.paypal.currency = detectedCurrency;
 }
 
 const googleMapsApiKey =
@@ -117,6 +102,19 @@ const paypalSdkUrl = paymentConfig.paypal?.clientId
 ---
 
 <EditorLayout title={`Edit · ${page.name}`}>
+  {page.lockedAt ? (
+    <LockedPageView
+      client:load
+      pageId={page.id}
+      pageName={page.name}
+      lockedAt={page.lockedAt.toISOString()}
+      lockedBy={lockedBy ? lockedBy.name || lockedBy.email : null}
+      previewHref={buildPreviewUrl(page.slug, page.id)}
+      backHref={backHref}
+      canLock={canLockPage}
+    />
+  ) : (
+  <Fragment>
   {
     paymentConfig.paypal?.clientId && (
       <script is:inline src={paypalSdkUrl} data-sdk-integration-source="button-factory" />
@@ -150,5 +148,7 @@ const paypalSdkUrl = paymentConfig.paypal?.clientId
     window.__FUNNEL_NEXT_STEP_URL__ = funnelCtaUrlValue;
   </script>
 
-  <PageEditor client:only="react" page={editorPage} products={products} user={auth.user} />
+  <PageEditor client:only="react" canLockPage={canLockPage} historyHref={historyHref} page={editorPage} products={products} user={auth.user} backHref={backHref} storefrontHosts={storefrontHosts} availableDomains={availableDomains} initialDomainIds={initialDomainIds} initialDefaultDomainId={initialDefaultDomainId} publishNotice={publishNotice} />
+  </Fragment>
+  )}
 </EditorLayout>

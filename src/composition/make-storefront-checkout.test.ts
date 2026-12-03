@@ -18,7 +18,7 @@ const baseDeps = (kv: any, paymentsPort: any) => ({
   couponGuard: { assertRedeemable: vi.fn() } as any,
   couponRates: vi.fn(async () => null),
   market: { countryCode: 'US', currencyCode: 'USD' },
-  resolveMarket: () => ({ countryCode: 'US', currencyCode: 'USD' }),
+  resolveMarket: async () => ({ countryCode: 'US', currencyCode: 'USD' }),
   sessionTtlSeconds: 3600,
   maxPriceAgeMs: 300000,
 });
@@ -50,6 +50,27 @@ describe('deferred buyer placeholder country', () => {
     expect(snapshot.buyer.address.countryCode).toBe('DE');
   });
 
+  it('keeps the phone in the payment snapshot when the buyer also gave an email', async () => {
+    const store = new Map<string, string>([['session:default:sess-1', JSON.stringify(eurSession)]]);
+    const kv = { get: async (k: string) => store.get(k) ?? null, put: async (k: string, v: string) => void store.set(k, v), delete: vi.fn() };
+    const create = vi.fn(async () => ({ clientHandle: 'h' }));
+    const surface = makeStorefrontCheckout(baseDeps(kv, { create }));
+    await surface.submitCheckout.execute({
+      sessionId: 'sess-1',
+      buyer: {
+        fullName: 'Jan Kowalski',
+        email: 'jan@example.com',
+        phone: ' +48 600 100 200 ',
+        address: { line1: 'Main 1', city: 'Berlin', countryCode: 'DE', postalCode: '10115' },
+      },
+      captureMethod: 'automatic' as any,
+    });
+    const snapshot = (create.mock.calls[0] as any[])[4];
+    expect(snapshot.buyer.channel).toBe('email');
+    expect(snapshot.buyer.normalized).toBe('jan@example.com');
+    expect(snapshot.buyer.phone).toBe('+48 600 100 200');
+  });
+
   it('quotes a EUR session total in EUR', async () => {
     const store = new Map<string, string>([['session:default:sess-1', JSON.stringify(eurSession)]]);
     const kv = { get: async (k: string) => store.get(k) ?? null, put: vi.fn(), delete: vi.fn() };
@@ -78,7 +99,7 @@ describe('makeStorefrontCheckout', () => {
       couponGuard: { assertRedeemable: vi.fn() } as any,
       couponRates: vi.fn(async () => null),
       market: { countryCode: 'US', currencyCode: 'USD' },
-      resolveMarket: () => ({ countryCode: 'US', currencyCode: 'USD' }),
+      resolveMarket: async () => ({ countryCode: 'US', currencyCode: 'USD' }),
       sessionTtlSeconds: 3600,
       maxPriceAgeMs: 300000,
     });

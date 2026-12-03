@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { assembleCatalogReadPort, createCurrencyRatesReader } from "./make-commerce-gateway";
+import { assembleCatalogReadPort, createTenantCachedReader } from "./make-commerce-gateway";
 import { CatalogProductView, CatalogVariantView } from "@/modules/commerce-gateway/domain/catalog-projection";
 import { ExternalRef } from "@/modules/commerce-gateway/domain/value-objects/external-ref";
 import { Market } from "@/modules/commerce-gateway/domain/value-objects/market";
@@ -48,13 +48,13 @@ describe("assembleCatalogReadPort", () => {
   });
 });
 
-describe("createCurrencyRatesReader", () => {
+describe("createTenantCachedReader", () => {
   const rates = { baseCurrency: "USD", rates: { EUR: 0.9 } };
 
   it("caches rates per tenant for the TTL", async () => {
     let now = 0;
     const load = vi.fn(async () => rates);
-    const read = createCurrencyRatesReader(load, 60_000, () => now);
+    const read = createTenantCachedReader(load, 60_000, () => now);
     expect(await read("t1")).toEqual(rates);
     expect(await read("t1")).toEqual(rates);
     expect(load).toHaveBeenCalledTimes(1);
@@ -67,7 +67,7 @@ describe("createCurrencyRatesReader", () => {
 
   it("caches a null answer (backend without rates)", async () => {
     const load = vi.fn(async () => null);
-    const read = createCurrencyRatesReader(load, 60_000, () => 0);
+    const read = createTenantCachedReader(load, 60_000, () => 0);
     expect(await read("t1")).toBeNull();
     expect(await read("t1")).toBeNull();
     expect(load).toHaveBeenCalledTimes(1);
@@ -77,7 +77,7 @@ describe("createCurrencyRatesReader", () => {
     const load = vi.fn()
       .mockRejectedValueOnce(new Error("backend down"))
       .mockResolvedValueOnce(rates);
-    const read = createCurrencyRatesReader(load, 60_000, () => 0);
+    const read = createTenantCachedReader(load, 60_000, () => 0);
     await expect(read("t1")).rejects.toThrow("backend down");
     expect(await read("t1")).toEqual(rates);
     expect(load).toHaveBeenCalledTimes(2);
@@ -86,7 +86,7 @@ describe("createCurrencyRatesReader", () => {
   it("evicts expired entries of other tenants on lookup", async () => {
     let now = 0;
     const cache = new Map();
-    const read = createCurrencyRatesReader(async () => rates, 60_000, () => now, cache);
+    const read = createTenantCachedReader(async () => rates, 60_000, () => now, cache);
     await read("t1");
     await read("t2");
     now = 60_001;

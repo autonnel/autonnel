@@ -1,0 +1,51 @@
+---
+import { SearchableSelect } from '@/components/primitives/SearchableSelect';
+import { DOMAIN_PARAM, type DomainOption } from '@/lib/dashboard/domain-filter';
+
+interface Props {
+  options: DomainOption[];
+  selected: string | null;
+  // Renders its own GET form that carries every other current query param along.
+  standalone?: boolean;
+}
+
+const { options, selected, standalone = false } = Astro.props;
+const visible = options.length >= 2;
+const selectOptions = [{ value: '', label: 'All domains' }, ...options.map((o) => ({ value: o.host, label: o.host }))];
+const carried = standalone
+  ? [...Astro.url.searchParams.entries()].filter(([k]) => k !== DOMAIN_PARAM)
+  : [];
+---
+{visible && (
+  standalone ? (
+    <form method="get" action={Astro.url.pathname} class="inline-flex items-center">
+      {carried.map(([k, v]) => <input type="hidden" name={k} value={v} />)}
+      <SearchableSelect
+        client:load
+        name={DOMAIN_PARAM}
+        aria-label="Domain"
+        size="sm"
+        className="w-[200px]"
+        clearable={false}
+        submitOnChange
+        defaultValue={selected ?? ''}
+        options={selectOptions}
+      />
+    </form>
+  ) : (
+    <div class="flex flex-col gap-1">
+      <label class="text-[11.5px] uppercase tracking-[0.02em] text-ds-muted">Domain</label>
+      <SearchableSelect
+        client:load
+        name={DOMAIN_PARAM}
+        aria-label="Domain"
+        size="sm"
+        className="w-[200px]"
+        clearable={false}
+        submitOnChange
+        defaultValue={selected ?? ''}
+        options={selectOptions}
+      />
+    </div>
+  )
+)}

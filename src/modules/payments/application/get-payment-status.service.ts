@@ -26,6 +26,7 @@ export class GetPaymentStatusService {
     const intent = await this.deps.intentRepo.findBySaleRef(saleRef);
     if (!intent) return null;
     return {
+      provider: intent.provider,
       status: intent.status,
       capturedAmountMinor: intent.captureResult?.capturedAmount.amountMinor ?? null,
       currencyCode: intent.captureResult?.capturedAmount.currencyCode ?? intent.amount.currencyCode,

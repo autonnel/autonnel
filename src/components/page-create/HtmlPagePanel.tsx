@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
 import { Loader2, ArrowLeft } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { extractErrorMessage, slugifyName, randomSlugSuffix, applySlugSuffix, type PanelProps } from './shared';
+import { extractErrorMessage, slugifyName, randomSlugSuffix, applySlugSuffix, pageUrlHint, type PanelProps } from './shared';
+import DomainMultiSelect, { useCreateDomainSelection } from '@/components/pages/DomainMultiSelect';
 import { apiCall, ApiCallError } from '@/lib/api/client';
-import type { PageDetailDto } from '@/contracts/pages';
+import { PAGE_NAME_MAX, PAGE_SLUG_MAX, type PageDetailDto } from '@/contracts/pages';
 import { Input, dsFieldLabelClass, dsFieldHintClass } from '@/components/primitives';
 import { persistScriptsOn } from '@/components/grapesjs/canvasScripts';
 
@@ -45,6 +46,7 @@ export default function HtmlPagePanel({
   const [slugSuffix] = useState(() => randomSlugSuffix());
 
   const [fields, setFields] = useState<NewPageFields>({ name: '', slug: '', url: '' });
+  const domainSelection = useCreateDomainSelection();
 
   const createBlankHtmlPage = async (): Promise<PageDetailDto> => {
     try {
@@ -53,6 +55,8 @@ export default function HtmlPagePanel({
         slug: fields.slug,
         type: 'custom',
         editorType: 'HTML',
+        domainIds: domainSelection.requestValue,
+        defaultDomainId: domainSelection.defaultRequestValue,
       });
     } catch (err) {
       throw new Error(err instanceof ApiCallError ? err.message : 'Failed to create page');
@@ -181,7 +185,8 @@ export default function HtmlPagePanel({
           <Input
             id="html-page-name"
             type="text"
-            value={fields.name}
+value={fields.name}
+maxLength={PAGE_NAME_MAX}
             onChange={(e) => {
               const name = e.target.value;
               setFields({ ...fields, name, slug: applySlugSuffix(slugifyName(name), slugSuffix) });
@@ -199,6 +204,7 @@ export default function HtmlPagePanel({
             id="html-page-slug"
             type="text"
             value={fields.slug}
+            maxLength={PAGE_SLUG_MAX}
             onChange={(e) => {
               const val = e.target.value.toLowerCase();
               if (val === '/' || val === '') {
@@ -210,9 +216,20 @@ export default function HtmlPagePanel({
             placeholder="my-landing-page or / for homepage"
             required
           />
-          <span className={FIELD_HINT}>
-            {fields.slug === '/' ? 'Homepage (root)' : `URL: /${fields.slug || 'page-slug'}`}
-          </span>
+          <span className={FIELD_HINT}>{pageUrlHint(fields.slug, domainSelection.host)}</span>
+        </div>
+
+        <div className="flex flex-col gap-1.5">
+          <span className={FIELD_LABEL}>Domains</span>
+          <DomainMultiSelect
+            domains={domainSelection.domains}
+            loaded={domainSelection.loaded}
+            failed={domainSelection.failed}
+            value={domainSelection.selected}
+            onChange={domainSelection.setSelected}
+            defaultId={domainSelection.defaultId}
+            onDefaultChange={domainSelection.setDefaultId}
+          />
         </div>
 
         {importWarning && (

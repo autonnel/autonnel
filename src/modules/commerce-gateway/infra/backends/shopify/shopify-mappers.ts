@@ -12,6 +12,7 @@ export interface ShopifyVariantNode {
   inventoryQuantity?: number | null;
   inventoryPolicy?: string | null;
   inventoryItem?: { tracked?: boolean | null } | null;
+  image?: { url?: string | null } | null;
   contextualPricing?: {
     price?: { amount: string; currencyCode: string } | null;
     compareAtPrice?: { amount: string; currencyCode: string } | null;
@@ -73,6 +74,7 @@ export function mapVariant(node: ShopifyVariantNode, countryCode: string, now: D
     sku: node.sku ?? undefined,
     presentmentPrices: prices,
     inventory: InventorySnapshot.of(node.inventoryQuantity ?? null, resolvePolicy(node), now),
+    imageUrl: node.image?.url || undefined,
   });
 }
 

@@ -1,3 +1,4 @@
+import { withConfigAuditGroup } from '@/lib/config/config-audit';
 import { defineRoute, ApiError } from '@/lib/api/define-route';
 import { setConfig, deleteConfig } from '@/lib/config/get-config';
 import {
@@ -23,7 +24,7 @@ async function buildPayload(): Promise<BrowserRenderingWire> {
 
 export const GET = defineRoute('GET /api/settings/browser-rendering', { feature: 'SETTINGS_BROWSER_RENDERING' }, async () => buildPayload());
 
-export const PUT = defineRoute('PUT /api/settings/browser-rendering', { feature: 'SETTINGS_BROWSER_RENDERING' }, async ({ input }) => {
+export const PUT = defineRoute('PUT /api/settings/browser-rendering', { feature: 'SETTINGS_BROWSER_RENDERING' }, async ({ input }) => withConfigAuditGroup('Browser Rendering', async () => {
   if (input && 'accountId' in input) {
     const v = input.accountId;
     if (v === null || v === '') {
@@ -48,4 +49,4 @@ export const PUT = defineRoute('PUT /api/settings/browser-rendering', { feature:
   }
 
   return buildPayload();
-});
+}));

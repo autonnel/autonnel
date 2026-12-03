@@ -3,6 +3,7 @@ import { canonicalAdsPlatform } from '@/lib/config/ads-apps';
 import { metaCapability } from '../platforms/meta/capability';
 import { googleCapability } from '../platforms/google/capability';
 import { tiktokCapability } from '../platforms/tiktok/capability';
+import { advertiserIds } from '../platforms/tiktok/oauth.adapter';
 import type { OAuthTokenGrant } from '../../application/ports/outbound';
 
 const logger = createLogger('AdsOAuthRelay');
@@ -68,8 +69,8 @@ export function toGrant(platform: string, rawJson: string): OAuthTokenGrant {
     };
   }
 
-  // TIKTOK: mapping kept for contract symmetry with the relay doc; RELAY_PLATFORMS.TIKTOK.enabled
-  // is false today (see ads-apps.ts), so the authorize route never reaches this branch.
+  // TIKTOK: the Marketing API token (oauth2/access_token) has no refresh token; the relay passes
+  // advertiser_ids through so discovery works without the relay app's secret.
   const refreshToken = typeof body.refresh_token === 'string' ? body.refresh_token : accessToken;
-  return { accessToken, refreshToken, expiresInSec, grantedScopes };
+  return { accessToken, refreshToken, expiresInSec, grantedScopes, accountIds: advertiserIds(body.advertiser_ids) };
 }

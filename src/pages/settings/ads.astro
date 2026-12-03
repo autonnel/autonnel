@@ -4,26 +4,35 @@ import { checkAuth } from '@/lib/auth/middleware';
 import { userHasFeature, FEATURES } from '@/lib/rbac';
 import AdsAppsPanel from '@/components/settings/AdsAppsPanel';
 import { buildPayload } from '@/pages/api/settings/ads';
+import { adsOAuthResultMessage } from '@/lib/dashboard/ads-oauth';
 
 const auth = await checkAuth(Astro);
 if (!auth.authenticated || !auth.user) {
   return Astro.redirect('/login');
 }
 
-const [hasSettings, canAds] = await Promise.all([
-  userHasFeature(auth.user.id, FEATURES.SETTINGS),
-  userHasFeature(auth.user.id, FEATURES.SETTINGS_ADS),
-]);
-
-if (!hasSettings && !canAds) {
+if (!(await userHasFeature(auth.user.id, FEATURES.SETTINGS_ADS))) {
   return Astro.redirect('/');
 }
 
 const initial = await buildPayload();
+const oauthResult = adsOAuthResultMessage(Astro.url.searchParams);
 ---
 
 <DashboardLayout title="Ads" activeNav="settings.ads">
   <div class="flex flex-col gap-6">
+    {oauthResult && (
+      <div
+        role="status"
+        data-ads-oauth-result={oauthResult.tone}
+        class:list={[
+          'rounded-[8px] border px-4 py-2.5 text-[13px]',
+          oauthResult.tone === 'ok' ? 'bg-ds-okBg border-ds-okBorder text-ds-okText' : 'bg-ds-badBg border-ds-badBorder text-ds-badText',
+        ]}
+      >
+        {oauthResult.text}
+      </div>
+    )}
     <p class="text-[12.5px] text-ds-muted max-w-[720px]">
       Register OAuth apps for the ad platforms you use, then connect an ad account per platform.
       Client secrets and developer tokens are never sent back to the browser.

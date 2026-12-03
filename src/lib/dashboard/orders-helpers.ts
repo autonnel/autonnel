@@ -1,3 +1,10 @@
+import { parseTagsParam } from '@/lib/funnels/tags';
+import {
+  normalizeDomainFilter,
+  type OrderListFilters,
+  type OrderStatusKey as ReadModelOrderStatusKey,
+} from '@/modules/order-fulfillment/application/order-dashboard-read-model';
+
 
 export type OrderStatusKey =
   | 'PENDING'
@@ -172,6 +179,56 @@ export function aggregateEmailKpi(input: AggregateEmailsInput): EmailKpi {
   };
 }
 
+const ORDER_STATUS_KEYS: ReadModelOrderStatusKey[] = [
+  'PENDING',
+  'PAID',
+  'SHIPPED',
+  'DELIVERED',
+  'PARTIALLY_REFUNDED',
+  'REFUNDED',
+];
+
+// Shared by the orders list page, its CSV export and GET /api/order so all three read the same
+// query params: q (or search), status (repeatable), from/to (or dateFrom/dateTo), domain, payment.
+export function parseOrderListFilters(params: URLSearchParams): OrderListFilters {
+  const filters: OrderListFilters = {};
+  const status = params
+    .getAll('status')
+    .filter((s): s is ReadModelOrderStatusKey => ORDER_STATUS_KEYS.includes(s as ReadModelOrderStatusKey));
+  if (status.length > 0) filters.status = status;
+  const search = (params.get('q') || params.get('search') || '').trim();
+  if (search) filters.search = search;
+  const from = params.get('from') || params.get('dateFrom');
+  if (from) filters.dateFrom = from;
+  const to = params.get('to') || params.get('dateTo');
+  if (to) filters.dateTo = to;
+  const domain = normalizeDomainFilter(params.get('domain'));
+  if (domain) filters.domain = domain;
+  const payment = (params.get('payment') ?? '').trim();
+  if (payment) filters.paymentProvider = payment;
+  const tags = parseTagsParam(params.get('tags'));
+  if (tags.length > 0) filters.tags = tags;
+  return filters;
+}
+
+export function orderListFilterParams(filters: OrderListFilters): URLSearchParams {
+  const params = new URLSearchParams();
+  if (filters.search) params.set('q', filters.search);
+  for (const s of filters.status ?? []) params.append('status', s);
+  if (filters.dateFrom) params.set('from', filters.dateFrom);
+  if (filters.dateTo) params.set('to', filters.dateTo);
+  if (filters.domain) params.set('domain', filters.domain);
+  if (filters.paymentProvider) params.set('payment', filters.paymentProvider);
+  if (filters.tags?.length) params.set('tags', filters.tags.join(','));
+  return params;
+}
+
+export function orderExportHref(filters: OrderListFilters): string {
+  const params = orderListFilterParams(filters);
+  params.set('format', 'csv');
+  return `/api/order/export?${params.toString()}`;
+}
+
 export interface OrderRowFilter {
   status?: string[];
   dateFrom?: Date | null;
@@ -266,4 +323,36 @@ export function summarizeMetadata(metadata: unknown): string {
   const json = typeof metadata === 'string' ? metadata : JSON.stringify(metadata);
   if (!json || json === '{}' || json === 'null') return '';
   return json.length > 120 ? `${json.slice(0, 120)}…` : json;
+}
+
+function addressPart(source: Record<string, unknown>, key: string): string {
+  const value = source[key];
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function countryName(code: string): string {
+  if (!/^[A-Z]{2}$/i.test(code)) return code;
+  try {
+    const name = new Intl.DisplayNames(['en'], { type: 'region' }).of(code.toUpperCase());
+    return name && name !== code.toUpperCase() ? `${name} (${code.toUpperCase()})` : code.toUpperCase();
+  } catch {
+    return code.toUpperCase();
+  }
+}
+
+export function formatShippingAddress(address: Record<string, unknown> | null | undefined): string[] {
+  if (!address || typeof address !== 'object') return [];
+  const line1 = addressPart(address, 'line1');
+  const line2 = addressPart(address, 'line2');
+  const city = addressPart(address, 'city');
+  const region = addressPart(address, 'region');
+  const postalCode = addressPart(address, 'postalCode');
+  const countryCode = addressPart(address, 'countryCode');
+  const locality = [postalCode, city].filter(Boolean).join(' ');
+  return [
+    line1,
+    line2,
+    [locality, region].filter(Boolean).join(', '),
+    countryCode ? countryName(countryCode) : '',
+  ].filter(Boolean);
 }

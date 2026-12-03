@@ -36,8 +36,9 @@ export class ProcessOneClickUpsellService {
     const capturedTotal = line.lineTotal();
     const saleRef = this.deps.newSaleId();
 
-    const snapshot = buildCheckoutSnapshot({ lines: [line], buyer, sessionId: session.sessionId, funnelId: session.snapshotRef.funnelId });
-    const { clientHandle } = await this.deps.payments.createIntent(saleRef, capturedTotal, 'automatic', undefined, snapshot);
+    const snapshot = buildCheckoutSnapshot({ lines: [line], buyer, sessionId: session.sessionId, funnelId: session.snapshotRef.attributedFunnelId });
+    // The returned handle is confirmed client-side by Stripe Elements.
+    const { clientHandle } = await this.deps.payments.createIntent(saleRef, capturedTotal, 'automatic', 'STRIPE', snapshot, { skipCheckoutGuard: true });
 
     await this.deps.publisher.publish([
       saleEvents.checkoutSubmitted({

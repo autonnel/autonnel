@@ -36,6 +36,23 @@ function fakePrisma() {
 }
 
 describe('PrismaPaymentIntentRepository', () => {
+  it('persists and rehydrates the account and binding snapshot', async () => {
+    const prisma = fakePrisma();
+    const repo = new PrismaPaymentIntentRepository(prisma as any);
+    const intent = PaymentIntent.create({ id: 'int_acc', saleRef: SaleRef.of('sale_acc'), provider: 'PHOTONPAY', amount: Money.of(100, 'USD'), captureMethod: CaptureMethod.AUTOMATIC, accountId: 'acc_1', bindingSettings: { siteId: 'S1' } });
+    await repo.save(intent);
+    expect(prisma.rows.get('int_acc')).toMatchObject({ accountId: 'acc_1', bindingSettings: { siteId: 'S1' } });
+    const loaded = await repo.findById('int_acc');
+    expect(loaded?.accountId).toBe('acc_1');
+    expect(loaded?.bindingSettings).toEqual({ siteId: 'S1' });
+
+    const legacy = PaymentIntent.create({ id: 'int_old', saleRef: SaleRef.of('sale_old'), provider: 'STRIPE', amount: Money.of(100, 'USD'), captureMethod: CaptureMethod.AUTOMATIC });
+    await repo.save(legacy);
+    const loadedLegacy = await repo.findById('int_old');
+    expect(loadedLegacy?.accountId).toBeNull();
+    expect(loadedLegacy?.bindingSettings).toBeNull();
+  });
+
   it('saves and rehydrates a captured intent with its CaptureResult and refunds', async () => {
     const prisma = fakePrisma();
     const repo = new PrismaPaymentIntentRepository(prisma as any);

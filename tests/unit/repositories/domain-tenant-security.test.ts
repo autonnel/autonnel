@@ -13,7 +13,11 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@/lib/db', () => ({
   prisma: { domain: mocks.domain },
-  getBasePrisma: () => ({ domain: mocks.domain }),
+  getBasePrisma: () => ({
+    domain: mocks.domain,
+    pageDomain: { findMany: async () => [] },
+    page: { findMany: async () => [] },
+  }),
 }));
 
 vi.mock('@/lib/tenant/context', () => ({

@@ -25,6 +25,9 @@ export interface CreatePaymentIntentProps {
   captureMethod: CaptureMethod;
   // Opaque blob owned by the checkout/handoff/order contexts; payments never reads it.
   checkoutSnapshot?: unknown;
+  accountId?: string | null;
+  // Binding settings of the domain at creation; later operations never read the current binding.
+  bindingSettings?: Record<string, string> | null;
 }
 
 const sm = new PaymentIntentStateMachine();
@@ -46,6 +49,8 @@ export class PaymentIntent {
     private _captureDeferred: boolean,
     private _handoffDeferred: boolean,
     private _vaultRef: string | undefined,
+    public readonly accountId: string | null,
+    public readonly bindingSettings: Record<string, string> | null,
   ) {}
 
   static create(props: CreatePaymentIntentProps): PaymentIntent {
@@ -53,7 +58,7 @@ export class PaymentIntent {
     return new PaymentIntent(
       props.id, props.saleRef, props.provider, props.amount, props.captureMethod,
       PaymentIntentStatus.REQUIRES_PAYMENT, undefined, undefined, [], props.checkoutSnapshot,
-      undefined, undefined, false, false, undefined,
+      undefined, undefined, false, false, undefined, props.accountId ?? null, props.bindingSettings ?? null,
     );
   }
 
@@ -61,11 +66,13 @@ export class PaymentIntent {
     id: string; saleRef: SaleRef; provider: PspSlug; amount: Money; captureMethod: CaptureMethod;
     status: PaymentIntentStatus; providerRef?: ProviderRef; captureResult?: CaptureResult; refundRecords: RefundRecord[];
     checkoutSnapshot?: unknown; stripeCustomerId?: string; stripePaymentMethodId?: string; captureDeferred?: boolean; handoffDeferred?: boolean; vaultRef?: string;
+    accountId?: string | null; bindingSettings?: Record<string, string> | null;
   }): PaymentIntent {
     return new PaymentIntent(
       args.id, args.saleRef, args.provider, args.amount, args.captureMethod,
       args.status, args.providerRef, args.captureResult, args.refundRecords, args.checkoutSnapshot,
       args.stripeCustomerId, args.stripePaymentMethodId, args.captureDeferred ?? false, args.handoffDeferred ?? false, args.vaultRef,
+      args.accountId ?? null, args.bindingSettings ?? null,
     );
   }
 

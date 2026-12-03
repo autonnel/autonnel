@@ -29,12 +29,14 @@ export interface OrderRow {
   trackingUrl: string | null;
   refunds: unknown;
   backendOrderRef: string | null;
+  backendOrderNumber: string | null;
   attribution: unknown;
   note: string | null;
   contactChannel: string | null;
   contactNormalized: string | null;
   hashedIdentity: string | null;
   address: unknown;
+  paymentProvider: string | null;
 }
 
 interface LineJson {
@@ -77,12 +79,14 @@ export function toPrisma(order: Order, tenantId: string): OrderRow {
       amountMinor: r.amount.amountMinor,
     })),
     backendOrderRef: order.backendOrderRef?.value ?? null,
+    backendOrderNumber: order.backendOrderNumber,
     attribution: order.attribution ?? null,
     note: order.note,
     contactChannel: order.contact?.channel ?? null,
     contactNormalized: order.contact?.normalized ?? null,
     hashedIdentity: order.contact?.hashedIdentity ?? null,
     address: order.contact?.address ?? null,
+    paymentProvider: order.paymentProvider,
   };
 }
 
@@ -130,7 +134,9 @@ export function toDomain(row: OrderRow): Order {
           })
         : undefined,
     backendOrderRef: row.backendOrderRef ? BackendOrderRef.of(row.backendOrderRef) : undefined,
+    backendOrderNumber: row.backendOrderNumber ?? null,
     attribution: (row.attribution as Order["attribution"]) ?? undefined,
     note: row.note ?? null,
+    paymentProvider: row.paymentProvider ?? null,
   });
 }

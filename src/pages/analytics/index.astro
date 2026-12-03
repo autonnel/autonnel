@@ -1,5 +1,6 @@
 ---
 import DashboardLayout from '@/layouts/DashboardLayout.astro';
+import { RangeFormFields, WINDOW_PRESETS } from '@/components/analytics/RangeFields';
 import { checkAuth } from '@/lib/auth/middleware';
 import { userHasFeature, FEATURES } from '@/lib/rbac';
 import {
@@ -16,6 +17,7 @@ import {
   statusBadgeClasses,
   resolveAnalyticsWindow,
   trafficSourceLabel,
+  parseClickIdOnly,
 } from '@/lib/dashboard/analytics-helpers';
 import {
   computeDelta,
@@ -24,10 +26,14 @@ import {
 import { TIMEZONE_OPTIONS } from '@/lib/constants/timezone';
 import { getSiteTimezone } from '@/lib/config/keys';
 import { cn } from '@/lib/utils';
-import { dsSelectClass, dsFieldClass } from '@/components/primitives/field-styles';
+import { SearchableSelect } from '@/components/primitives/SearchableSelect';
+import { dsSelectClass } from '@/components/primitives/field-styles';
 import Stat from '@/components/primitives/ds/Stat';
 import { AnalystPanelLauncher } from '@/components/analytics';
-import AnalyticsTabs from '@/components/analytics/AnalyticsTabs.astro';
+import DomainFilter from '@/components/analytics/DomainFilter.astro';
+import ClickIdFilter from '@/components/analytics/ClickIdFilter.astro';
+import { loadDomainFilter } from '@/lib/dashboard/domain-filter-data';
+import { formatCurrencyAmounts } from '@/lib/dashboard/currency-totals';
 
 const auth = await checkAuth(Astro);
 if (!auth.authenticated || !auth.user) {
@@ -42,6 +48,10 @@ if (!hasAccess) {
 const url = new URL(Astro.request.url);
 const funnelId = url.searchParams.get('funnel') || '';
 const sourceFilter = (url.searchParams.get('source') || '').trim().toUpperCase();
+const clickIdOnly = parseClickIdOnly(url.searchParams);
+const domainFilter = await loadDomainFilter(url);
+const domainScope = domainFilter.scope;
+const host = domainScope?.host ?? null;
 
 const now = new Date();
 const siteTimezone = await getSiteTimezone().catch(() => undefined);
@@ -55,28 +65,31 @@ const timeWindow = resolveAnalyticsWindow({
 
 // Traffic sources stay unfiltered: they both populate the Source dropdown and get narrowed below.
 const [funnelOptions, trafficSources, sourceVisitorIds] = await Promise.all([
-  loadFunnelOptions().catch(() => []),
-  loadTrafficSources({ funnelId: funnelId || null, window: timeWindow }).catch(() => []),
+  loadFunnelOptions(domainScope ? { funnelIds: domainScope.funnelIds, keep: funnelId } : null).catch(() => []),
+  loadTrafficSources({ funnelId: funnelId || null, window: timeWindow, host, clickIdOnly }).catch(() => []),
   sourceFilter
     ? loadSourceVisitorIds({
         funnelId: funnelId || null,
         source: sourceFilter,
         start: timeWindow.prevStart,
         end: timeWindow.end,
+        host,
+        clickIdOnly,
       }).catch(() => [] as string[])
     : Promise.resolve(null),
 ]);
 
 const [kpi, steps, methodStats] = await Promise.all([
-  loadAnalyticsKpi({ funnelId: funnelId || null, window: timeWindow, visitorIds: sourceVisitorIds }).catch(() => ({
+  loadAnalyticsKpi({ funnelId: funnelId || null, window: timeWindow, visitorIds: sourceVisitorIds, host, clickIdOnly }).catch(() => ({
     visits24h: 0, visitsPrev24h: 0,
     conversionRate24h: 0, conversionRatePrev24h: 0,
     orders24h: 0, ordersPrev24h: 0,
     revenue24h: 0, revenuePrev24h: 0,
     visitsSparkline: [], ordersSparkline: [], revenueSparkline: [],
+    revenueCurrency: null, revenueOtherCurrencies: [],
   })),
-  loadFunnelSteps({ funnelId: funnelId || null, window: timeWindow, visitorIds: sourceVisitorIds }).catch(() => []),
-  loadMethodStats({ funnelId: funnelId || null, window: timeWindow, visitorIds: sourceVisitorIds }).catch(() => []),
+  loadFunnelSteps({ funnelId: funnelId || null, window: timeWindow, visitorIds: sourceVisitorIds, host, clickIdOnly }).catch(() => []),
+  loadMethodStats({ funnelId: funnelId || null, window: timeWindow, visitorIds: sourceVisitorIds, host, clickIdOnly }).catch(() => []),
 ]);
 
 const sourceOptions = trafficSources.map((t) => ({ value: t.source, label: t.label }));
@@ -99,12 +112,18 @@ const selectedFunnelName = funnelId
   ? (funnelOptions.find((f) => f.id === funnelId)?.name || 'Unknown funnel')
   : 'All funnels';
 
+const revenueCurrency = kpi.revenueCurrency ?? 'USD';
+const revenueOthers = kpi.revenueOtherCurrencies;
+const revenueLabel = revenueOthers.length > 0
+  ? `Revenue (${timeWindow.shortLabel}) · ${revenueCurrency}`
+  : `Revenue (${timeWindow.shortLabel})`;
+
 const maxStepCount = steps.reduce((m, s) => Math.max(m, s.count), 0) || 1;
 ---
 
 <DashboardLayout
   title="Analytics"
-  activeNav="analytics"
+  activeNav="analytics.overview"
 >
   <AnalystPanelLauncher
     slot="header-actions"
@@ -113,7 +132,6 @@ const maxStepCount = steps.reduce((m, s) => Math.max(m, s.count), 0) || 1;
     funnelName={funnelId ? selectedFunnelName : undefined}
   />
   <div class="grid grid-cols-12 gap-5">
-    <AnalyticsTabs active="overview" query={url.search} />
     <div class="col-span-12 bg-ds-card border border-ds-line rounded-[10px] shadow-[0_1px_2px_rgba(17,24,39,.04)] px-6 py-5">
       <div class="grid grid-cols-1 md:grid-cols-4 gap-6">
         <Stat
@@ -142,31 +160,37 @@ const maxStepCount = steps.reduce((m, s) => Math.max(m, s.count), 0) || 1;
         />
         <Stat
           client:load
-          label={`Revenue (${timeWindow.shortLabel})`}
-          value={formatMoney(kpi.revenue24h)}
+          label={revenueLabel}
+          value={formatMoney(kpi.revenue24h, revenueCurrency)}
           delta={{ ...revenueDelta, context: 'vs previous period' }}
           sparkline={kpi.revenueSparkline}
           sparklineColor="#16A34A"
         />
+        {revenueOthers.length > 0 && (
+          <div class="md:col-span-4 -mt-3 text-[11.5px] text-ds-muted md:text-right">
+            Also {formatCurrencyAmounts(revenueOthers, formatMoney)}, not converted
+          </div>
+        )}
       </div>
     </div>
 
     <div class="col-span-12 bg-ds-card border border-ds-line rounded-[10px] shadow-[0_1px_2px_rgba(17,24,39,.04)] px-6 py-4">
       <form method="get" action="/analytics" class="flex items-end justify-between gap-4 flex-wrap">
-        <input type="hidden" name="range" id="af-range" value={presetRange} />
         <div class="flex items-end gap-3 flex-wrap">
+          <DomainFilter options={domainFilter.options} selected={host} />
           <div class="flex flex-col gap-1">
             <label class="text-[11.5px] uppercase tracking-[0.02em] text-ds-muted">Funnel</label>
-            <select
+            <SearchableSelect
+              client:load
               name="funnel"
-              onchange="this.form.submit()"
-              class={cn(dsSelectClass, "h-8 min-w-[180px]")}
-            >
-              <option value="">All funnels</option>
-              {funnelOptions.map((f) => (
-                <option value={f.id} selected={funnelId === f.id}>{f.name}</option>
-              ))}
-            </select>
+              aria-label="Funnel"
+              size="sm"
+              className="w-[220px]"
+              clearable={false}
+              submitOnChange
+              defaultValue={funnelId ?? ''}
+              options={[{ value: '', label: 'All funnels' }, ...funnelOptions.map((f) => ({ value: f.id, label: f.name }))]}
+            />
           </div>
           <div class="flex flex-col gap-1">
             <label class="text-[11.5px] uppercase tracking-[0.02em] text-ds-muted">Source</label>
@@ -181,38 +205,15 @@ const maxStepCount = steps.reduce((m, s) => Math.max(m, s.count), 0) || 1;
               ))}
             </select>
           </div>
-          <div class="flex flex-col gap-1">
-            <label class="text-[11.5px] uppercase tracking-[0.02em] text-ds-muted">Quick range</label>
-            <div class="inline-flex rounded-[7px] border border-ds-line overflow-hidden h-8">
-              {(['24h', '7d', '30d'] as const).map((r, i) => (
-                <button
-                  type="button"
-                  data-range={r}
-                  class={cn(
-                    "af-preset px-3 text-[12.5px] font-medium",
-                    i > 0 && "border-l border-ds-line",
-                    timeWindow.range === r ? "bg-ds-ink text-ds-card" : "bg-ds-card text-ds-slate hover:bg-[#F9FAFB]",
-                  )}
-                >{r}</button>
-              ))}
-            </div>
-          </div>
-          <div class="flex flex-col gap-1">
-            <label class="text-[11.5px] uppercase tracking-[0.02em] text-ds-muted">From</label>
-            <input type="date" name="start" id="af-start" value={customStart} class={cn(dsFieldClass, "h-8 w-[150px]")} />
-          </div>
-          <div class="flex flex-col gap-1">
-            <label class="text-[11.5px] uppercase tracking-[0.02em] text-ds-muted">To</label>
-            <input type="date" name="end" id="af-end" value={customEnd} class={cn(dsFieldClass, "h-8 w-[150px]")} />
-          </div>
-          <div class="flex flex-col gap-1">
-            <label class="text-[11.5px] uppercase tracking-[0.02em] text-ds-muted">Timezone</label>
-            <select name="tz" onchange="this.form.submit()" class={cn(dsSelectClass, "h-8 min-w-[110px]")}>
-              {TIMEZONE_OPTIONS.map((o) => (
-                <option value={o.value} selected={timeWindow.tz === o.value}>{o.label}</option>
-              ))}
-            </select>
-          </div>
+          <RangeFormFields
+            client:load
+            presets={WINDOW_PRESETS}
+            range={presetRange}
+            start={customStart}
+            end={customEnd}
+            timezone={{ value: timeWindow.tz, options: TIMEZONE_OPTIONS }}
+          />
+          <ClickIdFilter checked={clickIdOnly} />
           <button
             type="submit"
             class="inline-flex items-center justify-center font-medium rounded-[7px] h-8 px-4 text-[13px] bg-ds-ink border border-ds-ink text-ds-card hover:bg-[#1F2937]"
@@ -223,7 +224,7 @@ const maxStepCount = steps.reduce((m, s) => Math.max(m, s.count), 0) || 1;
         <div class="text-right">
           <div class="text-[12.5px] text-ds-muted">Showing</div>
           <div class="text-[14px] font-semibold text-ds-ink mt-0.5">
-            {selectedFunnelName}{sourceFilter && ` · ${selectedSourceLabel}`} · {timeWindow.label}
+            {host && `${host} · `}{selectedFunnelName}{sourceFilter && ` · ${selectedSourceLabel}`}{clickIdOnly && ' · Click ID & non-DC only'} · {timeWindow.label}
           </div>
         </div>
       </form>
@@ -237,12 +238,14 @@ const maxStepCount = steps.reduce((m, s) => Math.max(m, s.count), 0) || 1;
             Per-step page views and custom events · {timeWindow.label}
           </div>
         </div>
-        <a
-          href={funnelId ? `/funnel/${funnelId}/analytics` : '/funnels'}
-          class="inline-flex items-center justify-center font-medium rounded-[6px] h-7 px-3 text-[12px] bg-ds-card border border-ds-line text-ds-ink hover:bg-[#F9FAFB] no-underline"
-        >
-          {funnelId ? 'Detailed view' : 'Choose funnel'}
-        </a>
+        {funnelId && (
+          <a
+            href={`/funnel/${funnelId}/analytics`}
+            class="inline-flex items-center justify-center font-medium rounded-[6px] h-7 px-3 text-[12px] bg-ds-card border border-ds-line text-ds-ink hover:bg-[#F9FAFB] no-underline"
+          >
+            Detailed view
+          </a>
+        )}
       </div>
       {steps.length === 0 ? (
         <div class="px-6 py-12 text-center text-[13px] text-ds-muted">No funnel data yet.</div>
@@ -365,7 +368,7 @@ const maxStepCount = steps.reduce((m, s) => Math.max(m, s.count), 0) || 1;
                     </td>
                     <td class="px-4 py-3 text-[13.5px] text-ds-ink border-b border-[#F3F4F6] text-right font-ds-mono tabular">{formatNumber(t.visits)}</td>
                     <td class="px-4 py-3 text-[13.5px] text-ds-ink border-b border-[#F3F4F6] text-right font-ds-mono tabular">{formatNumber(t.orders)}</td>
-                    <td class="px-4 py-3 text-[13.5px] text-ds-ink border-b border-[#F3F4F6] text-right font-ds-mono tabular">{formatMoney(t.revenue)}</td>
+                    <td class="px-4 py-3 text-[13.5px] text-ds-ink border-b border-[#F3F4F6] text-right font-ds-mono tabular">{t.revenue.length > 0 ? formatCurrencyAmounts(t.revenue, formatMoney) : formatMoney(0)}</td>
                     <td class="px-4 py-3 text-[12.5px] text-ds-slate border-b border-[#F3F4F6] text-right font-ds-mono tabular">{formatPercent(cvr, 1)}</td>
                   </tr>
                 );
@@ -377,20 +380,4 @@ const maxStepCount = steps.reduce((m, s) => Math.max(m, s.count), 0) || 1;
     </div>
   </div>
 
-  <script>
-    document.querySelectorAll('.af-preset').forEach((el) => {
-      el.addEventListener('click', () => {
-        const btn = el as HTMLElement;
-        const form = btn.closest('form') as HTMLFormElement | null;
-        if (!form) return;
-        const start = form.querySelector('#af-start') as HTMLInputElement | null;
-        const end = form.querySelector('#af-end') as HTMLInputElement | null;
-        const range = form.querySelector('#af-range') as HTMLInputElement | null;
-        if (start) start.value = '';
-        if (end) end.value = '';
-        if (range) range.value = btn.dataset.range || '';
-        form.submit();
-      });
-    });
-  </script>
 </DashboardLayout>

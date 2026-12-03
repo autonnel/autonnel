@@ -4,6 +4,8 @@ import { getTenantPrisma } from '@/modules/platform/infra/prisma-tenant-extensio
 import { dbAll } from '@/lib/db';
 import {
   aggregateMarketingKpi,
+  adAuthMode,
+  type AdAuthMode,
   type MarketingKpi,
   type BindingFunnelGroup,
 } from './marketing-helpers';
@@ -21,9 +23,10 @@ async function listConnections() {
 export interface AdPlatformCard {
   id: string;
   name: string;
+  accountId: string;
   platform: string;
   isActive: boolean;
-  credentials: Record<string, unknown>;
+  authMode: AdAuthMode;
   createdAt: Date;
   updatedAt: Date;
   bindingCount: number;
@@ -43,10 +46,11 @@ export async function loadAdPlatformCards(): Promise<AdPlatformCard[]> {
   const connections = await listConnections();
   return connections.map((c) => ({
     id: c.id,
-    name: c.externalAccountId,
+    name: c.displayName ?? c.externalAccountId,
+    accountId: c.externalAccountId,
     platform: c.platform,
     isActive: c.status === 'ACTIVE',
-    credentials: {},
+    authMode: adAuthMode(c.accessTokenExpiresAt),
     createdAt: new Date(0),
     updatedAt: new Date(0),
     bindingCount: 0,
@@ -144,26 +148,47 @@ export async function loadPostbacks(opts: {
     const connections = connectionIds.length
       ? await db.adAccountConnection.findMany({ where: { id: { in: connectionIds } } })
       : [];
-    const connById = new Map<string, { id: string; externalAccountId: string; platform: string }>(
+    const connById = new Map<string, { id: string; name: string; platform: string }>(
       connections.map((c) => [
         c.id as string,
-        { id: c.id as string, externalAccountId: c.externalAccountId as string, platform: c.platform as string },
+        {
+          id: c.id as string,
+          name: (c.displayName as string | null) ?? (c.externalAccountId as string),
+          platform: c.platform as string,
+        },
       ]),
     );
+
+    const parsedById = new Map(
+      records.map((r) => {
+        const snapshot = (r.eventSnapshot ?? {}) as PostbackEventSnapshot;
+        return [r.id, { snapshot, parsed: parseEventId(snapshot.eventId ?? r.eventId) }] as const;
+      }),
+    );
+    const saleRefs = Array.from(
+      new Set(Array.from(parsedById.values(), (v) => v.parsed.saleId).filter((v): v is string => !!v)),
+    );
+    const orders = saleRefs.length
+      ? await db.order.findMany({
+          where: { saleRef: { in: saleRefs } },
+          select: { id: true, orderNumber: true, saleRef: true },
+        })
+      : [];
+    const orderBySaleRef = new Map(orders.map((o) => [o.saleRef, o]));
 
     const rows: PostbackRow[] = records.map((r) => {
       const connId = destToConnId.get(r.destinationId);
       const conn = connId ? connById.get(connId) : undefined;
-      const snapshot = (r.eventSnapshot ?? {}) as PostbackEventSnapshot;
-      const parsed = parseEventId(snapshot.eventId ?? r.eventId);
+      const { snapshot, parsed } = parsedById.get(r.id)!;
+      const order = parsed.saleId ? orderBySaleRef.get(parsed.saleId) : undefined;
       return {
         id: r.id,
         status: r.status,
         platformId: conn?.id ?? '',
-        platformName: conn?.externalAccountId ?? '—',
+        platformName: conn?.name ?? '—',
         platformType: conn?.platform ?? '',
-        orderId: snapshot.orderId ?? parsed.saleId,
-        orderNumber: snapshot.orderNumber ?? null,
+        orderId: snapshot.orderId ?? order?.id ?? null,
+        orderNumber: snapshot.orderNumber ?? order?.orderNumber ?? null,
         eventName: snapshot.eventName ?? '',
         internalEvent: snapshot.internalEvent ?? parsed.trigger,
         attempts: r.attemptCount,
@@ -202,7 +227,7 @@ export async function loadAdPlatformDetail(id: string): Promise<AdPlatformDetail
   if (!conn) return null;
   return {
     id: conn.id,
-    name: conn.externalAccountId,
+    name: conn.displayName ?? conn.externalAccountId,
     platform: conn.platform,
     isActive: conn.status === 'ACTIVE',
     credentials: {},

@@ -1,15 +1,25 @@
 import { getClientIp } from '@/lib/api/client-ip';
+import type { PaypalFlow } from '@/lib/analytics/payment-methods';
+import { resolveBrand } from '@/lib/branding/store-identity';
+import { requestHost } from '@/lib/branding/domain-identity';
 import type { CheckoutSnapshot } from '@/modules/storefront-checkout/application/checkout-snapshot';
 import type { PaymentRequestContext } from '@/modules/payments/application/ports/outbound';
 
 export interface CheckoutRequestInfo {
   origin: string;
+  host: string;
   clientIp?: string;
   userAgent?: string;
   returnTo?: string;
   cancelTo?: string;
   pageId?: string;
   funnelId?: string;
+  instrument?: 'card';
+  paymentFlow?: PaypalFlow;
+}
+
+function parsePaymentFlow(value: unknown): PaypalFlow | undefined {
+  return value === 'express' || value === 'form' || value === 'card' ? value : undefined;
 }
 
 export interface ReturnTargets { next?: string; cancel?: string; pageId?: string; funnelId?: string }
@@ -24,7 +34,9 @@ export function returnTargetsOf(request?: CheckoutRequestInfo): ReturnTargets | 
 // Providers cap the return URL length, so the buyer's destinations travel with the intent instead of the URL.
 export function snapshotWithReturnTargets(snapshot: CheckoutSnapshot | undefined, request?: CheckoutRequestInfo): CheckoutSnapshot | undefined {
   const returnTargets = returnTargetsOf(request);
-  return returnTargets ? ({ ...snapshot, returnTargets } as CheckoutSnapshot) : snapshot;
+  const paymentFlow = request?.paymentFlow;
+  if (!returnTargets && !paymentFlow) return snapshot;
+  return { ...snapshot, ...(returnTargets && { returnTargets }), ...(paymentFlow && { paymentFlow }) } as CheckoutSnapshot;
 }
 
 // Same-site path only: rejects absolute, protocol-relative, backslash and control-character targets
@@ -59,12 +71,15 @@ function publicOrigin(request: Request): string {
 export function checkoutRequestInfo(request: Request, clientAddress: string | undefined, body: Record<string, unknown>): CheckoutRequestInfo {
   return {
     origin: publicOrigin(request),
+    host: requestHost(request),
     clientIp: resolveClientIp(request, clientAddress),
     userAgent: request.headers.get('user-agent') ?? undefined,
     returnTo: optionalLocalPath(body.returnTo),
     cancelTo: optionalLocalPath(body.cancelTo),
     pageId: optionalString(body.pageId),
     funnelId: optionalString(body.funnelId),
+    instrument: body.instrument === 'card' ? 'card' : undefined,
+    paymentFlow: parsePaymentFlow(body.paymentFlow),
   };
 }
 
@@ -84,6 +99,7 @@ export function buildPaymentRequestContext(input: { slug: string; saleRef: strin
     locale: snapshot?.locale ?? null,
     clientIp: request?.clientIp,
     userAgent: request?.userAgent,
+    instrument: request?.instrument,
   };
   if (!request) return context;
 
@@ -93,4 +109,10 @@ export function buildPaymentRequestContext(input: { slug: string; saleRef: strin
   context.returnUrl = ret.toString();
   context.notifyUrl = new URL(`/api/shop/payment/webhook/${slug}`, request.origin).toString();
   return context;
+}
+
+// Adds the sale domain's store name; a lookup failure never blocks the payment.
+export async function withStoreBrand(context: PaymentRequestContext, host: string | null | undefined): Promise<PaymentRequestContext> {
+  const brandName = (await resolveBrand(host).catch(() => null))?.storeName;
+  return brandName ? { ...context, brandName } : context;
 }

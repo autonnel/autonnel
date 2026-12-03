@@ -5,15 +5,22 @@ export interface FunnelSummary {
   id: string;
   name: string;
   description: string | null;
+  tags: string[];
   createdAt: Date;
   updatedAt: Date;
+}
+
+export interface FunnelPatch {
+  name?: string;
+  description?: string | null;
+  tags?: string[];
 }
 
 export interface FunnelRepository {
   list(): Promise<FunnelSummary[]>;
   findById(id: string): Promise<FunnelSummary | null>;
-  create(input: { name: string; description: string | null }): Promise<FunnelSummary>;
-  update(id: string, patch: { name?: string; description?: string | null }): Promise<FunnelSummary | null>;
+  create(input: { name: string; description: string | null; tags: string[] }): Promise<FunnelSummary>;
+  update(id: string, patch: FunnelPatch): Promise<FunnelSummary | null>;
   delete(id: string): Promise<boolean>;
   duplicate(id: string, name: string, opts?: { clonePages?: boolean }): Promise<FunnelSummary | null>;
 }
@@ -45,6 +52,19 @@ export interface ExperimentRepository {
   addArm(arm: ExperimentArm): Promise<ExperimentWithArms>;
   updateArm(arm: ExperimentArm): Promise<ExperimentWithArms>;
   deleteArm(armId: string): Promise<ExperimentWithArms>;
+}
+
+export interface ArmDomainCoveragePort {
+  missingHostsForArm(
+    funnelId: string,
+    target: { targetPageId?: string; targetFunnelId?: string },
+  ): Promise<{ pageName: string; missing: string[] } | null>;
+  // Compares the changed pages' domain sets before and after (page id -> domains, supplied by the
+  // caller because the write may already be applied); reports only hosts the change newly leaves uncovered.
+  gapAfterPageDomainChange(
+    before: Map<string, Array<{ id: string; host: string }>>,
+    after: Map<string, Array<{ id: string; host: string }>>,
+  ): Promise<{ pageName: string; missing: string[] } | null>;
 }
 
 export interface AbTestAssignmentRepository {

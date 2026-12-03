@@ -1,12 +1,22 @@
 ---
 import { checkAuth } from '@/lib/auth/middleware';
 import { userHasFeature, FEATURES } from '@/lib/rbac';
-import { getCurrentTenantId } from '@/lib/tenant/context';
-import { getBrandingName, getBrandingFavicon } from '@/lib/config/keys';
-import { findPageIncludingDrafts, getOrderDataForThankYou } from '@/lib/storefront/storefront-data.service';
-import { getFunnelStepUrlForPageInFunnel } from '@/lib/funnel-next-step';
+import {
+  getTenantInfo,
+  getPaymentConfig,
+  extractProductCurrencyFromPuckData,
+  type PaymentConfigPublic,
+} from '@/lib/storefront/storefront-data.loaders';
+import { findTenantDomain } from '@/lib/branding/domain-identity';
+import { loadPageHosts } from '@/lib/storefront/sibling-hosts';
+import { buildFaviconHtml } from '@/lib/storefront/favicon';
+import {
+  findPageIncludingDrafts,
+  findPageByIdIncludingDrafts,
+  getOrderDataForThankYou,
+} from '@/lib/storefront/storefront-data.service';
+import { previewNextStepUrl } from '@/lib/storefront/preview-next-step';
 import { resolveFunnelCtaLinksInPuckData } from '@/lib/puck/resolve-funnel-cta-links';
-import { getPaymentProviderEntryWithCredentials } from '@/lib/config/payment';
 import HtmlEditorPageLayout from '@/layouts/HtmlEditorPageLayout.astro';
 import Tracking from '@/components/storefront/Tracking.astro';
 import { PreviewRenderer } from '@/components/builder/PreviewRenderer';
@@ -28,19 +38,19 @@ if (!(await userHasFeature(auth.user.id, FEATURES.PAGES))) {
 const pageSlug = Astro.params.slug ?? '';
 const url = new URL(Astro.request.url);
 const funnelIdFromQuery = url.searchParams.get('funnelId');
+const pageIdFromQuery = url.searchParams.get('pageId');
 
-const tenantId = getCurrentTenantId();
-const [brandingName, brandingFavicon] = await Promise.all([getBrandingName(), getBrandingFavicon()]);
-const tenant = {
-  id: tenantId,
-  name: brandingName ?? null,
-  favicon: brandingFavicon ?? null,
-};
-
-const page = await findPageIncludingDrafts(pageSlug);
+// Slugs are only unique per domain, so the editor links by id; bare slug links are legacy.
+const page = pageIdFromQuery
+  ? await findPageByIdIncludingDrafts(pageIdFromQuery)
+  : await findPageIncludingDrafts(pageSlug);
 if (!page) {
   return new Response('Page not found', { status: 404 });
 }
+
+// Preview runs on the admin host: show the brand of the page's own domain (primary when it has none).
+const previewHost = (await loadPageHosts([page.id]).catch(() => new Map<string, string[]>())).get(page.id)?.[0] ?? null;
+const tenant = (await getTenantInfo(previewHost))!;
 
 const puckData: any = migratePuckData(page.draftData || page.publishedData);
 const htmlContent: string = (page.draftHtml ?? page.htmlContent) || '';
@@ -55,78 +65,18 @@ const tenantName = tenant.name ?? 'Site';
 const pageTitle = meta.title || page.name || tenantName;
 const pageDescription = meta.description || '';
 
-const faviconValue: any = tenant.favicon;
-const v: Record<string, string | undefined> = faviconValue?.variants || {};
-const pvFaviconParts: string[] = [];
-if (v['favicon.ico']) {
-  pvFaviconParts.push(`<link rel="icon" href="${v['favicon.ico']}" sizes="32x32" />`);
-}
-if (v['favicon-16x16.png']) {
-  pvFaviconParts.push(`<link rel="icon" type="image/png" sizes="16x16" href="${v['favicon-16x16.png']}" />`);
-}
-if (v['favicon-32x32.png']) {
-  pvFaviconParts.push(`<link rel="icon" type="image/png" sizes="32x32" href="${v['favicon-32x32.png']}" />`);
-}
-if (v['apple-touch-icon.png']) {
-  pvFaviconParts.push(`<link rel="apple-touch-icon" sizes="180x180" href="${v['apple-touch-icon.png']}" />`);
-}
-if (v['android-chrome-192x192.png']) {
-  pvFaviconParts.push(`<link rel="icon" type="image/png" sizes="192x192" href="${v['android-chrome-192x192.png']}" />`);
-}
-const pvFaviconHtml = pvFaviconParts.join('\n  ');
+const pvFaviconHtml = buildFaviconHtml(tenant.faviconUrl);
 
-const { stepUrl: funnelCtaUrl } = await getFunnelStepUrlForPageInFunnel(page.id, funnelIdFromQuery);
+const funnelCtaUrl = await previewNextStepUrl(page.id, funnelIdFromQuery);
 const resolvedPuckData = resolveFunnelCtaLinksInPuckData(puckData, funnelCtaUrl);
 const pageLanguage = resolvePageLanguage(resolvedPuckData?.root?.props?.language);
 
-const appClientId = process.env.PAYPAL_APP_CLIENT_ID || import.meta.env.PAYPAL_APP_CLIENT_ID || '';
-const paymentConfig: { paypal: any } = { paypal: null };
-let paypalEntry: any = null;
-if (page.type === 'CHECKOUT' || page.type === 'UPSELL') {
-  paypalEntry = await getPaymentProviderEntryWithCredentials('PAYPAL');
-  if (paypalEntry && paypalEntry.isActive) {
-    const creds: any = paypalEntry.credentials || {};
-    const settings: any = paypalEntry.settings || {};
-    paymentConfig.paypal = {
-      clientId: creds.clientId || creds.client_id || appClientId,
-      merchantId: creds.merchantIdInPayPal || '',
-      mode: creds.mode || settings.mode || 'sandbox',
-      currency: settings.currency || 'USD',
-      enableCardFields: settings.enableCardFields || false,
-    };
-  }
-}
-
-if (paymentConfig.paypal && puckData) {
-  const scanComponents = (comps: any): string | null => {
-    if (!Array.isArray(comps)) return null;
-    for (const c of comps) {
-      if (!c || typeof c !== 'object') continue;
-      if (c.type === 'VariantSelector') {
-        const sel = c.props?.selectedItems;
-        const currency = (sel && !Array.isArray(sel) && sel.currency) || sel?.[0]?.currency || null;
-        if (currency) return currency;
-      } else if (c.props && typeof c.props === 'object') {
-        for (const val of Object.values(c.props)) {
-          if (Array.isArray(val) && val.length && val[0]?.type && val[0]?.props) {
-            const found = scanComponents(val);
-            if (found) return found;
-          }
-        }
-      }
-    }
-    return null;
-  };
-  let productCurrency = scanComponents(puckData.content);
-  if (!productCurrency && puckData.zones) {
-    productCurrency = Object.values(puckData.zones).reduce(
-      (acc: string | null, zone: any) => acc || scanComponents(zone),
-      null as string | null,
-    );
-  }
-  if (productCurrency) {
-    paymentConfig.paypal.currency = productCurrency;
-  }
+// Shows the methods of the page's default domain; checkout itself is disabled in preview.
+const previewDomain = await findTenantDomain(previewHost);
+const paymentConfig: PaymentConfigPublic = { ...(await getPaymentConfig(page.type, previewDomain?.id ?? null)), previewMode: true };
+const productCurrency = paymentConfig.paypal && puckData ? extractProductCurrencyFromPuckData(puckData) : null;
+if (paymentConfig.paypal && productCurrency) {
+  paymentConfig.paypal.currency = productCurrency;
 }
 
 const preselectedItems = page.type === 'CHECKOUT' && !isHtmlEditor
@@ -149,7 +99,7 @@ const ssrOrderData = previewOrderId
     pageId={page.id}
     pageTitle={pageTitle}
     pageDescription={pageDescription}
-    favicon={tenant.favicon}
+    faviconUrl={tenant.faviconUrl}
     rawHtmlContent={htmlContent}
     pageCssContent={pageCssContent}
     pageBodyScripts={pageBodyScripts}
@@ -238,7 +188,7 @@ const ssrOrderData = previewOrderId
         />
       )}
       {puckData ? (
-        <PreviewRenderer client:only="react" data={resolvedPuckData} />
+        <PreviewRenderer client:only="react" data={resolvedPuckData} pageId={page.id} />
       ) : (
         <div id="puck-root"></div>
       )}

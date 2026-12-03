@@ -4,7 +4,7 @@ export interface SessionSummary {
   id: string;
   title: string;
   updatedAt: string;
-  messageCount: number;
+  messageCount?: number;
 }
 
 interface Props {
@@ -105,8 +105,12 @@ export function ChatHistoryList(props: Props) {
             </div>
             <div style={{ fontSize: 11, color: '#9ca3af', display: 'flex', gap: 8 }}>
               <span>{formatRelative(s.updatedAt)}</span>
-              <span>·</span>
-              <span>{s.messageCount} msg</span>
+              {s.messageCount !== undefined && (
+                <>
+                  <span>·</span>
+                  <span>{s.messageCount} msg</span>
+                </>
+              )}
             </div>
             <button
               type="button"

@@ -318,3 +318,125 @@ describe('TikTokInsightsAdapter lazy currency resolution', () => {
     ).rejects.toThrow(/no currency/);
   });
 });
+
+describe('TikTokInsightsAdapter breakdowns', () => {
+  const input = { accessToken: 't', externalAccountId: 'adv-1', start: '2026-11-22', end: '2026-11-23' };
+  const noSleep = async () => {};
+
+  function pageOf(list: unknown[], totalPage = 1) {
+    return { code: 0, data: { list, page_info: { page: 1, total_page: totalPage } } };
+  }
+
+  it('fetchHourlyInsights sends one BASIC request per day and parses stat_time_hour', async () => {
+    const fetchImpl = stub([
+      pageOf([
+        {
+          dimensions: { ad_id: '777', stat_time_hour: '2026-11-22 05:00:00' },
+          metrics: { spend: '1.5', impressions: '10', clicks: '2' },
+        },
+      ]),
+      pageOf([
+        {
+          dimensions: { ad_id: '777', stat_time_hour: '2026-11-23 23:00:00' },
+          metrics: { spend: '2', impressions: '20', clicks: '3' },
+        },
+      ]),
+    ]);
+    const { rows, truncated } = await new TikTokInsightsAdapter(fetchImpl as never, 'USD', 20, noSleep).fetchHourlyInsights(
+      input,
+    );
+    expect(truncated).toBe(false);
+    expect(rows).toEqual([
+      { externalAdId: '777', date: '2026-11-22', hour: 5, currency: 'USD', spendMinor: 150, impressions: 10, clicks: 2, linkClicks: null },
+      { externalAdId: '777', date: '2026-11-23', hour: 23, currency: 'USD', spendMinor: 200, impressions: 20, clicks: 3, linkClicks: null },
+    ]);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    const urls = fetchImpl.mock.calls.map((c: any) => new URL(c[0] as string).searchParams);
+    expect(urls.map((q) => [q.get('start_date'), q.get('end_date')])).toEqual([
+      ['2026-11-22', '2026-11-22'],
+      ['2026-11-23', '2026-11-23'],
+    ]);
+    expect(urls[0].get('report_type')).toBe('BASIC');
+    expect(urls[0].get('data_level')).toBe('AUCTION_AD');
+    expect(urls[0].get('dimensions')).toBe(JSON.stringify(['ad_id', 'stat_time_hour']));
+  });
+
+  it('fetchCountryInsights uses the AUDIENCE report and maps unknown countries to ZZ', async () => {
+    const fetchImpl = stub([
+      pageOf([
+        { dimensions: { ad_id: '777', stat_time_day: '2026-11-22 00:00:00', country_code: 'us' }, metrics: { spend: '3', impressions: '5', clicks: '1' } },
+        { dimensions: { ad_id: '777', stat_time_day: '2026-11-22 00:00:00', country_code: 'None' }, metrics: { spend: '1', impressions: '5', clicks: '1' } },
+        { dimensions: { ad_id: '777', stat_time_day: '2026-11-22 00:00:00', country_code: '' }, metrics: { spend: '1', impressions: '5', clicks: '1' } },
+      ]),
+    ]);
+    const { rows } = await new TikTokInsightsAdapter(fetchImpl as never, 'EUR', 20, noSleep).fetchCountryInsights(input);
+    expect(rows.map((r) => [r.country, r.date, r.currency, r.linkClicks])).toEqual([
+      ['US', '2026-11-22', 'EUR', null],
+      ['ZZ', '2026-11-22', 'EUR', null],
+      ['ZZ', '2026-11-22', 'EUR', null],
+    ]);
+    const q = new URL((fetchImpl.mock.calls as any)[0][0] as string).searchParams;
+    expect(q.get('report_type')).toBe('AUDIENCE');
+    expect(q.get('dimensions')).toBe(JSON.stringify(['ad_id', 'stat_time_day', 'country_code']));
+    expect(q.get('start_date')).toBe('2026-11-22');
+    expect(q.get('end_date')).toBe('2026-11-23');
+  });
+
+  it('retries HTTP 429 after 2s, 4s, 8s then throws', async () => {
+    const fetchImpl = vi.fn(async () => ({ ok: false, status: 429, json: async () => ({}) }) as unknown as Response);
+    const sleeps: number[] = [];
+    const adapter = new TikTokInsightsAdapter(fetchImpl as never, 'USD', 20, async (ms) => void sleeps.push(ms));
+    await expect(adapter.fetchCountryInsights(input)).rejects.toThrow('429');
+    expect(sleeps).toEqual([2000, 4000, 8000]);
+    expect(fetchImpl).toHaveBeenCalledTimes(4);
+  });
+
+  it('recovers when a retry succeeds', async () => {
+    let n = 0;
+    const fetchImpl = vi.fn(async () => {
+      n += 1;
+      if (n === 1) return { ok: false, status: 429, json: async () => ({}) } as unknown as Response;
+      return { ok: true, status: 200, json: async () => pageOf([]) } as unknown as Response;
+    });
+    const { rows } = await new TikTokInsightsAdapter(fetchImpl as never, 'USD', 20, noSleep).fetchCountryInsights(input);
+    expect(rows).toEqual([]);
+  });
+
+  it('retries body code 40100 returned with HTTP 200', async () => {
+    let n = 0;
+    const fetchImpl = vi.fn(async () => {
+      n += 1;
+      const body = n === 1 ? { code: 40100, message: 'Too many requests' } : pageOf([{ dimensions: { ad_id: '1', stat_time_day: '2026-11-22 00:00:00', country_code: 'DE' }, metrics: { spend: '1' } }]);
+      return { ok: true, status: 200, json: async () => body } as unknown as Response;
+    });
+    const sleeps: number[] = [];
+    const { rows } = await new TikTokInsightsAdapter(fetchImpl as never, 'USD', 20, async (ms) => void sleeps.push(ms)).fetchCountryInsights(input);
+    expect(rows).toHaveLength(1);
+    expect(sleeps).toEqual([2000]);
+  });
+
+  it('throws after exhausting retries on body code 40100', async () => {
+    const fetchImpl = stub([{ code: 40100, message: 'Too many requests' }]);
+    const sleeps: number[] = [];
+    await expect(
+      new TikTokInsightsAdapter(fetchImpl as never, 'USD', 20, async (ms) => void sleeps.push(ms)).fetchCountryInsights(input),
+    ).rejects.toThrow('40100');
+    expect(sleeps).toEqual([2000, 4000, 8000]);
+  });
+
+  it('resolves currency from advertiser info when not supplied and never defaults', async () => {
+    const info = { code: 0, data: { list: [{ timezone: 'UTC', currency: 'GBP' }] } };
+    const fetchImpl = stub([info, pageOf([{ dimensions: { ad_id: '1', stat_time_day: '2026-11-22 00:00:00', country_code: 'DE' }, metrics: { spend: '1' } }])]);
+    const { rows } = await new TikTokInsightsAdapter(fetchImpl as never, null, 20, noSleep).fetchCountryInsights(input);
+    expect(rows[0].currency).toBe('GBP');
+    const noCur = stub([{ code: 0, data: { list: [{}] } }]);
+    await expect(new TikTokInsightsAdapter(noCur as never, null, 20, noSleep).fetchCountryInsights(input)).rejects.toThrow(/currency/);
+  });
+
+  it('flags truncation at the 40 page cap', async () => {
+    const fetchImpl = stub([pageOf([], 100)]);
+    const { truncated } = await new TikTokInsightsAdapter(fetchImpl as never, 'USD', 20, noSleep).fetchCountryInsights(input);
+    expect(truncated).toBe(true);
+    expect(fetchImpl).toHaveBeenCalledTimes(40);
+  });
+});

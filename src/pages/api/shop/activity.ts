@@ -1,6 +1,8 @@
 import type { APIRoute } from 'astro';
 import { createLogger } from '../../../lib/logger';
 import { makeActivityIngest } from '../../../composition/analytics/make-activity';
+import { requestAsn } from '../../../lib/geo/request-asn';
+import { requestCountry } from '../../../lib/geo/request-country';
 import type { RawActivityEvent } from '../../../modules/analytics/domain/activity-event';
 
 export const prerender = false;
@@ -54,7 +56,11 @@ export const POST: APIRoute = async (ctx) => {
     if (text.length > MAX_BODY_BYTES) return tooLarge();
     const payload = JSON.parse(text) as unknown;
     const events = extractEvents(payload);
-    const { stored } = await makeActivityIngest().recordActivity({ events });
+    const { stored } = await makeActivityIngest().recordActivity({
+      events,
+      country: requestCountry(ctx.request),
+      asn: requestAsn(ctx.request),
+    });
     return new Response(JSON.stringify({ stored }), {
       status: 202,
       headers: { 'content-type': 'application/json' },

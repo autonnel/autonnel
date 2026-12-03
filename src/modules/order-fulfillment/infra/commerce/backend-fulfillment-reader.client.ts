@@ -12,6 +12,7 @@ export interface CommerceBackendFulfillmentPort {
     trackingCarrier?: string;
     trackingUrl?: string;
   }>;
+  readOrderNumber?(backendOrderRef: string): Promise<string | null>;
 }
 
 export class CommerceGatewayFulfillmentReader implements BackendFulfillmentReaderPort {
@@ -29,5 +30,9 @@ export class CommerceGatewayFulfillmentReader implements BackendFulfillmentReade
           })
         : undefined;
     return { status, tracking };
+  }
+
+  async readOrderNumber(backendOrderRef: string): Promise<string | null> {
+    return (await this.gateway.readOrderNumber?.(backendOrderRef)) ?? null;
   }
 }

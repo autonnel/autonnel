@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const state = vi.hoisted(() => ({
+  db: { funnel: { findUnique: vi.fn() } },
   funnelComposing: {
     addStep: vi.fn(),
     replaceStep: vi.fn(),
@@ -13,10 +14,11 @@ vi.mock("@/composition/make-authoring", () => ({
   makeAuthoring: () => ({ funnelComposing: state.funnelComposing }),
 }));
 vi.mock("@/composition/authoring-runtime", () => ({
-  authoringDepsFromLocals: () => ({}),
+  authoringDepsFromLocals: () => ({ db: state.db }),
 }));
 
 import { funnelStepTools } from "./funnel-steps";
+import { McpRequestError } from "../tool-errors";
 
 const ctx = { locals: {} };
 const byName = (name: string) => {
@@ -124,5 +126,37 @@ describe("set_funnel_step_slug", () => {
       stepSlug: "offer",
     });
     expect(out).toEqual({ funnelId: "f1", pageId: "p1", stepSlug: "offer" });
+  });
+});
+
+describe("funnel step tools and page lock", () => {
+  it("say that a locked page step cannot be changed", async () => {
+    const { funnelStepTools } = await import("./funnel-steps");
+    for (const name of ["replace_funnel_page", "remove_funnel_page", "set_funnel_step_slug"]) {
+      const tool = funnelStepTools().find((t) => t.name === name)!;
+      expect(tool.description).toContain("PAGE_LOCKED");
+    }
+  });
+});
+
+describe("set_funnel_step_slug preview", () => {
+  const steps = [{ stepSlug: "lp", pageId: "p1" }, { stepSlug: "co", pageId: "p2" }];
+
+  it("shows the slug change without writing", async () => {
+    state.db.funnel.findUnique.mockResolvedValue({ steps });
+    expect(await byName("set_funnel_step_slug").preview!({ funnelId: "f1", pageId: "p1", stepSlug: "landing" }, ctx)).toEqual({
+      changes: [{ field: "stepSlug", before: "lp", after: "landing" }],
+    });
+    expect(state.funnelComposing.setStepSlug).not.toHaveBeenCalled();
+  });
+
+  it("throws when the funnel or the step is missing, or the slug is taken", async () => {
+    state.db.funnel.findUnique.mockResolvedValueOnce(null);
+    const missing = await byName("set_funnel_step_slug").preview!({ funnelId: "x", pageId: "p1", stepSlug: "a" }, ctx).catch((e) => e);
+    expect(missing).toBeInstanceOf(McpRequestError);
+    expect(missing.message).toBe("Funnel not found: x");
+    state.db.funnel.findUnique.mockResolvedValue({ steps });
+    await expect(byName("set_funnel_step_slug").preview!({ funnelId: "f1", pageId: "zz", stepSlug: "a" }, ctx)).rejects.toThrow("No step references page: zz");
+    await expect(byName("set_funnel_step_slug").preview!({ funnelId: "f1", pageId: "p1", stepSlug: "co" }, ctx)).rejects.toThrow('stepSlug must be unique within funnel: "co"');
   });
 });

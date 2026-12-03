@@ -1,6 +1,9 @@
 import { getBasePrisma } from '@/lib/db';
 import { getCurrentTenantId } from '@/lib/tenant/context';
 import { CUSTOM_KIND_PREFIX } from '@/lib/analytics/custom-event-name';
+import { notCrawlerAsnSql } from '@/lib/analytics/crawler-asn';
+import { eventHostClause, orderHostClause } from './domain-filter';
+import { CLICK_ID_PARAMS, CLICK_ID_URL_PATTERN } from '@/lib/analytics/click-ids';
 
 // Statuses that count as a captured/paid order for revenue and conversion.
 export const PAID_ORDER_STATUSES = ['PAID', 'PARTIALLY_REFUNDED', 'REFUNDED', 'SHIPPED', 'DELIVERED'];
@@ -31,6 +34,48 @@ function visitorIdClause(visitorIds: string[] | null | undefined, params: unknow
   return ` AND ${column} = ANY($${params.length})`;
 }
 
+// Keeps rows whose visitor landed at least once with an ad click id from a network people browse
+// through: a landing from an ad platform's crawler or a cloud host (crawler-asn.ts) does not count.
+// The page_view tracker copies click ids into metadata.clickIds; the url match covers rows written
+// before it did. Every query
+// using this binds the tenant as $1. `visitorColumn` must be qualified with the outer table name or
+// alias, otherwise it resolves to the subquery's own row.
+export { CLICK_ID_PARAMS };
+
+const CLICK_ID_MATCH = `(ce."metadata"->'clickIds' <> '{}'::jsonb OR ce."url" ~ '${CLICK_ID_URL_PATTERN}')
+         AND ${notCrawlerAsnSql('ce."asn"')}`;
+
+export function clickIdVisitorClause(enabled: boolean | undefined, visitorColumn: string): string {
+  if (!enabled) return '';
+  return ` AND EXISTS (
+      SELECT 1 FROM "user_activity_events" ce
+       WHERE ce."tenantId" = $1 AND ce."visitorId" = ${visitorColumn} AND ce."kind" = 'page_view'
+         AND ${CLICK_ID_MATCH})`;
+}
+
+// Stricter cohort for views that sit under the ad platform's link clicks: the visitor must have
+// landed on this funnel with a click id inside the window, so a returning visitor whose ad click
+// was earlier is not counted again. `funnelColumn`, `fromParam` and `toParam` are SQL expressions.
+export function clickIdArrivalClause(
+  enabled: boolean | undefined,
+  visitorColumn: string,
+  funnelColumn: string,
+  fromParam: string | null,
+  toParam: string | null,
+): string {
+  if (!enabled) return '';
+  const from = fromParam ? ` AND ce."occurredAt" >= ${fromParam}` : '';
+  const to = toParam ? ` AND ce."occurredAt" <= ${toParam}` : '';
+  return ` AND EXISTS (
+      SELECT 1 FROM "user_activity_events" ce
+       WHERE ce."tenantId" = $1 AND ce."visitorId" = ${visitorColumn} AND ce."funnelId" = ${funnelColumn}
+         AND ce."kind" = 'page_view'${from}${to}
+         AND ${CLICK_ID_MATCH})`;
+}
+
+const EVENT_VISITOR = '"user_activity_events"."visitorId"';
+const ORDER_VISITOR = `o."attribution"->>'visitorId'`;
+
 export interface StepVisitorRow {
   stepId: string | null;
   visitors: number;
@@ -42,9 +87,12 @@ export async function queryStepVisitorCounts(
   since: Date,
   until: Date,
   visitorIds: string[] | null = null,
+  host: string | null = null,
+  clickIdOnly = false,
 ): Promise<StepVisitorRow[]> {
   const params: unknown[] = [getCurrentTenantId(), since, until];
-  const f = funnelClause(funnelId, params, '"funnelId"') + visitorIdClause(visitorIds, params, '"visitorId"');
+  const f = funnelClause(funnelId, params, '"funnelId"') + visitorIdClause(visitorIds, params, '"visitorId"')
+    + eventHostClause(host, params) + clickIdVisitorClause(clickIdOnly, EVENT_VISITOR);
   const sql = `
     SELECT "stepId" AS "stepId", COUNT(DISTINCT "visitorId")::int AS "visitors"
     FROM "user_activity_events"
@@ -75,6 +123,8 @@ export async function queryCustomEventCountsByStep(
   until: Date,
   visitorIds: string[] | null = null,
   renderableStepIds: string[] = [],
+  host: string | null = null,
+  clickIdOnly = false,
 ): Promise<StepCustomEventRow[]> {
   const params: unknown[] = [
     getCurrentTenantId(),
@@ -83,7 +133,8 @@ export async function queryCustomEventCountsByStep(
     `${CUSTOM_KIND_PREFIX}%`,
     renderableStepIds.map((id) => id.toUpperCase()),
   ];
-  const f = funnelClause(funnelId, params, '"funnelId"') + visitorIdClause(visitorIds, params, '"visitorId"');
+  const f = funnelClause(funnelId, params, '"funnelId"') + visitorIdClause(visitorIds, params, '"visitorId"')
+    + eventHostClause(host, params) + clickIdVisitorClause(clickIdOnly, EVENT_VISITOR);
   const sql = `
     SELECT "stepId" AS "stepId", "kind" AS "kind", COUNT(DISTINCT "visitorId")::int AS "visitors"
     FROM "user_activity_events"
@@ -112,9 +163,12 @@ export async function queryVisitorCount(
   until: Date,
   allTraffic = false,
   visitorIds: string[] | null = null,
+  host: string | null = null,
+  clickIdOnly = false,
 ): Promise<number> {
   const params: unknown[] = [getCurrentTenantId(), since, until];
-  const f = visitorClause(funnelId, allTraffic, params) + visitorIdClause(visitorIds, params, '"visitorId"');
+  const f = visitorClause(funnelId, allTraffic, params) + visitorIdClause(visitorIds, params, '"visitorId"')
+    + eventHostClause(host, params) + clickIdVisitorClause(clickIdOnly, EVENT_VISITOR);
   const sql = `
     SELECT COUNT(DISTINCT "visitorId")::int AS "visitors"
     FROM "user_activity_events"
@@ -129,10 +183,11 @@ export async function queryVisitorSparkline(
   now: Date,
   hours = 24,
   allTraffic = false,
+  host: string | null = null,
 ): Promise<number[]> {
   const since = new Date(now.getTime() - hours * HOUR_MS);
   const params: unknown[] = [getCurrentTenantId(), since, now];
-  const f = visitorClause(funnelId, allTraffic, params);
+  const f = visitorClause(funnelId, allTraffic, params) + eventHostClause(host, params);
   const sql = `
     SELECT floor(extract(epoch FROM ("occurredAt" - $2)) / 3600)::int AS "bucket",
            COUNT(DISTINCT "visitorId")::int AS "visitors"
@@ -157,10 +212,13 @@ export async function queryVisitorBuckets(
   bucketSeconds: number,
   allTraffic = false,
   visitorIds: string[] | null = null,
+  host: string | null = null,
+  clickIdOnly = false,
 ): Promise<number[]> {
   const end = new Date(start.getTime() + bucketCount * bucketSeconds * 1000);
   const params: unknown[] = [getCurrentTenantId(), start, end, bucketSeconds];
-  const f = visitorClause(funnelId, allTraffic, params) + visitorIdClause(visitorIds, params, '"visitorId"');
+  const f = visitorClause(funnelId, allTraffic, params) + visitorIdClause(visitorIds, params, '"visitorId"')
+    + eventHostClause(host, params) + clickIdVisitorClause(clickIdOnly, EVENT_VISITOR);
   const sql = `
     SELECT floor(extract(epoch FROM ("occurredAt" - $2)) / $4)::int AS "bucket",
            COUNT(DISTINCT "visitorId")::int AS "visitors"
@@ -177,12 +235,14 @@ export async function queryVisitorBuckets(
 }
 
 // Most recent page_view occurredAt across all funnels, used as the dashboard "last activity" signal.
-export async function queryLatestTrafficAt(): Promise<Date | null> {
+export async function queryLatestTrafficAt(host: string | null = null): Promise<Date | null> {
+  const params: unknown[] = [getCurrentTenantId()];
+  const f = eventHostClause(host, params);
   const sql = `
     SELECT max("occurredAt") AS "latest"
     FROM "user_activity_events"
-    WHERE "tenantId" = $1 AND "kind" = 'page_view'`;
-  const rows = await getBasePrisma().$queryRawUnsafe<Array<{ latest: Date | null }>>(sql, getCurrentTenantId());
+    WHERE "tenantId" = $1 AND "kind" = 'page_view'${f}`;
+  const rows = await getBasePrisma().$queryRawUnsafe<Array<{ latest: Date | null }>>(sql, ...params);
   const latest = rows.length ? rows[0].latest : null;
   return latest ? new Date(latest as unknown as string) : null;
 }
@@ -193,13 +253,18 @@ export interface FunnelVisitorRow {
 }
 
 // Distinct page_view visitors grouped per funnel, within [since, until).
-export async function queryVisitorCountsByFunnel(since: Date, until: Date): Promise<FunnelVisitorRow[]> {
+export async function queryVisitorCountsByFunnel(
+  since: Date,
+  until: Date,
+  host: string | null = null,
+): Promise<FunnelVisitorRow[]> {
   const params: unknown[] = [getCurrentTenantId(), since, until];
+  const f = eventHostClause(host, params);
   const sql = `
     SELECT "funnelId" AS "funnelId", COUNT(DISTINCT "visitorId")::int AS "visitors"
     FROM "user_activity_events"
     WHERE "tenantId" = $1 AND "kind" = 'page_view' AND "occurredAt" >= $2 AND "occurredAt" < $3
-      AND "funnelId" IS NOT NULL
+      AND "funnelId" IS NOT NULL${f}
     GROUP BY "funnelId"`;
   const rows = await getBasePrisma().$queryRawUnsafe<Array<Record<string, unknown>>>(sql, ...params);
   return rows.map((r) => ({ funnelId: String(r.funnelId), visitors: toNum(r.visitors) }));
@@ -210,6 +275,7 @@ export interface AttributedOrderRow {
   funnelId: string | null;
   visitorId: string | null;
   capturedTotal: number;
+  currencyCode: string;
   status: string;
   createdAt: Date;
 }
@@ -220,7 +286,7 @@ export async function queryAttributedOrders(
   funnelId: string | null,
   since: Date,
   until?: Date,
-  opts: { visitorIds?: string[] | null; allTraffic?: boolean } = {},
+  opts: { visitorIds?: string[] | null; allTraffic?: boolean; host?: string | null; clickIdOnly?: boolean } = {},
 ): Promise<AttributedOrderRow[]> {
   const params: unknown[] = [getCurrentTenantId(), PAID_ORDER_STATUSES, since];
   let untilClause = '';
@@ -229,10 +295,12 @@ export async function queryAttributedOrders(
     untilClause = ` AND o."createdAt" < $${params.length}`;
   }
   const scoped = opts.allTraffic && !funnelId ? '' : funnelClause(funnelId, params, `o."attribution"->>'funnelId'`);
-  const f = scoped + visitorIdClause(opts.visitorIds, params, `o."attribution"->>'visitorId'`);
+  const f = scoped + visitorIdClause(opts.visitorIds, params, ORDER_VISITOR)
+    + orderHostClause(opts.host, params) + clickIdVisitorClause(opts.clickIdOnly, ORDER_VISITOR);
   const sql = `
     SELECT o."id" AS "orderId", o."attribution"->>'funnelId' AS "funnelId", o."attribution"->>'visitorId' AS "visitorId",
-           o."capturedTotal" AS "capturedTotal", o."status"::text AS "status", o."createdAt" AS "createdAt"
+           o."capturedTotal" AS "capturedTotal", o."currencyCode" AS "currencyCode",
+           o."status"::text AS "status", o."createdAt" AS "createdAt"
     FROM "orders" o
     WHERE o."tenantId" = $1 AND o."status"::text = ANY($2) AND o."createdAt" >= $3${untilClause}${f}`;
   const rows = await getBasePrisma().$queryRawUnsafe<Array<Record<string, unknown>>>(sql, ...params);
@@ -241,8 +309,55 @@ export async function queryAttributedOrders(
     funnelId: r.funnelId == null ? null : String(r.funnelId),
     visitorId: r.visitorId == null ? null : String(r.visitorId),
     capturedTotal: toNum(r.capturedTotal),
+    currencyCode: String(r.currencyCode ?? ''),
     status: String(r.status),
     createdAt: new Date(r.createdAt as string),
+  }));
+}
+
+export interface OrderRow {
+  saleRef: string;
+  createdAt: Date;
+  status: string;
+  capturedTotal: number;
+  currencyCode: string;
+}
+
+// Orders of every status in [since, until) or for the given saleRefs, optionally restricted to
+// one storefront host.
+export async function queryOrderRows(opts: {
+  since?: Date;
+  until?: Date;
+  saleRefs?: string[];
+  host?: string | null;
+}): Promise<OrderRow[]> {
+  const params: unknown[] = [getCurrentTenantId()];
+  let f = '';
+  if (opts.since) {
+    params.push(opts.since);
+    f += ` AND o."createdAt" >= $${params.length}`;
+  }
+  if (opts.until) {
+    params.push(opts.until);
+    f += ` AND o."createdAt" < $${params.length}`;
+  }
+  if (opts.saleRefs) {
+    params.push(opts.saleRefs);
+    f += ` AND o."saleRef" = ANY($${params.length})`;
+  }
+  f += orderHostClause(opts.host, params);
+  const sql = `
+    SELECT o."saleRef" AS "saleRef", o."createdAt" AS "createdAt", o."status"::text AS "status",
+           o."capturedTotal" AS "capturedTotal", o."currencyCode" AS "currencyCode"
+    FROM "orders" o
+    WHERE o."tenantId" = $1${f}`;
+  const rows = await getBasePrisma().$queryRawUnsafe<Array<Record<string, unknown>>>(sql, ...params);
+  return rows.map((r) => ({
+    saleRef: String(r.saleRef),
+    createdAt: new Date(r.createdAt as string),
+    status: String(r.status),
+    capturedTotal: toNum(r.capturedTotal),
+    currencyCode: String(r.currencyCode ?? ''),
   }));
 }
 
@@ -260,9 +375,12 @@ export async function queryVisitorSourceRows(
   since: Date,
   until: Date,
   allTraffic = false,
+  host: string | null = null,
+  clickIdOnly = false,
 ): Promise<VisitorSourceRow[]> {
   const params: unknown[] = [getCurrentTenantId(), since, until];
-  const f = visitorClause(funnelId, allTraffic, params);
+  const f = visitorClause(funnelId, allTraffic, params) + eventHostClause(host, params)
+    + clickIdVisitorClause(clickIdOnly, EVENT_VISITOR);
   const sql = `
     SELECT DISTINCT ON ("visitorId") "visitorId", "url", "metadata", "occurredAt"
     FROM "user_activity_events"
@@ -284,21 +402,25 @@ export interface MethodChargeRow {
 }
 
 // CHARGE transactions joined back to the order that owns them (transactions -> payment_intents ->
-// orders via saleRef) so payment stats can be scoped to an attributed visitor set. Charges without a
-// resulting order (declines before order creation) are unattributable and drop out under this filter.
+// orders via saleRef) so payment stats can be scoped to an attributed visitor set or storefront host.
+// Charges without a resulting order (declines before order creation) are unattributable and drop out
+// under either filter.
 export async function queryMethodChargesByVisitor(
   since: Date,
   until: Date,
-  visitorIds: string[],
+  visitorIds: string[] | null,
+  host: string | null = null,
+  clickIdOnly = false,
 ): Promise<MethodChargeRow[]> {
-  const params: unknown[] = [getCurrentTenantId(), since, until, visitorIds];
+  const params: unknown[] = [getCurrentTenantId(), since, until];
+  const f = visitorIdClause(visitorIds, params, ORDER_VISITOR) + orderHostClause(host, params)
+    + clickIdVisitorClause(clickIdOnly, ORDER_VISITOR);
   const sql = `
     SELECT t."provider" AS "provider", t."status" AS "status", t."amountMinor" AS "amountMinor"
     FROM "transactions" t
     JOIN "payment_intents" pi ON pi."id" = t."parentTransactionId" AND pi."tenantId" = t."tenantId"
     JOIN "orders" o ON o."saleRef" = pi."saleRef" AND o."tenantId" = t."tenantId"
-    WHERE t."tenantId" = $1 AND t."type" = 'CHARGE' AND t."createdAt" >= $2 AND t."createdAt" < $3
-      AND o."attribution"->>'visitorId' = ANY($4)`;
+    WHERE t."tenantId" = $1 AND t."type" = 'CHARGE' AND t."createdAt" >= $2 AND t."createdAt" < $3${f}`;
   const rows = await getBasePrisma().$queryRawUnsafe<Array<Record<string, unknown>>>(sql, ...params);
   return rows.map((r) => ({
     provider: String(r.provider),

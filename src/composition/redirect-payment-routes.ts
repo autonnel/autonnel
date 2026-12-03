@@ -1,4 +1,5 @@
-import type { ParsedWebhook, PaymentProviderPort } from '@/modules/payments/application/ports/outbound';
+import type { ParsedWebhook, PaymentProviderPort, WebhookAck } from '@/modules/payments/application/ports/outbound';
+import type { PaymentIntent } from '@/modules/payments/domain/payment-intent';
 import type { RedirectOutcome } from '@/modules/payments/application/complete-redirect-payment.service';
 import { safeLocalPath, type ReturnTargets } from './payment-request-context';
 import { createLogger } from '@/lib/logger';
@@ -13,8 +14,13 @@ export interface ReturnDeps {
   afterCapture(saleRef: string): Promise<void>;
 }
 
+export type WebhookParser = Pick<PaymentProviderPort, 'parseWebhook' | 'webhookAck'>;
+
 export interface WebhookDeps {
-  provider(slug: string): Promise<PaymentProviderPort>;
+  /** null when the slug has no account at all. */
+  parserFor(slug: string): Promise<WebhookParser | null>;
+  intentFor(slug: string, providerIntentId: string): Promise<PaymentIntent | null>;
+  providerForIntent(intent: PaymentIntent): Promise<PaymentProviderPort>;
   apply(slug: string, parsed: ParsedWebhook): Promise<'captured' | 'ignored'>;
   afterCapture(saleRef: string): Promise<void>;
 }
@@ -73,24 +79,48 @@ export async function handlePaymentReturn(url: URL, slug: string, deps: ReturnDe
   return redirect(withParam(cancel, 'payment_error', '1'));
 }
 
+function ackResponse(source: WebhookParser): Response {
+  const ack: WebhookAck = source.webhookAck?.() ?? { status: 200, body: 'OK' };
+  return new Response(ack.body, { status: ack.status, headers: { 'Content-Type': ack.contentType ?? 'text/plain' } });
+}
+
+// The body is parsed before it is trusted only to find the intent; the signature is then checked
+// with the provider built from that intent's own account.
 export async function handlePaymentWebhook(request: Request, slug: string, deps: WebhookDeps): Promise<Response> {
   const rawBody = await request.text();
   const headers: Record<string, string> = {};
   request.headers.forEach((value, key) => { headers[key.toLowerCase()] = value; });
-  let provider: PaymentProviderPort;
+  let parser: WebhookParser | null;
   try {
-    provider = await deps.provider(slug);
+    parser = await deps.parserFor(slug);
+  } catch (error) {
+    logger.error('Payment notification parser unavailable', { slug, error });
+    return new Response('retry', { status: 500 });
+  }
+  if (!parser) return new Response('Not Found', { status: 404 });
+  let parsed: ParsedWebhook;
+  try {
+    parsed = parser.parseWebhook(rawBody);
+  } catch (error) {
+    logger.warn('Payment notification rejected: unparseable body', { slug, error });
+    return new Response('invalid notification', { status: 400 });
+  }
+  try {
+    const intent = parsed.providerIntentId ? await deps.intentFor(slug, parsed.providerIntentId) : null;
+    if (!intent) {
+      logger.warn('Payment notification for unknown intent', { slug, providerIntentId: parsed.providerIntentId });
+      return ackResponse(parser);
+    }
+    const provider = await deps.providerForIntent(intent);
     if (!(await provider.verifyWebhookSignature(rawBody, headers, ''))) {
-      logger.warn('Payment notification rejected: bad signature', { slug });
+      logger.warn('Payment notification rejected: bad signature', { slug, accountId: intent.accountId });
       return new Response('invalid signature', { status: 401 });
     }
-    const parsed = provider.parseWebhook(rawBody);
     const result = await deps.apply(slug, parsed);
-    if (result === 'captured' && parsed.providerIntentId) await deps.afterCapture(parsed.providerIntentId);
+    if (result === 'captured') await deps.afterCapture(intent.saleRef.value);
+    return ackResponse(provider);
   } catch (error) {
     logger.error('Payment notification processing failed', { slug, error });
     return new Response('retry', { status: 500 });
   }
-  const ack = provider.webhookAck?.() ?? { status: 200, body: 'OK' };
-  return new Response(ack.body, { status: ack.status, headers: { 'Content-Type': ack.contentType ?? 'text/plain' } });
 }

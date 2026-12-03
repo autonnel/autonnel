@@ -20,6 +20,7 @@ export const GET = defineRoute('GET /api/analytics', { feature: 'ANALYTICS' }, a
   const startStr = query.get('startDate') || isoDate(new Date(now.getTime() - DEFAULT_LOOKBACK_DAYS * DAY_MS));
   const timezone = query.get('timezone') || 'UTC';
   const funnelId = query.get('funnelId') || undefined;
+  const clickIdOnly = query.get('clid') === '1';
 
   const { startDate, endDate } = convertDateRangeToUtc(startStr, endStr, timezone);
 
@@ -27,6 +28,7 @@ export const GET = defineRoute('GET /api/analytics', { feature: 'ANALYTICS' }, a
     funnelId,
     fromBucketKey: startDate.toISOString(),
     toBucketKey: endDate.toISOString(),
+    clickIdOnly,
   });
 
   // Ad metrics are stored on the AD ACCOUNT's own calendar day and are never converted, so they
@@ -62,6 +64,7 @@ export const GET = defineRoute('GET /api/analytics', { feature: 'ANALYTICS' }, a
       startDate: startDate.toISOString(),
       endDate: endDate.toISOString(),
       timezone,
+      clickIdOnly,
     },
   };
 });

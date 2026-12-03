@@ -44,6 +44,10 @@ export interface FunnelListRow {
   trend: number[];
   status: 'ok' | 'warn' | 'bad';
   publicUrl?: string | null;
+  hasEntryPage?: boolean;
+  tags?: string[];
+  landingHosts?: string[];
+  checkoutHosts?: string[];
 }
 
 export interface FunnelListAggregateInput {
@@ -159,16 +163,20 @@ export function pageNumbers(current: number, total: number): Array<number | '...
   return out;
 }
 
-// LANDING preferred; CHECKOUT fallback. Returns null when neither has a usable URL.
+export function funnelHasEntryPage(pages: Array<{ pageType: string; pageSlug: string | null }>): boolean {
+  return pages.some((p) => (p.pageType === 'LANDING' || p.pageType === 'CHECKOUT') && !!p.pageSlug);
+}
+
+// The landing page decides; checkout is used only when the funnel has no landing page.
 export function buildFunnelViewUrl(input: {
   funnelId: string;
-  primaryHost: string | null;
   pages: Array<{
     pageType: string;
     order: number;
     subOrder: number;
     stepSlug: string | null;
     pageSlug: string | null;
+    hosts: string[];
   }>;
 }): string | null {
   const sorted = [...input.pages].sort((a, b) => {
@@ -176,33 +184,18 @@ export function buildFunnelViewUrl(input: {
     return a.subOrder - b.subOrder;
   });
 
-  // Prefer the page's own public URL — the entry point. `/n/<funnelId>/<stepSlug>` is a
-  // step-advance redirect (it sends the visitor to the next step), not an entry URL, so it is
-  // only a fallback when the page slug cannot be resolved.
   const pickUrl = (p: typeof sorted[number]): string | null => {
-    if (p.pageSlug) {
-      const slug = p.pageSlug.startsWith('/') ? p.pageSlug : `/${p.pageSlug}`;
-      if (input.primaryHost) {
-        const protocol = input.primaryHost.includes('localhost') ? 'http' : 'https';
-        return `${protocol}://${input.primaryHost}${slug}`;
-      }
-      return `/storefront${slug}`;
-    }
-    if (p.stepSlug) return `/n/${input.funnelId}/${p.stepSlug}`;
-    return null;
+    const host = p.hosts[0];
+    if (!host || !p.pageSlug) return null;
+    const slug = p.pageSlug.startsWith('/') ? p.pageSlug : `/${p.pageSlug}`;
+    const protocol = host.includes('localhost') ? 'http' : 'https';
+    return `${protocol}://${host}${slug}`;
   };
 
-  const landings = sorted.filter((p) => p.pageType === 'LANDING');
-  if (landings.length > 0) {
-    const url = pickUrl(landings[0]);
-    if (url) return url;
-  }
+  const landing = sorted.find((p) => p.pageType === 'LANDING');
+  if (landing) return pickUrl(landing);
   const checkout = sorted.find((p) => p.pageType === 'CHECKOUT');
-  if (checkout) {
-    const url = pickUrl(checkout);
-    if (url) return url;
-  }
-  return null;
+  return checkout ? pickUrl(checkout) : null;
 }
 
 export function toPublicFunnelUrl(viewUrl: string | null, primaryHost: string | null): string | null {

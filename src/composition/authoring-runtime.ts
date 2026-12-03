@@ -4,7 +4,7 @@ import { getBasePrisma } from '@/lib/db';
 import { OutboxEventPublisher } from '@/modules/platform/infra/outbox-event-publisher';
 import { TenantEventPublisher } from '@/modules/platform/infra/tenant-event-publisher';
 import { getCurrentTenantId } from '@/lib/tenant/context';
-import { invalidatePageCache } from '@/lib/adapters/cache';
+import { invalidatePageHosts, invalidateTenantStorefrontCaches } from '@/lib/adapters/cache/page-host-keys';
 
 export function authoringDepsFromLocals(_locals?: unknown) {
   const base = getBasePrisma();
@@ -16,6 +16,7 @@ export function authoringDepsFromLocals(_locals?: unknown) {
         Promise.all(events.map((e) => tenantEvents.publish(e))).then(() => undefined),
     },
     tenantId: getCurrentTenantId(),
-    invalidatePageCache,
+    invalidatePageCache: invalidatePageHosts,
+    invalidateTenantStorefrontCaches,
   };
 }

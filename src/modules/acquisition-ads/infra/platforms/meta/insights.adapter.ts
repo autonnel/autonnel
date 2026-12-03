@@ -1,4 +1,10 @@
-import type { AdInsightRow, AdInsightsFetchInput, AdInsightsPort } from '../../../application/ports/outbound';
+import type {
+  AdCountryInsightRow,
+  AdHourlyInsightRow,
+  AdInsightRow,
+  AdInsightsFetchInput,
+  AdInsightsPort,
+} from '../../../application/ports/outbound';
 import { createLogger } from '@/lib/logger';
 import { metaCapability } from './capability';
 
@@ -6,6 +12,7 @@ type FetchLike = typeof fetch;
 
 const GRAPH = `https://graph.facebook.com/${metaCapability.apiVersion}`;
 const DEFAULT_MAX_PAGES = 20;
+const BREAKDOWN_MAX_PAGES = 40;
 const logger = createLogger('MetaInsights');
 
 // null/undefined mean the field is legitimately absent (falls back to 0 without comment). A
@@ -38,6 +45,23 @@ function toInt(value: unknown, field: string): number {
 function requireCurrency(value: unknown, adId: unknown): string {
   if (typeof value === 'string' && value.length > 0) return value;
   throw new Error(`META insights row for ad ${adId} has no account_currency; refusing to guess`);
+}
+
+// Meta labels the hour as "05:00:00 - 05:59:59"; the start hour identifies the bucket.
+function parseHour(value: unknown): number {
+  const m = /^\s*(\d{1,2}):\d{2}(?::\d{2})?\s*(am|pm)?/i.exec(String(value ?? ''));
+  if (!m) throw new Error(`META hourly row has unparseable hour ${JSON.stringify(value)}`);
+  let hour = Number(m[1]);
+  const meridiem = m[2]?.toLowerCase();
+  if (meridiem === 'pm' && hour < 12) hour += 12;
+  if (meridiem === 'am' && hour === 12) hour = 0;
+  if (hour > 23) throw new Error(`META hourly row has out-of-range hour ${hour}`);
+  return hour;
+}
+
+function normalizeCountry(value: unknown): string {
+  const code = String(value ?? '').trim().toUpperCase();
+  return /^[A-Z]{2}$/.test(code) ? code : 'ZZ';
 }
 
 function actionValue(list: unknown, type: string): number | null {
@@ -107,44 +131,92 @@ export class MetaInsightsAdapter implements AdInsightsPort {
       access_token: input.accessToken,
     });
 
-    let url: string | null = `${GRAPH}/${input.externalAccountId}/insights?${q.toString()}`;
-    const rows: Omit<AdInsightRow, 'destinationUrl'>[] = [];
+    return this.pageThrough(`${GRAPH}/${input.externalAccountId}/insights?${q.toString()}`, this.maxPages, (d) => ({
+      externalAdId: String(d.ad_id),
+      name: String(d.ad_name ?? ''),
+      status: 'UNKNOWN',
+      campaignExternalId: d.campaign_id ? String(d.campaign_id) : null,
+      campaignName: d.campaign_name ? String(d.campaign_name) : null,
+      adsetExternalId: d.adset_id ? String(d.adset_id) : null,
+      adsetName: d.adset_name ? String(d.adset_name) : null,
+      date: String(d.date_start),
+      currency: requireCurrency(d.account_currency, d.ad_id),
+      spendMinor: toMinor(d.spend, 'spend'),
+      impressions: toInt(d.impressions, 'impressions'),
+      clicks: toInt(d.clicks, 'clicks'),
+      linkClicks: d.inline_link_clicks == null ? null : toInt(d.inline_link_clicks, 'inline_link_clicks'),
+      conversions: actionValue(d.actions, 'purchase') ?? 0,
+      // Meta reports the same checkout start under several aliases (offsite_conversion.
+      // fb_pixel_initiate_checkout, onsite_web_initiate_checkout, omni_initiated_checkout);
+      // `initiate_checkout` is the deduplicated omni-channel total, so read only that one --
+      // summing the aliases multiplies a single checkout by four.
+      initiateCheckout: actionValue(d.actions, 'initiate_checkout'),
+      conversionValueMinor: (() => {
+        const v = actionValue(d.action_values, 'purchase');
+        return v == null ? null : Math.round(v * 100);
+      })(),
+    }));
+  }
+
+  async fetchHourlyInsights(input: AdInsightsFetchInput): Promise<{ rows: AdHourlyInsightRow[]; truncated: boolean }> {
+    const q = this.breakdownQuery(input, 'hourly_stats_aggregated_by_advertiser_time_zone');
+    return this.pageThrough(`${GRAPH}/${input.externalAccountId}/insights?${q.toString()}`, BREAKDOWN_MAX_PAGES, (d) => ({
+      externalAdId: String(d.ad_id),
+      date: String(d.date_start),
+      hour: parseHour(d.hourly_stats_aggregated_by_advertiser_time_zone),
+      ...this.metricColumns(d),
+    }));
+  }
+
+  async fetchCountryInsights(input: AdInsightsFetchInput): Promise<{ rows: AdCountryInsightRow[]; truncated: boolean }> {
+    const q = this.breakdownQuery(input, 'country');
+    return this.pageThrough(`${GRAPH}/${input.externalAccountId}/insights?${q.toString()}`, BREAKDOWN_MAX_PAGES, (d) => ({
+      externalAdId: String(d.ad_id),
+      date: String(d.date_start),
+      country: normalizeCountry(d.country),
+      ...this.metricColumns(d),
+    }));
+  }
+
+  private breakdownQuery(input: AdInsightsFetchInput, breakdown: string): URLSearchParams {
+    return new URLSearchParams({
+      level: 'ad',
+      time_increment: '1',
+      time_range: JSON.stringify({ since: input.start, until: input.end }),
+      breakdowns: breakdown,
+      fields: 'ad_id,spend,impressions,clicks,inline_link_clicks,account_currency',
+      limit: '500',
+      access_token: input.accessToken,
+    });
+  }
+
+  private metricColumns(d: any) {
+    return {
+      currency: requireCurrency(d.account_currency, d.ad_id),
+      spendMinor: toMinor(d.spend, 'spend'),
+      impressions: toInt(d.impressions, 'impressions'),
+      clicks: toInt(d.clicks, 'clicks'),
+      linkClicks: d.inline_link_clicks == null ? null : toInt(d.inline_link_clicks, 'inline_link_clicks'),
+    };
+  }
+
+  private async pageThrough<T>(
+    firstUrl: string,
+    maxPages: number,
+    mapRow: (d: any) => T,
+  ): Promise<{ rows: T[]; truncated: boolean }> {
+    let url: string | null = firstUrl;
+    const rows: T[] = [];
     let pages = 0;
 
     while (url) {
       const res = await this.fetchImpl(url);
       if (!res.ok) throw new Error(`META insights ${res.status}`);
       const json = (await res.json()) as { data?: any[]; paging?: { next?: string } };
-      for (const d of json.data ?? []) {
-        rows.push({
-          externalAdId: String(d.ad_id),
-          name: String(d.ad_name ?? ''),
-          status: 'UNKNOWN',
-          campaignExternalId: d.campaign_id ? String(d.campaign_id) : null,
-          campaignName: d.campaign_name ? String(d.campaign_name) : null,
-          adsetExternalId: d.adset_id ? String(d.adset_id) : null,
-          adsetName: d.adset_name ? String(d.adset_name) : null,
-          date: String(d.date_start),
-          currency: requireCurrency(d.account_currency, d.ad_id),
-          spendMinor: toMinor(d.spend, 'spend'),
-          impressions: toInt(d.impressions, 'impressions'),
-          clicks: toInt(d.clicks, 'clicks'),
-          linkClicks: d.inline_link_clicks == null ? null : toInt(d.inline_link_clicks, 'inline_link_clicks'),
-          conversions: actionValue(d.actions, 'purchase') ?? 0,
-          // Meta reports the same checkout start under several aliases (offsite_conversion.
-          // fb_pixel_initiate_checkout, onsite_web_initiate_checkout, omni_initiated_checkout);
-          // `initiate_checkout` is the deduplicated omni-channel total, so read only that one --
-          // summing the aliases multiplies a single checkout by four.
-          initiateCheckout: actionValue(d.actions, 'initiate_checkout'),
-          conversionValueMinor: (() => {
-            const v = actionValue(d.action_values, 'purchase');
-            return v == null ? null : Math.round(v * 100);
-          })(),
-        });
-      }
+      for (const d of json.data ?? []) rows.push(mapRow(d));
       pages += 1;
       const next = json.paging?.next ?? null;
-      if (next && pages >= this.maxPages) return { rows, truncated: true };
+      if (next && pages >= maxPages) return { rows, truncated: true };
       url = next;
     }
 

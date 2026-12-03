@@ -2,6 +2,7 @@
 import type { Domain, Prisma } from '@prisma/client';
 import { getBasePrisma } from '../db';
 import { withTenantWhere, withTenantData, currentTenantId } from './tenant-helpers';
+import { assertPagesUnlocked } from '@/lib/pages/page-lock';
 
 export class DomainHostConflictError extends Error {
   constructor(host: string) {
@@ -126,6 +127,8 @@ export class PrismaDomainRepository implements IDomainRepository {
   }
 
   async delete(id: string): Promise<void> {
+    const rows = await getBasePrisma().pageDomain.findMany({ where: withTenantWhere({ domainId: id }), select: { pageId: true } });
+    await assertPagesUnlocked(getBasePrisma() as never, rows.map((r) => r.pageId));
     await getBasePrisma().domain.deleteMany({ where: withTenantWhere({ id }) });
   }
 

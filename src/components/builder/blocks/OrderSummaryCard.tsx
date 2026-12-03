@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import { createTextField, getTextContent, type TextFieldValue } from '../TextField';
 import { useTranslation } from '../LanguageContext';
-import { SectionTitle, titleIconField, type TitleIconType } from '../SectionTitle';
+import { SectionTitle, type TitleIconType } from '../SectionTitle';
 import { sumPrices, resolveDiscount, type MoneyContext } from './OrderSummaryCard.parts/types';
 import {
   useSelectedProducts,
@@ -28,7 +28,6 @@ export interface OrderSummaryCardProps {
 
 export function OrderSummaryCard({
   title = 'Order Summary',
-  titleIcon = 'clipboard',
   showCouponField = true,
   showTrustBadges = true,
   backgroundColor = '#ffffff',
@@ -69,7 +68,7 @@ export function OrderSummaryCard({
         border: `1px solid ${borderColor}`,
       }}
     >
-      {titleText ? <SectionTitle title={title ?? ''} titleIcon={titleIcon} gap={10} /> : null}
+      {titleText ? <SectionTitle title={title ?? ''} gap={10} /> : null}
 
       <div style={{ marginBottom: 20 }}>
         <ProductList products={products} money={money} t={t} />
@@ -109,7 +108,6 @@ export const OrderSummaryCardConfig = {
   label: 'Order Summary',
   fields: {
     title: createTextField({ label: 'Section Title', defaultColor: '#111827', defaultFontSize: 18 }),
-    titleIcon: titleIconField,
     showCouponField: {
       type: 'radio',
       label: 'Show Coupon Field',
@@ -152,7 +150,6 @@ export const OrderSummaryCardConfig = {
   },
   defaultProps: {
     title: { text: 'Order Summary', color: '#111827', fontSize: 18 },
-    titleIcon: 'clipboard',
     showCouponField: true,
     showTrustBadges: true,
     backgroundColor: '#ffffff',

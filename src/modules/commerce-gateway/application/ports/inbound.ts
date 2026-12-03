@@ -21,6 +21,7 @@ export interface StorefrontVariantView {
   priceMinor: number | null;
   comparePriceMinor: number | null;
   currencyCode: string | null;
+  // Only the variant's own image; consumers fall back to the product thumbnail.
   thumbnail: string | null;
 }
 
@@ -102,4 +103,6 @@ export interface BackendFulfillmentReadResult {
 
 export interface BackendFulfillmentPort {
   readFulfillmentStatus(backendOrderRef: string): Promise<BackendFulfillmentReadResult>;
+  // The backend's human order number (Shopify/Picocart `name` without '#', WooCommerce `number`).
+  readOrderNumber(backendOrderRef: string): Promise<string | null>;
 }

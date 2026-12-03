@@ -14,7 +14,7 @@ const IN_FLIGHT = new Set<string>([PaymentIntentStatus.REQUIRES_PAYMENT, Payment
 export type RedirectOutcome = 'captured' | 'pending' | 'failed' | 'not_found';
 
 export interface CompleteRedirectPaymentDeps {
-  providerFor: (slug: PspSlug) => Promise<PaymentProviderPort>;
+  providerForIntent: (intent: PaymentIntent) => Promise<PaymentProviderPort>;
   intentRepo: PaymentIntentRepositoryPort;
   events: DomainEventPublisherPort;
   beforePublish?: (intent: PaymentIntent) => Promise<void>;
@@ -32,7 +32,7 @@ export class CompleteRedirectPaymentService {
     const intent = await this.deps.intentRepo.findBySaleRef(saleRef);
     if (!intent?.providerRef) return 'not_found';
     if (intent.status === PaymentIntentStatus.CAPTURED) return 'captured';
-    const provider = await this.deps.providerFor(intent.provider);
+    const provider = await this.deps.providerForIntent(intent);
     const live = await provider.getIntent(intent.providerRef.providerIntentId, {
       amountMinor: intent.amount.amountMinor,
       currencyCode: intent.amount.currencyCode,

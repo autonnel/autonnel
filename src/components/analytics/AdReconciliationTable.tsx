@@ -13,7 +13,40 @@ function rowKey(row: ReconciliationRowVM, index: number): string {
   return `${row.funnelId}::${row.platform}::${row.accountLabel}::${index}`;
 }
 
-const COLUMN_COUNT = 10;
+const COLUMN_COUNT = 13;
+
+function percent(part: number, whole: number): string {
+  return whole > 0 ? `${Math.round((part / whole) * 100)}%` : '-';
+}
+
+function StepCell({ value, previous, previousLabel, note }: { value: number | null; previous?: number | null; previousLabel?: string; note?: string }) {
+  if (value === null) {
+    return <div className="text-right text-[13.5px] text-ds-faint font-ds-mono">-</div>;
+  }
+  return (
+    <div className="text-right leading-tight">
+      <div className="text-[13.5px] text-ds-ink font-ds-mono tabular">{formatCount(value)}</div>
+      {previous != null && (
+        <div className="text-[11px] text-ds-muted font-ds-mono tabular" title={previousLabel ? `Share of ${previousLabel} visitors` : undefined}>
+          {percent(value, previous)}
+        </div>
+      )}
+      {note && <div className="text-[11px] text-ds-faint">{note}</div>}
+    </div>
+  );
+}
+
+function PaymentCell({ attempts, succeeded }: { attempts: number; succeeded: number }) {
+  if (attempts === 0) return <div className="text-right text-[13.5px] text-ds-faint font-ds-mono">-</div>;
+  return (
+    <div className="text-right leading-tight" title="Checkouts with a successful payment / checkouts that started a payment">
+      <div className="text-[13.5px] text-ds-ink font-ds-mono tabular">{percent(succeeded, attempts)}</div>
+      <div className="text-[11px] text-ds-muted font-ds-mono tabular">
+        {formatCount(succeeded)} / {formatCount(attempts)}
+      </div>
+    </div>
+  );
+}
 
 // Ad set, not just campaign: one creative duplicated into two ad sets is two ads with the same
 // name, and the campaign is identical on both, so without the ad set the two rows look like a
@@ -48,8 +81,11 @@ function CreativeDetailRows({ row, currency }: { row: ReconciliationRowVM; curre
           <td className="px-4 py-2 text-[12.5px] text-ds-ink text-right font-ds-mono tabular">
             {formatCount(c.linkClicks ?? c.clicks)}
           </td>
+          <td />
+          <td />
           <td className="px-4 py-2 text-[12.5px] text-ds-ink text-right font-ds-mono tabular">{nullableCount(c.initiateCheckout)}</td>
           <td className="px-4 py-2 text-[12.5px] text-ds-ink text-right font-ds-mono tabular">{formatCount(c.conversions)}</td>
+          <td />
           <td />
           <td />
         </tr>
@@ -85,8 +121,11 @@ export default function AdReconciliationTable({ rows, currency }: AdReconciliati
             <Th align="right">Spend</Th>
             <Th align="right">Impr</Th>
             <Th align="right">Link clicks</Th>
-            <Th align="right">Checkout init</Th>
+            <Th align="right">Preview</Th>
+            <Th align="right">Promote</Th>
+            <Th align="right">Checkout</Th>
             <Th align="right">Conversions</Th>
+            <Th align="right">Pay success</Th>
             <Th align="right">Revenue</Th>
             <Th align="right">ROAS</Th>
           </Tr>
@@ -100,7 +139,7 @@ export default function AdReconciliationTable({ rows, currency }: AdReconciliati
               <React.Fragment key={key}>
                 <Tr className="cursor-pointer" onClick={() => toggle(key)}>
                   <Td>
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-center gap-1.5 min-w-[180px]">
                       <span className="text-ds-faint text-[11px] w-3 inline-block">{isExpanded ? '▾' : '▸'}</span>
                       <span className="font-medium">{row.funnelName}</span>
                       {row.reasons.length > 0 && (
@@ -115,9 +154,18 @@ export default function AdReconciliationTable({ rows, currency }: AdReconciliati
                     <div className="flex items-center gap-1.5">
                       <span>{row.accountLabel}</span>
                       {zoneMismatch && (
-                        <Badge tone="muted" className="whitespace-nowrap">
-                          {timezoneDisplay(row.accountTimezone)}
-                        </Badge>
+                        <span
+                          title={
+                            row.spendRecut
+                              ? `Spend, impressions and link clicks are re-cut to ${timezoneDisplay(row.siteTimezone)} from hourly data; platform checkout starts, conversions and revenue stay on this account's days.`
+                              : `Platform figures are on this account's days.`
+                          }
+                        >
+                          <Badge tone="muted" className="whitespace-nowrap">
+                            {timezoneDisplay(row.accountTimezone)}
+                            {row.spendRecut && ' · spend re-cut'}
+                          </Badge>
+                        </span>
                       )}
                     </div>
                   </Td>
@@ -127,15 +175,24 @@ export default function AdReconciliationTable({ rows, currency }: AdReconciliati
                     <DiffCell platform={row.linkClicks} onsite={row.onsiteClicks} diff={row.clicksDiff} />
                   </Td>
                   <Td align="right">
-                    <DiffCell
-                      platform={row.platformCheckoutInit ?? 0}
-                      onsite={row.onsiteCheckouts}
-                      diff={row.checkoutInitDiff}
-                      unavailableNote="This platform does not report a checkout-start metric."
+                    <StepCell value={row.onsitePreview} />
+                  </Td>
+                  <Td align="right">
+                    <StepCell value={row.onsitePromote} previous={row.onsitePreview} previousLabel="Preview" />
+                  </Td>
+                  <Td align="right">
+                    <StepCell
+                      value={row.onsiteCheckouts}
+                      previous={row.onsitePromote ?? row.onsitePreview}
+                      previousLabel={row.onsitePromote !== null ? 'Promote' : 'Preview'}
+                      note={row.platformCheckoutInit === null ? undefined : `platform ${formatCount(row.platformCheckoutInit)}`}
                     />
                   </Td>
                   <Td align="right">
                     <DiffCell platform={row.platformConversions} onsite={row.onsiteOrders} diff={row.conversionsDiff} />
+                  </Td>
+                  <Td align="right">
+                    <PaymentCell attempts={row.paymentAttempts} succeeded={row.paymentSucceeded} />
                   </Td>
                   <Td align="right">
                     <DiffCell

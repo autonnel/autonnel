@@ -1,0 +1,28 @@
+---
+import DashboardLayout from '@/layouts/DashboardLayout.astro';
+import { checkAuth } from '@/lib/auth/middleware';
+import { userHasFeature, FEATURES } from '@/lib/rbac';
+import PersonalMemoryPanel from '@/components/account/PersonalMemoryPanel';
+import { makeMemoryRepository, PERSONAL_CORE_MAX } from '@/lib/agent/memory/repository';
+
+const auth = await checkAuth(Astro);
+if (!auth.authenticated || !auth.user) {
+  return Astro.redirect('/login');
+}
+if (!(await userHasFeature(auth.user.id, FEATURES.AGENT))) {
+  return Astro.redirect('/');
+}
+const repository = makeMemoryRepository();
+const [memory, revisions] = await Promise.all([repository.readCore(auth.user.id), repository.listRevisions(`core:${auth.user.id}`)]);
+const initial = {
+  memory,
+  revisions: revisions.map((r) => ({ ...r, authorName: r.authorKind === 'person' ? 'You' : null })),
+  limit: PERSONAL_CORE_MAX,
+};
+---
+
+<DashboardLayout title="Assistant memory">
+  <div class="bg-ds-card border border-ds-line rounded-[10px] shadow-[0_1px_2px_rgba(17,24,39,.04)] px-6 py-5">
+    <PersonalMemoryPanel client:load initial={initial} />
+  </div>
+</DashboardLayout>

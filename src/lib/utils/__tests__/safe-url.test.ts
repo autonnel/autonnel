@@ -102,6 +102,19 @@ describe('safeFetch — redirect validation', () => {
     expect(calls).toEqual(['https://example.com/redirect']);
   });
 
+  it('returns a redirect unfollowed when followRedirects is false', async () => {
+    const calls: string[] = [];
+    pinnedMock.impl = async (url: string) => {
+      calls.push(url);
+      return new Response(null, { status: 301, headers: { location: 'https://93.184.216.35/next' } });
+    };
+
+    const res = await safeFetch('https://93.184.216.34/start', { followRedirects: false });
+    expect(res.status).toBe(301);
+    expect(res.headers.get('location')).toBe('https://93.184.216.35/next');
+    expect(calls).toEqual(['https://93.184.216.34/start']);
+  });
+
   it('caps response body via maxBytes (declared content-length)', async () => {
     pinnedMock.impl = async () =>
       new Response('ok', {

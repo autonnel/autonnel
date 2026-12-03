@@ -6,7 +6,7 @@ interface Props {
 }
 
 export function ToolEntry({ segment }: Props) {
-  const { status, label, added, removed, unit, errorMessage } = segment;
+  const { status, label, added, removed, unit, errorMessage, summary } = segment;
 
   const color =
     status === 'error' ? '#dc2626' :
@@ -47,6 +47,11 @@ export function ToolEntry({ segment }: Props) {
       </span>
       {status === 'error' && errorMessage && (
         <span style={{ flexShrink: 0, color: '#dc2626' }}>{errorMessage}</span>
+      )}
+      {status === 'done' && summary && (
+        <span style={{ flexShrink: 1, minWidth: 0, color: '#6b7280', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={summary}>
+          {summary}
+        </span>
       )}
       {status !== 'error' && (added !== undefined || removed !== undefined) && (
         <span style={{ display: 'inline-flex', gap: 4, flexShrink: 0 }}>

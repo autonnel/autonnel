@@ -1,5 +1,6 @@
 import type { APIRoute } from 'astro';
-import { requireFeature } from '@/modules/identity/published/principal';
+import { featureDenial } from '@/lib/api/feature-denial';
+import { getTenantPrisma } from '@/modules/platform/infra/prisma-tenant-extension';
 import {
   enqueueMediaGeneration, readMediaJob, isMediaModelConfigured, type MediaKind,
 } from '@/composition/make-media-generation';
@@ -11,13 +12,22 @@ interface GenerateBody {
   inputImage?: string;
   modelName?: string;
   duration?: number;
+  pageId?: string;
 }
 
 export const POST: APIRoute = async (ctx) => {
-  requireFeature('SETTINGS_LLM');
+  const denied = featureDenial('SETTINGS_LLM');
+  if (denied) return denied;
   const body = (await ctx.request.json()) as GenerateBody;
   if (!body.prompt?.trim()) {
     return new Response(JSON.stringify({ error: 'prompt required' }), { status: 400 });
+  }
+  const pageId = typeof body.pageId === 'string' && body.pageId ? body.pageId : undefined;
+  if (pageId) {
+    const pageDenied = featureDenial('PAGES');
+    if (pageDenied) return pageDenied;
+    const page = await getTenantPrisma().page.findFirst({ where: { id: pageId }, select: { id: true } });
+    if (!page) return new Response(JSON.stringify({ error: 'page_not_found' }), { status: 404 });
   }
   const type: MediaKind = body.type === 'video' ? 'video' : 'image';
   if (!(await isMediaModelConfigured(type, body.modelName))) {
@@ -33,6 +43,7 @@ export const POST: APIRoute = async (ctx) => {
     inputImage: body.inputImage,
     modelName: body.modelName,
     duration: body.duration,
+    pageId,
   });
   return new Response(JSON.stringify({ id }), { status: 200, headers: { 'content-type': 'application/json' } });
 };

@@ -1,5 +1,6 @@
 import { Email } from '../domain/email';
 import { CredentialPolicy } from '../domain/services/credential-policy';
+import { recordAudit } from '@/lib/audit/record';
 import type { UserRepositoryPort, PasswordHasherPort, SessionStorePort } from './ports/outbound';
 
 export class UserNotFoundError extends Error {
@@ -24,6 +25,7 @@ export class DashboardPasswordResetService {
     await this.users.save(user);
     // Empty exceptSessionId matches no row, so every active session is revoked.
     const sessionsRevoked = await this.sessions.revokeOthersForUser(user.id, '');
+    recordAudit({ action: 'user.password_reset', entityType: 'user', entityId: user.id, entityLabel: input.email, summary: `Reset the password of ${input.email}` });
     return { userId: user.id, sessionsRevoked };
   }
 }

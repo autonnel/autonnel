@@ -2,10 +2,10 @@
 import { getCurrentTenantId } from '@/lib/tenant';
 import { getHook } from '@/lib/hooks';
 import { checkAuth } from '@/lib/auth/middleware';
-import { userHasFeature, canAccessPermissionsPageAsync, FEATURES } from '@/lib/rbac';
-import { WORKSPACE_NAV, SETTINGS_NAV, type NavGroup } from '@/lib/dashboard/nav';
+import { getUserFeatures, canAccessPermissionsPageAsync, FEATURES, allFeatureIds } from '@/lib/rbac';
+import { WORKSPACE_NAV, SETTINGS_NAV, navVisibility, type NavGroup } from '@/lib/dashboard/nav';
 import { loadSystemHealth } from '@/lib/dashboard/system-health';
-import { getNavHidden, getSidebarSystemAppend, getUiSlotList } from '@/lib/plugins/registry';
+import { getAnalyticsTabsAppend, getNavHidden, getSidebarSystemAppend, getSidebarWorkspaceAppend, getUiSlotList } from '@/lib/plugins/registry';
 import { svg } from './sidebar-icons';
 import { decorateGroup, type VisibleChild, type VisibleItem } from './sidebar-nav';
 import SidebarNavItem from './SidebarNavItem.astro';
@@ -39,85 +39,55 @@ const isPermissionsAdmin = userId
 
 const buildVersion = process.env.npm_package_version || '0.1.0';
 
-const health = await loadSystemHealth().catch(() => ({ status: 'healthy' as const, reason: null }));
-
-const featureChecks = userId
-  ? await Promise.all([
-      userHasFeature(userId, FEATURES.PAGES),
-      userHasFeature(userId, FEATURES.FUNNELS),
-      userHasFeature(userId, FEATURES.ORDERS),
-      userHasFeature(userId, FEATURES.ORDERS_EMAILS),
-      userHasFeature(userId, FEATURES.PAYMENT),
-      userHasFeature(userId, FEATURES.PAYMENT_REFUND),
-      userHasFeature(userId, FEATURES.MARKETING),
-      userHasFeature(userId, FEATURES.ANALYTICS),
-      userHasFeature(userId, FEATURES.SETTINGS),
-    ])
-  : Array<boolean>(9).fill(true);
-
-const [
-  canPages,
-  canFunnels,
-  canOrders,
-  canOrdersEmails,
-  canPayment,
-  canPaymentRefunds,
-  canMarketing,
-  canAnalytics,
-  canSettings,
-] = featureChecks;
+// Without a user (setup preview) every item is shown, as before.
+const granted: ReadonlySet<string> = userId
+  ? new Set<string>(await getUserFeatures(userId))
+  : new Set<string>(allFeatureIds());
+const canSettings = granted.has(FEATURES.SETTINGS);
+const canLogs = granted.has(FEATURES.SETTINGS_LOGS);
 
 const hiddenIds = new Set(getNavHidden());
 
 const VISIBILITY: Record<string, boolean> = {
-  overview: true,
-  funnels: canFunnels || canPages,
-  'funnels.funnels': canFunnels,
-  'funnels.pages': canPages,
-  orders: canOrders || canOrdersEmails,
-  'orders.orders': canOrders,
-  'orders.emails': canOrdersEmails,
-  payment: canPayment || canPaymentRefunds,
-  'payment.payment': canPayment,
-  'payment.transactions': canPaymentRefunds,
-  marketing: canMarketing,
-  analytics: canAnalytics,
-  'settings.branding': canSettings,
-  'settings.localization': canSettings,
-  'settings.domains': canSettings,
-  'settings.custom-code': canSettings,
-  'settings.storage': canSettings,
-  'settings.llm': canSettings,
-  'settings.notifications': canSettings,
-  'settings.ai-conversion-analysis': canSettings,
-  'settings.integrations': canSettings,
-  'settings.ads': canSettings,
-  'settings.email': canSettings,
-  'settings.email-templates': canSettings,
-  'settings.ecommerce': canSettings,
-  'settings.recall': canSettings,
-  'settings.maintenance': canSettings,
-  'settings.coupons': canSettings,
-  'settings.users': canSettings,
+  ...navVisibility(granted),
   'settings.permissions': !!isPermissionsAdmin,
-  'settings.api-keys': canSettings,
-  'settings.logs': canSettings,
 };
 
 const settingsAppend: VisibleChild[] = getUiSlotList('settings.menu.append').map((item) => ({
   id: item.id,
   label: item.label,
   href: item.href,
-  visible: canSettings && !hiddenIds.has(item.id),
+  visible: (item.feature ? granted.has(item.feature) : canSettings) && !hiddenIds.has(item.id),
 }));
 
+const analyticsAppend: VisibleChild[] = getAnalyticsTabsAppend().map((item) => {
+  const id = `analytics.${item.id}`;
+  return {
+    id,
+    label: item.label,
+    href: item.href,
+    features: [],
+    visible: (item.feature ? granted.has(item.feature) : granted.has(FEATURES.ANALYTICS)) && !hiddenIds.has(id),
+  };
+});
+
 const decorate = (group: NavGroup): VisibleItem =>
-  decorateGroup(group, VISIBILITY, hiddenIds, settingsAppend);
+  decorateGroup(group, VISIBILITY, hiddenIds, { settings: settingsAppend, analytics: analyticsAppend });
 
 const workspaceItems: VisibleItem[] = WORKSPACE_NAV.map(decorate);
 const systemItems: VisibleItem[] = [decorate(SETTINGS_NAV)];
 
-const sidebarSystemAppend = getSidebarSystemAppend().filter((item) => !hiddenIds.has(item.id));
+const sidebarSystemAppend = getSidebarSystemAppend().filter(
+  (item) => !hiddenIds.has(item.id) && (!item.feature || granted.has(item.feature)),
+);
+
+const sidebarWorkspaceAppend = getSidebarWorkspaceAppend().filter(
+  (item) => !hiddenIds.has(item.id) && (!item.feature || granted.has(item.feature)),
+);
+
+const health = canLogs
+  ? await loadSystemHealth().catch(() => ({ status: 'healthy' as const, reason: null }))
+  : null;
 
 const resourceItems = [
   { id: 'docs', label: 'Documentation', href: 'https://github.com/autonnel/autonnel#readme', external: true },
@@ -129,7 +99,8 @@ const expandedFromActive = activeNav && activeNav.includes('.') ? activeTop : ''
 ---
 
 <aside
-  class="fixed left-0 top-0 bottom-0 w-[240px] bg-ds-surface2 border-r border-ds-line flex flex-col font-ds-sans text-ds-ink z-30"
+  id="autonnel-sidebar"
+  class="fixed left-0 top-0 bottom-0 w-[240px] max-w-[85vw] bg-ds-surface2 border-r border-ds-line flex flex-col font-ds-sans text-ds-ink z-40 -translate-x-full md:translate-x-0 transition-transform duration-200 data-[open=true]:translate-x-0"
   aria-label="Primary navigation"
   data-active-nav={activeNav}
   data-active-top={activeTop}
@@ -183,6 +154,18 @@ const expandedFromActive = activeNav && activeNav.includes('.') ? activeTop : ''
         {workspaceItems.filter((i) => i.visible).map((item) => (
           <SidebarNavItem item={item} activeNav={activeNav} activeTop={activeTop} />
         ))}
+        {sidebarWorkspaceAppend.map((item) => {
+          const isActive = activeNav === item.id || activeNav?.startsWith(`${item.id}.`);
+          const cls = isActive
+            ? 'flex items-center gap-2 text-[13.5px] rounded-md px-2.5 py-[7px] bg-ds-card border border-ds-line shadow-[0_1px_2px_rgba(17,24,39,.04)] text-ds-ink no-underline'
+            : 'flex items-center gap-2 text-[13.5px] rounded-md px-2.5 py-[7px] border border-transparent text-[#374151] hover:bg-[#F3F4F6] hover:text-ds-ink no-underline';
+          return (
+            <a href={item.href} class={cls} aria-current={isActive ? 'page' : undefined}>
+              <span class="shrink-0 text-ds-muted" set:html={svg(item.icon || item.id)} aria-hidden="true"></span>
+              <span class="flex-1 truncate">{item.label}</span>
+            </a>
+          );
+        })}
       </div>
     </div>
 
@@ -236,6 +219,7 @@ const expandedFromActive = activeNav && activeNav.includes('.') ? activeTop : ''
     )}
   </nav>
 
+  {health && (
   <div class="p-3 border-t border-ds-line">
     <a
       href="/settings/logs"
@@ -268,12 +252,47 @@ const expandedFromActive = activeNav && activeNav.includes('.') ? activeTop : ''
       )}
     </a>
   </div>
+  )}
 </aside>
+
+<div
+  id="autonnel-sidebar-backdrop"
+  class="fixed inset-0 z-30 bg-black/40 hidden md:!hidden"
+  aria-hidden="true"
+></div>
+
+<script is:inline>
+  (function () {
+    const aside = document.getElementById('autonnel-sidebar');
+    const backdrop = document.getElementById('autonnel-sidebar-backdrop');
+    if (!aside || !backdrop) return;
+    function setOpen(open) {
+      aside.setAttribute('data-open', open ? 'true' : 'false');
+      backdrop.classList.toggle('hidden', !open);
+      document.querySelectorAll('[data-sidebar-open]').forEach(function (b) {
+        b.setAttribute('aria-expanded', open ? 'true' : 'false');
+      });
+    }
+    document.addEventListener('click', function (e) {
+      const t = e.target;
+      if (!(t instanceof Element)) return;
+      if (t.closest('[data-sidebar-open]')) {
+        setOpen(aside.getAttribute('data-open') !== 'true');
+      } else if (t === backdrop || t.closest('#autonnel-sidebar a[href]')) {
+        setOpen(false);
+      }
+    });
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') setOpen(false);
+    });
+    window.addEventListener('pageshow', function () { setOpen(false); });
+  })();
+</script>
 
 <script is:inline>
   (function () {
     const STORAGE_KEY = 'autonnel:sidebar:expanded';
-    const DEFAULT_EXPANDED = ['funnels', 'orders', 'payment', 'settings'];
+    const DEFAULT_EXPANDED = ['funnels', 'orders', 'payment', 'analytics', 'settings'];
     const aside = document.querySelector('aside[data-active-nav]');
     if (!aside) return;
     const expandedFromActive = aside.getAttribute('data-expanded-from-active') || '';

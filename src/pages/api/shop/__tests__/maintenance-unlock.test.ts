@@ -12,8 +12,9 @@ vi.mock('@/lib/auth/password', () => ({
     return false;
   },
 }));
-vi.mock('@/lib/config/keys', () => ({
-  getMaintenanceConfig: async () => ({ enabled: true, passwordHash: '$2a$10$fakehash' }),
+vi.mock('@/lib/branding/domain-identity', () => ({
+  requestHost: () => 'shop.test',
+  findTenantDomain: async () => ({ maintenanceEnabled: true, maintenancePasswordHash: '$2a$10$fakehash' }),
 }));
 vi.mock('@/lib/auth/maintenance-unlock-token', () => ({ createMaintenanceUnlockToken: async () => 'tok' }));
 vi.mock('@/lib/api/client-ip', () => ({ getClientIp: () => '1.2.3.4' }));
@@ -75,11 +76,20 @@ describe('POST /api/shop/maintenance-unlock — throttling', () => {
     const res = await POST(ctx(''));
     expect(h.enforced).toEqual([]);
     expect(h.verifyCalls).toBe(0);
-    expect(res.status).toBe(303);
+    expect(res.status).toBe(503);
+    expect(await res.text()).toContain('Incorrect password.');
   });
 
   it('verifies once when allowed', async () => {
     await POST(ctx('guess'));
     expect(h.verifyCalls).toBe(1);
+  });
+
+  it('re-renders the maintenance page with the error and never echoes the password', async () => {
+    const res = await POST(ctx('<script>'));
+    expect(res.status).toBe(503);
+    const html = await res.text();
+    expect(html).toContain('Incorrect password.');
+    expect(html).not.toContain('<script>');
   });
 });

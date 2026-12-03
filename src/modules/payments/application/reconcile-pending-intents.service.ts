@@ -1,4 +1,4 @@
-import type { PspSlug } from '../domain/value-objects';
+import type { PaymentIntent } from '../domain/payment-intent';
 import type { PaymentProviderPort, PaymentIntentRepositoryPort } from './ports/outbound';
 import type { DomainEventPublisherPort } from '../../shared-kernel/event-envelope';
 import { CompleteRedirectPaymentService } from './complete-redirect-payment.service';
@@ -7,7 +7,7 @@ import { createLogger } from '../../../lib/logger';
 const logger = createLogger('ReconcilePendingIntentsService');
 
 export interface ReconcileDeps {
-  providerFor: (slug: PspSlug) => Promise<PaymentProviderPort>;
+  providerForIntent: (intent: PaymentIntent) => Promise<PaymentProviderPort>;
   intentRepo: PaymentIntentRepositoryPort;
   events: DomainEventPublisherPort;
   staleAfterMs: number;

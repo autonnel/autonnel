@@ -16,6 +16,8 @@ function event(overrides: Partial<ActivityEvent> = {}): ActivityEvent {
     stepId: 'checkout',
     url: 'https://shop.example/lp',
     referrer: null,
+    country: null,
+    asn: null,
     metadata: {
       timeOnPageMs: 30_000,
       engagement: {

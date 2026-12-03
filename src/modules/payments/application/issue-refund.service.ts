@@ -1,5 +1,6 @@
+import type { PaymentIntent } from '../domain/payment-intent';
 import { Money } from '../../shared-kernel/money';
-import { RefundKind, SaleRef, type PspSlug } from '../domain/value-objects';
+import { RefundKind, SaleRef } from '../domain/value-objects';
 import { RefundAmountCalculator } from '../domain/refund-amount-calculator';
 import { refundIssued } from '../domain/events';
 import { IntentNotCapturedError } from '../domain/errors';
@@ -10,7 +11,7 @@ import { createLogger } from '../../../lib/logger';
 const logger = createLogger('IssueRefundService');
 
 export interface IssueRefundDeps {
-  providerFor: (slug: PspSlug) => Promise<PaymentProviderPort>;
+  providerForIntent: (intent: PaymentIntent) => Promise<PaymentProviderPort>;
   intentRepo: PaymentIntentRepositoryPort;
   txRepo: TransactionRepositoryPort;
   events: DomainEventPublisherPort;
@@ -71,7 +72,7 @@ export class IssueRefundService {
       return { refundTransactionId: refund.id, refundedAmountMinor: refund.amount.amountMinor };
     }
 
-    const provider = await this.deps.providerFor(intent.provider);
+    const provider = await this.deps.providerForIntent(intent);
     let refundRes;
     try {
       refundRes = await provider.refund({

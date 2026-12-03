@@ -50,12 +50,12 @@ describe('ProcessOneClickUpsellService', () => {
     expect(result.saleRef).toBe('sale_upsell_1');
     expect(result.clientHandle).toBe('client_handle_xyz');
 
-    expect(deps.payments.createIntent).toHaveBeenCalledWith('sale_upsell_1', expect.objectContaining({ amountMinor: 5000, currencyCode: 'USD' }), 'automatic', undefined, expect.objectContaining({
+    expect(deps.payments.createIntent).toHaveBeenCalledWith('sale_upsell_1', expect.objectContaining({ amountMinor: 5000, currencyCode: 'USD' }), 'automatic', 'STRIPE', expect.objectContaining({
       sessionId: 'sess_1',
       visitorId: null,
       buyer: expect.objectContaining({ fullName: 'Ada Lovelace', channel: 'email', hashedIdentity: 'h:ada@example.com' }),
       lines: [expect.objectContaining({ variantExternalId: 'gid://v/9', quantity: 2, unitPriceMinor: 2500, currencyCode: 'USD' })],
-    }));
+    }), { skipCheckoutGuard: true });
     expect(published.some((e: any) => e.type === 'CheckoutSubmitted' && e.payload.saleRef === 'sale_upsell_1' && e.payload.hashedIdentity === 'h:ada@example.com')).toBe(true);
   });
 
@@ -104,6 +104,6 @@ describe('ProcessOneClickUpsellService', () => {
     };
     await new ProcessOneClickUpsellService(deps as any).execute('sess_1', { variantExternalId: 'gid://v/9', quantity: 1 });
     expect(resolve).toHaveBeenCalledWith(['gid://v/9'], { countryCode: 'DE', currencyCode: 'EUR' });
-    expect(deps.payments.createIntent).toHaveBeenCalledWith('sale_upsell_1', expect.objectContaining({ amountMinor: 2300, currencyCode: 'EUR' }), 'automatic', undefined, expect.anything());
+    expect(deps.payments.createIntent).toHaveBeenCalledWith('sale_upsell_1', expect.objectContaining({ amountMinor: 2300, currencyCode: 'EUR' }), 'automatic', 'STRIPE', expect.anything(), { skipCheckoutGuard: true });
   });
 });

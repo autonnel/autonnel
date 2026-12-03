@@ -1,4 +1,10 @@
-import type { AdInsightRow, AdInsightsFetchInput, AdInsightsPort } from '../../../application/ports/outbound';
+import type {
+  AdCountryInsightRow,
+  AdHourlyInsightRow,
+  AdInsightRow,
+  AdInsightsFetchInput,
+  AdInsightsPort,
+} from '../../../application/ports/outbound';
 import { createLogger } from '@/lib/logger';
 import { tiktokCapability } from './capability';
 
@@ -6,6 +12,9 @@ type FetchLike = typeof fetch;
 
 const BASE = `https://business-api.tiktok.com/open_api/${tiktokCapability.apiVersion}`;
 const DEFAULT_MAX_PAGES = 20;
+const BREAKDOWN_MAX_PAGES = 40;
+const RATE_LIMIT_CODE = 40100;
+const RATE_LIMIT_BACKOFF_MS = [2000, 4000, 8000];
 const PAGE_SIZE = 200;
 // TikTok's /ad/get/ filtering.ad_ids accepts at most 100 ids per request; requesting more would
 // silently drop the extra ads' landing_page_url (they'd keep spend but become unattributed).
@@ -63,6 +72,22 @@ function toMinorOrNull(value: unknown, field: string): number | null {
   return Math.round(n * 100);
 }
 
+function normalizeCountry(value: unknown): string {
+  const code = String(value ?? '').trim().toUpperCase();
+  return /^[A-Z]{2}$/.test(code) ? code : 'ZZ';
+}
+
+function eachDay(start: string, end: string): string[] {
+  const days: string[] = [];
+  const last = Date.parse(`${end}T00:00:00Z`);
+  for (let t = Date.parse(`${start}T00:00:00Z`); t <= last; t += 86_400_000) {
+    days.push(new Date(t).toISOString().slice(0, 10));
+  }
+  return days;
+}
+
+const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
 function chunk<T>(items: T[], size: number): T[][] {
   const out: T[][] = [];
   for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
@@ -92,6 +117,7 @@ export class TikTokInsightsAdapter implements AdInsightsPort {
     // because the reconciliation UI groups by currency and would merge it into the wrong total.
     private currency: string | null,
     private readonly maxPages: number = DEFAULT_MAX_PAGES,
+    private readonly sleep: (ms: number) => Promise<void> = defaultSleep,
   ) {}
 
   // Lets a caller constructed with currency=null persist what fetchAdInsights resolved, the same
@@ -101,17 +127,7 @@ export class TikTokInsightsAdapter implements AdInsightsPort {
   }
 
   async fetchAdInsights(input: AdInsightsFetchInput): Promise<{ rows: AdInsightRow[]; truncated: boolean }> {
-    let currency = this.currency;
-    if (currency === null) {
-      const info = await this.fetchAdvertiserInfo(input);
-      if (!info.currency) {
-        throw new Error(
-          `TikTok advertiser ${input.externalAccountId} has no currency in its advertiser info; refusing to guess`,
-        );
-      }
-      currency = info.currency;
-      this.currency = currency;
-    }
+    const currency = await this.resolveCurrency(input);
     const { rows, truncated: reportTruncated } = await this.fetchReport(input, currency);
     const adIds = [...new Set(rows.map((r) => r.externalAdId))];
     // A capped ad-meta join must feed into the same flag: dropping landing_page_url off rows
@@ -125,6 +141,108 @@ export class TikTokInsightsAdapter implements AdInsightsPort {
       })),
       truncated: reportTruncated || metaTruncated,
     };
+  }
+
+  async fetchHourlyInsights(input: AdInsightsFetchInput): Promise<{ rows: AdHourlyInsightRow[]; truncated: boolean }> {
+    const currency = await this.resolveCurrency(input);
+    const rows: AdHourlyInsightRow[] = [];
+    let truncated = false;
+    // The hourly report only accepts a single-day range, so each day is its own request.
+    for (const day of eachDay(input.start, input.end)) {
+      const res = await this.pageReport(
+        input,
+        { report_type: 'BASIC', dimensions: ['ad_id', 'stat_time_hour'], start_date: day, end_date: day },
+        BREAKDOWN_MAX_PAGES,
+        (d, m) => ({
+          externalAdId: String(d.ad_id),
+          date: String(d.stat_time_hour).slice(0, 10),
+          hour: Number(String(d.stat_time_hour).slice(11, 13)),
+          ...this.breakdownMetrics(m, currency),
+        }),
+      );
+      rows.push(...res.rows);
+      truncated ||= res.truncated;
+    }
+    return { rows, truncated };
+  }
+
+  async fetchCountryInsights(input: AdInsightsFetchInput): Promise<{ rows: AdCountryInsightRow[]; truncated: boolean }> {
+    const currency = await this.resolveCurrency(input);
+    return this.pageReport(
+      input,
+      {
+        report_type: 'AUDIENCE',
+        dimensions: ['ad_id', 'stat_time_day', 'country_code'],
+        start_date: input.start,
+        end_date: input.end,
+      },
+      BREAKDOWN_MAX_PAGES,
+      (d, m) => ({
+        externalAdId: String(d.ad_id),
+        date: String(d.stat_time_day).slice(0, 10),
+        country: normalizeCountry(d.country_code),
+        ...this.breakdownMetrics(m, currency),
+      }),
+    );
+  }
+
+  private breakdownMetrics(m: any, currency: string) {
+    return {
+      currency,
+      spendMinor: toMinor(m.spend, 'spend'),
+      impressions: toInt(m.impressions, 'impressions'),
+      clicks: toInt(m.clicks, 'clicks'),
+      linkClicks: null,
+    };
+  }
+
+  private async resolveCurrency(input: AdInsightsFetchInput): Promise<string> {
+    if (this.currency !== null) return this.currency;
+    const info = await this.fetchAdvertiserInfo(input);
+    if (!info.currency) {
+      throw new Error(
+        `TikTok advertiser ${input.externalAccountId} has no currency in its advertiser info; refusing to guess`,
+      );
+    }
+    this.currency = info.currency;
+    return info.currency;
+  }
+
+  private async pageReport<T>(
+    input: AdInsightsFetchInput,
+    params: { report_type: string; dimensions: string[]; start_date: string; end_date: string; metrics?: string[] },
+    maxPages: number,
+    map: (dimensions: any, metrics: any) => T,
+  ): Promise<{ rows: T[]; truncated: boolean }> {
+    const rows: T[] = [];
+    let page = 1;
+    let totalPage = 1;
+    let truncated = false;
+
+    for (;;) {
+      const q = new URLSearchParams({
+        advertiser_id: input.externalAccountId,
+        report_type: params.report_type,
+        data_level: 'AUCTION_AD',
+        dimensions: JSON.stringify(params.dimensions),
+        metrics: JSON.stringify(params.metrics ?? ['spend', 'impressions', 'clicks']),
+        start_date: params.start_date,
+        end_date: params.end_date,
+        page: String(page),
+        page_size: String(PAGE_SIZE),
+      });
+      const json = await this.get(`${BASE}/report/integrated/get/?${q.toString()}`, input.accessToken, 'insights');
+      for (const item of json?.data?.list ?? []) rows.push(map(item.dimensions ?? {}, item.metrics ?? {}));
+
+      totalPage = maxTotalPage(totalPage, json?.data?.page_info);
+      if (page >= totalPage) break;
+      if (page >= maxPages) {
+        truncated = true;
+        break;
+      }
+      page += 1;
+    }
+    return { rows, truncated };
   }
 
   async fetchAccountTimezone(input: { accessToken: string; externalAccountId: string }): Promise<string | null> {
@@ -152,18 +270,14 @@ export class TikTokInsightsAdapter implements AdInsightsPort {
     input: AdInsightsFetchInput,
     currency: string,
   ): Promise<{ rows: Omit<AdInsightRow, 'destinationUrl'>[]; truncated: boolean }> {
-    const rows: Omit<AdInsightRow, 'destinationUrl'>[] = [];
-    let page = 1;
-    let totalPage = 1;
-    let truncated = false;
-
-    for (;;) {
-      const q = new URLSearchParams({
-        advertiser_id: input.externalAccountId,
+    return this.pageReport(
+      input,
+      {
         report_type: 'BASIC',
-        data_level: 'AUCTION_AD',
-        dimensions: JSON.stringify(['ad_id', 'stat_time_day']),
-        metrics: JSON.stringify([
+        dimensions: ['ad_id', 'stat_time_day'],
+        start_date: input.start,
+        end_date: input.end,
+        metrics: [
           'ad_name',
           'campaign_id',
           'campaign_name',
@@ -174,55 +288,31 @@ export class TikTokInsightsAdapter implements AdInsightsPort {
           'clicks',
           'conversion',
           'total_purchase_value',
-        ]),
-        start_date: input.start,
-        end_date: input.end,
-        page: String(page),
-        page_size: String(PAGE_SIZE),
-      });
-
-      const json = await this.get(`${BASE}/report/integrated/get/?${q.toString()}`, input.accessToken, 'insights');
-      for (const item of json?.data?.list ?? []) {
-        const d = item.dimensions ?? {};
-        const m = item.metrics ?? {};
-        rows.push({
-          externalAdId: String(d.ad_id),
-          name: String(m.ad_name ?? ''),
-          status: 'UNKNOWN',
-          campaignExternalId: m.campaign_id ? String(m.campaign_id) : null,
-          campaignName: m.campaign_name ? String(m.campaign_name) : null,
-          adsetExternalId: m.adgroup_id ? String(m.adgroup_id) : null,
-          adsetName: m.adgroup_name ? String(m.adgroup_name) : null,
-          // stat_time_day comes back as "YYYY-MM-DD HH:mm:ss" in the advertiser's own timezone;
-          // take the date part only and never shift it.
-          date: String(d.stat_time_day).slice(0, 10),
-          // Report rows carry no currency of their own: currency is sourced from
-          // fetchAdvertiserInfo (the same /advertiser/info/ payload fetchAccountTimezone reads),
-          // never a caller-side guess or default.
-          currency,
-          spendMinor: toMinor(m.spend, 'spend'),
-          impressions: toInt(m.impressions, 'impressions'),
-          clicks: toInt(m.clicks, 'clicks'),
-          // TikTok has no separate link-click metric; null renders as "-", never as 0.
-          linkClicks: null,
-          conversions: toFloat(m.conversion, 'conversion'),
-          // TikTok's integrated report has no checkout-start metric at this level; null keeps it
-          // rendered as "-" rather than claiming zero checkouts.
-          initiateCheckout: null,
-          conversionValueMinor: toMinorOrNull(m.total_purchase_value, 'total_purchase_value'),
-        });
-      }
-
-      totalPage = maxTotalPage(totalPage, json?.data?.page_info);
-      if (page >= totalPage) break;
-      if (page >= this.maxPages) {
-        truncated = true;
-        break;
-      }
-      page += 1;
-    }
-
-    return { rows, truncated };
+        ],
+      },
+      this.maxPages,
+      (d, m) => ({
+        externalAdId: String(d.ad_id),
+        name: String(m.ad_name ?? ''),
+        status: 'UNKNOWN',
+        campaignExternalId: m.campaign_id ? String(m.campaign_id) : null,
+        campaignName: m.campaign_name ? String(m.campaign_name) : null,
+        adsetExternalId: m.adgroup_id ? String(m.adgroup_id) : null,
+        adsetName: m.adgroup_name ? String(m.adgroup_name) : null,
+        // stat_time_day is "YYYY-MM-DD HH:mm:ss" in the advertiser's timezone; take the date part, never shift it.
+        date: String(d.stat_time_day).slice(0, 10),
+        currency,
+        spendMinor: toMinor(m.spend, 'spend'),
+        impressions: toInt(m.impressions, 'impressions'),
+        clicks: toInt(m.clicks, 'clicks'),
+        // TikTok has no separate link-click metric; null renders as "-", never as 0.
+        linkClicks: null,
+        conversions: toFloat(m.conversion, 'conversion'),
+        // No checkout-start metric at this level; null renders as "-" rather than claiming zero.
+        initiateCheckout: null,
+        conversionValueMinor: toMinorOrNull(m.total_purchase_value, 'total_purchase_value'),
+      }),
+    );
   }
 
   private async fetchAdMeta(
@@ -276,12 +366,21 @@ export class TikTokInsightsAdapter implements AdInsightsPort {
   }
 
   private async get(url: string, accessToken: string, label: string): Promise<any> {
-    const res = await this.fetchImpl(url, { headers: { 'Access-Token': accessToken } });
-    if (!res.ok) throw new Error(`TIKTOK ${label} ${res.status}`);
-    const json = (await res.json()) as { code?: number; message?: string };
+    const request = () => this.fetchImpl(url, { headers: { 'Access-Token': accessToken } });
+    let res = await request();
+    let json = res.ok ? ((await res.json()) as { code?: number; message?: string }) : null;
+    // Rate limiting arrives either as HTTP 429 or as HTTP 200 with body code 40100.
+    const limited = () => res.status === 429 || json?.code === RATE_LIMIT_CODE;
+    for (const delay of RATE_LIMIT_BACKOFF_MS) {
+      if (!limited()) break;
+      await this.sleep(delay);
+      res = await request();
+      json = res.ok ? ((await res.json()) as { code?: number; message?: string }) : null;
+    }
+    if (!res.ok || !json) throw new Error(`TIKTOK ${label} ${res.status}`);
     // TikTok answers HTTP 200 with a non-zero envelope code on failure; trusting the HTTP status
     // alone silently produces empty reports.
-    if (json?.code !== 0) throw new Error(`TIKTOK ${label} ${json?.code}: ${json?.message ?? 'unknown'}`);
+    if (json.code !== 0) throw new Error(`TIKTOK ${label} ${json.code}: ${json.message ?? 'unknown'}`);
     return json;
   }
 }

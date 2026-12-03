@@ -7,6 +7,9 @@ import { requireWriteAccess } from "@/composition/external-auth";
 import type { ApiClientPrincipal } from "@/modules/shared-kernel/principal";
 import { toMcpError } from "./errors";
 import { allToolDefinitions } from "./tools";
+import { filterAvailableTools } from "./tool-definition";
+import { composeToolDescription, type AgentAccessConfig } from "@/lib/agent-access/config";
+import { runAuditedToolCall } from "@/lib/audit/tool-call";
 
 export const MCP_SERVER_NAME = "autonnel";
 export const MCP_SERVER_VERSION = "1.0.0";
@@ -19,8 +22,15 @@ export interface BuiltMcpServer {
 
 // Built per request: tenant id and principal live in AsyncLocalStorage, so a server instance
 // reused across requests would close over one caller's tenant and leak it into the next.
-export function makeMcpServer(input: { locals: unknown; principal: ApiClientPrincipal }): BuiltMcpServer {
+export async function makeMcpServer(input: {
+  locals: unknown;
+  principal: ApiClientPrincipal;
+  access?: Pick<AgentAccessConfig, "instructions" | "toolNotes">;
+}): Promise<BuiltMcpServer> {
   const { locals, principal } = input;
+  const instructions = input.access?.instructions ?? "";
+  const notes = input.access?.toolNotes ?? {};
+  const describeTool = (name: string, builtIn: string) => composeToolDescription(builtIn, notes[name]);
 
   // Checked against the principal passed in, not the ALS-resolved one: this factory is called
   // with an explicit principal before that principal is necessarily the ALS-current one (e.g.
@@ -35,15 +45,15 @@ export function makeMcpServer(input: { locals: unknown; principal: ApiClientPrin
   const registry = new InProcessMcpServer();
   // tools/list is filtered to what this key is granted, so an ORDERS-only key is never shown
   // page-authoring tools it cannot call.
-  const permitted = allToolDefinitions().filter((d) =>
-    principal.permissions.has(toFeatureKey(d.requiredFeature)),
+  const permitted = await filterAvailableTools(
+    allToolDefinitions().filter((d) => principal.permissions.has(toFeatureKey(d.requiredFeature))),
   );
   for (const def of permitted) {
     registry.registerTool(
       {
         name: def.name,
         title: def.title,
-        description: def.description,
+        description: describeTool(def.name, def.description),
         requiredFeature: def.requiredFeature,
         writeAccess: def.writeAccess,
         inputSchema: def.inputSchema,
@@ -56,18 +66,22 @@ export function makeMcpServer(input: { locals: unknown; principal: ApiClientPrin
 
   async function callTool(name: string, args: unknown) {
     try {
-      const out = await invoker.execute(name, args);
+      const writeAccess = permitted.find((d) => d.name === name)?.writeAccess ?? false;
+      const out = await runAuditedToolCall({ name, writeAccess }, () => invoker.execute(name, args));
       return { content: [{ type: "text" as const, text: JSON.stringify(out, null, 2) }] };
     } catch (err) {
       throw toMcpError(err);
     }
   }
 
-  const server = new McpServer({ name: MCP_SERVER_NAME, version: MCP_SERVER_VERSION });
+  const server = new McpServer(
+    { name: MCP_SERVER_NAME, version: MCP_SERVER_VERSION },
+    instructions ? { instructions } : undefined,
+  );
   for (const def of permitted) {
     server.registerTool(
       def.name,
-      { title: def.title, description: def.description, inputSchema: def.inputSchema },
+      { title: def.title, description: describeTool(def.name, def.description), inputSchema: def.inputSchema },
       (args: unknown) => callTool(def.name, args),
     );
   }

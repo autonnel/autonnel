@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const h = vi.hoisted(() => ({
   getLastMock: vi.fn(),
-  orderFindMany: vi.fn(),
+  queryOrderRows: vi.fn(),
   funnelFindMany: vi.fn(),
   recallAttemptFindMany: vi.fn(),
   queryVisitorCount: vi.fn(),
@@ -14,7 +14,6 @@ const h = vi.hoisted(() => ({
 
 vi.mock('@/modules/platform/infra/prisma-tenant-extension', () => ({
   getTenantPrisma: () => ({
-    order: { findMany: h.orderFindMany },
     funnel: { findMany: h.funnelFindMany },
     recallAttempt: { findMany: h.recallAttemptFindMany },
   }),
@@ -25,6 +24,7 @@ vi.mock('@/lib/dashboard/funnel-stats-queries', () => ({
   queryVisitorCountsByFunnel: h.queryVisitorCountsByFunnel,
   queryAttributedOrders: h.queryAttributedOrders,
   queryLatestTrafficAt: h.queryLatestTrafficAt,
+  queryOrderRows: h.queryOrderRows,
 }));
 vi.mock('@/lib/dashboard/system-activity', () => ({
   loadSystemActivity: vi.fn().mockResolvedValue([]),
@@ -38,9 +38,9 @@ vi.mock('@/composition/make-ads-deps', () => ({
 vi.mock('@/lib/config/keys', () => ({
   getLastConversionAnalysisResult: h.getLastMock,
 }));
-vi.mock('@/lib/config/payment', () => ({
-  listPaymentProviders: vi.fn().mockResolvedValue([]),
-  getPaymentProviderEntryWithCredentials: vi.fn().mockResolvedValue(null),
+vi.mock('@/lib/payments/accounts', () => ({
+  listPaymentAccounts: vi.fn().mockResolvedValue([]),
+  getPaymentAccountCredentials: vi.fn().mockResolvedValue(null),
 }));
 vi.mock('@/lib/config/email', () => ({
   getEmailKvConfigWithCredentials: vi.fn().mockResolvedValue(null),
@@ -53,14 +53,18 @@ const NOW = new Date('2026-05-03T16:00:00Z');
 beforeEach(() => {
   vi.clearAllMocks();
   h.getLastMock.mockResolvedValue(undefined);
-  // KPI orders query (where.createdAt) vs recall-revenue query (where.saleRef).
-  h.orderFindMany.mockImplementation((args: { where?: { saleRef?: unknown } }) => {
-    if (args?.where?.saleRef) return Promise.resolve([{ saleRef: 'sale_1', capturedTotal: 5000 }]);
+  // KPI orders query (since) vs recall-revenue query (saleRefs).
+  h.queryOrderRows.mockImplementation((opts: { saleRefs?: string[] }) => {
+    if (opts?.saleRefs) {
+      return Promise.resolve([
+        { saleRef: 'sale_1', createdAt: NOW, status: 'PAID', capturedTotal: 5000, currencyCode: 'USD' },
+      ]);
+    }
     return Promise.resolve([
-      { createdAt: NOW, status: 'PAID', capturedTotal: 3000 },
-      { createdAt: NOW, status: 'PAID', capturedTotal: 2000 },
-      { createdAt: NOW, status: 'PENDING', capturedTotal: 0 },
-      { createdAt: NOW, status: 'PAID', capturedTotal: 1000 },
+      { saleRef: 's1', createdAt: NOW, status: 'PAID', capturedTotal: 3000, currencyCode: 'USD' },
+      { saleRef: 's2', createdAt: NOW, status: 'PAID', capturedTotal: 2000, currencyCode: 'USD' },
+      { saleRef: 's3', createdAt: NOW, status: 'PENDING', capturedTotal: 0, currencyCode: 'USD' },
+      { saleRef: 's4', createdAt: NOW, status: 'PAID', capturedTotal: 1000, currencyCode: 'USD' },
     ]);
   });
   h.funnelFindMany.mockResolvedValue([
@@ -85,7 +89,7 @@ beforeEach(() => {
   h.queryLatestTrafficAt.mockResolvedValue(new Date(NOW.getTime() - 5 * 60e3));
 });
 
-describe('loadOverviewData — conversion KPI', () => {
+describe('loadOverviewData - conversion KPI', () => {
   it('computes conversion from real orders / site visits (not hardcoded 0)', async () => {
     const data = await loadOverviewData(NOW);
     // 4 orders (any status) in 24h / 10 visits = 40.00%
@@ -101,7 +105,7 @@ describe('loadOverviewData — conversion KPI', () => {
   });
 });
 
-describe('loadOverviewData — per-funnel rows', () => {
+describe('loadOverviewData - per-funnel rows', () => {
   it('fills each funnel row with real visits/orders/conv', async () => {
     const data = await loadOverviewData(NOW);
     const alpha = data.funnels.rows.find((r) => r.id === 'f1')!;
@@ -118,7 +122,7 @@ describe('loadOverviewData — per-funnel rows', () => {
   });
 });
 
-describe('loadOverviewData — recall recovered', () => {
+describe('loadOverviewData - recall recovered', () => {
   it('counts recovered attempts and sums linked order revenue', async () => {
     const data = await loadOverviewData(NOW);
     expect(data.recallRecovered.count).toBe(1);
@@ -133,7 +137,7 @@ describe('loadOverviewData — recall recovered', () => {
   });
 });
 
-describe('loadOverviewData — last activity', () => {
+describe('loadOverviewData - last activity', () => {
   it('tracks the most recent traffic, not the stale funnel edit time', async () => {
     const data = await loadOverviewData(NOW);
     // latest traffic 5m ago beats funnel.updatedAt 3d ago
@@ -141,7 +145,7 @@ describe('loadOverviewData — last activity', () => {
   });
 });
 
-describe('loadOverviewData — lastAnalysis', () => {
+describe('loadOverviewData - lastAnalysis', () => {
   it('returns lastAnalysis: null when AppConfig key is missing', async () => {
     h.getLastMock.mockResolvedValue(undefined);
     const data = await loadOverviewData(NOW);
@@ -166,5 +170,64 @@ describe('loadOverviewData — lastAnalysis', () => {
     h.getLastMock.mockResolvedValue(stored);
     const data = await loadOverviewData(NOW);
     expect(data.lastAnalysis).toEqual(stored);
+  });
+});
+
+describe('loadOverviewData - revenue per currency', () => {
+  it('keeps a single-currency headline unchanged', async () => {
+    const data = await loadOverviewData(NOW);
+    expect(data.metrics.revenue.label).toBe('Revenue (24h)');
+    expect(data.metrics.revenue.value).toBe('$60.00');
+    expect(data.metrics.revenue.note).toBeUndefined();
+  });
+
+  it('never adds amounts in different currencies', async () => {
+    h.queryOrderRows.mockImplementation((opts: { saleRefs?: string[] }) => {
+      if (opts?.saleRefs) {
+        return Promise.resolve([
+          { saleRef: 'sale_1', createdAt: NOW, status: 'PAID', capturedTotal: 5000, currencyCode: 'EUR' },
+        ]);
+      }
+      return Promise.resolve([
+        { saleRef: 's1', createdAt: NOW, status: 'PAID', capturedTotal: 3000, currencyCode: 'USD' },
+        { saleRef: 's2', createdAt: NOW, status: 'PAID', capturedTotal: 2000, currencyCode: 'USD' },
+        { saleRef: 's3', createdAt: NOW, status: 'PAID', capturedTotal: 9900, currencyCode: 'EUR' },
+      ]);
+    });
+    const data = await loadOverviewData(NOW);
+    expect(data.metrics.revenue.label).toBe('Revenue (24h) · USD');
+    expect(data.metrics.revenue.value).toBe('$50.00');
+    expect(data.metrics.revenue.note).toBe('Also 99.00 EUR, not converted');
+    expect(data.recallRecovered.revenue).toBe('50.00 EUR');
+  });
+});
+
+describe('loadOverviewData - domain scope', () => {
+  const scope = { host: 'brand-a.test', pageIds: ['p1'], funnelIds: ['f2'] };
+
+  it('passes the host to every visit and order query', async () => {
+    await loadOverviewData(NOW, { scope });
+    expect(h.queryOrderRows).toHaveBeenCalledWith(expect.objectContaining({ host: 'brand-a.test' }));
+    expect(h.queryVisitorCount).toHaveBeenCalledWith(null, expect.any(Date), expect.any(Date), true, null, 'brand-a.test');
+    expect(h.queryVisitorSparkline).toHaveBeenCalledWith(null, NOW, 24, true, 'brand-a.test');
+    expect(h.queryVisitorCountsByFunnel).toHaveBeenCalledWith(expect.any(Date), NOW, 'brand-a.test');
+    expect(h.queryAttributedOrders).toHaveBeenCalledWith(null, expect.any(Date), undefined, { host: 'brand-a.test' });
+    expect(h.queryLatestTrafficAt).toHaveBeenCalledWith('brand-a.test');
+  });
+
+  it('lists only funnels with a page on the domain', async () => {
+    const data = await loadOverviewData(NOW, { scope });
+    expect(data.funnels.rows.map((r) => r.id)).toEqual(['f2']);
+    expect(data.funnels.totalCount).toBe(1);
+  });
+
+  it('drops recall recoveries whose order is not on the domain', async () => {
+    h.recallAttemptFindMany.mockResolvedValue([
+      { checkoutRef: 'sale_1', updatedAt: NOW },
+      { checkoutRef: 'sale_other', updatedAt: NOW },
+    ]);
+    const data = await loadOverviewData(NOW, { scope });
+    expect(data.recallRecovered.count).toBe(1);
+    expect(data.recallRecovered.revenue).toBe('$50.00');
   });
 });

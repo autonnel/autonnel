@@ -12,8 +12,8 @@ describe('LlmPanel add drawer', () => {
     render(<LlmPanel initialModels={[]} />);
     fireEvent.click(screen.getByRole('button', { name: `+ Add ${label} Model` }));
 
-    await waitFor(() => expect((screen.getByLabelText('Type') as HTMLSelectElement).value).toBe(type));
-    const providerSelect = screen.getByLabelText('Provider') as HTMLSelectElement;
+    await waitFor(() => expect((screen.getByLabelText('Type') as unknown as HTMLSelectElement).value).toBe(type));
+    const providerSelect = screen.getByLabelText('Provider') as unknown as HTMLSelectElement;
     expect(providerSelect.selectedOptions[0].textContent).toBe(provider);
   });
 });

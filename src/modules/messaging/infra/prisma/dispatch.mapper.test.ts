@@ -25,5 +25,19 @@ describe('dispatch mapper', () => {
     expect(back.providerMessageId).toBe('pm-1');
     expect(back.rendered?.subject).toBe('s');
     expect(back.recipient.normalized).toBe('b@x.com');
+    expect(back.senderHost).toBeNull();
+  });
+
+  it('round-trips the sender host so retries keep the domain identity', () => {
+    const d = Dispatch.queue({
+      tenantId: 'default', idempotencyKey: 'k2', channel: ChannelType.EMAIL,
+      recipient: Address.of(ChannelType.EMAIL, 'b@x.com'), templateKey: TemplateKey.of('order.receipt'),
+      templateVersionId: 'tv-1', senderIdentityId: 's-1', correlation: { sourceContext: 'order-fulfillment' },
+      senderHost: 'shop-b.example.com',
+    });
+    d.id = 'disp-2';
+    const row = dispatchToRow(d);
+    expect(row.senderHost).toBe('shop-b.example.com');
+    expect(rowToDispatch(row as any).senderHost).toBe('shop-b.example.com');
   });
 });

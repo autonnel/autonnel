@@ -421,7 +421,7 @@ function TikTokTestEvent({ platformId }: { platformId: string }) {
 
 function OptionalPlatformTools({ platform }: { platform: AdPlatform }) {
   const supportsMapping = useMemo(
-    () => platform.platform === 'FACEBOOK' || platform.platform === 'TIKTOK',
+    () => platform.platform === 'FACEBOOK' || platform.platform === 'TIKTOK' || platform.platform === 'BING_ADS',
     [platform.platform]
   );
 

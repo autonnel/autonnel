@@ -1,5 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
+// Audit rows are covered by the *.audit tests; here they would only hit the dummy test database.
+vi.mock('@/lib/audit/record', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/audit/record')>()),
+  recordAudit: () => undefined,
+}));
+
 // Current model exercised here:
 //  - Prisma is resolved via getBasePrisma() (not a `prisma` singleton).
 //  - A role's features live in the `grants` array column on Role (no roleFeature join table);
@@ -115,12 +121,12 @@ describe('PrismaPermissionRepository', () => {
     expect(cacheInvalidateAll).toHaveBeenCalledTimes(1);
   });
 
-  it('setRoleFeatures replaces the role grants array atomically and invalidates cache', async () => {
+  it('setRoleFeatures stores feature ids as grant keys, replaces the grants atomically and invalidates cache', async () => {
     mockRole.updateMany.mockResolvedValue({ count: 1 });
     await repo.setRoleFeatures('r1', ['orders', 'orders.view'] as any);
     expect(mockRole.updateMany).toHaveBeenCalledWith({
       where: { id: 'r1', tenantId: 'default' },
-      data: { grants: ['orders', 'orders.view'] },
+      data: { grants: ['ORDERS', 'ORDERS_VIEW'] },
     });
     expect(cacheInvalidateAll).toHaveBeenCalledTimes(1);
   });
@@ -137,9 +143,9 @@ describe('PrismaPermissionRepository', () => {
 
   it('setRoleFeatures dedupes input', async () => {
     mockRole.updateMany.mockResolvedValue({ count: 1 });
-    await repo.setRoleFeatures('r1', ['orders', 'orders'] as any);
+    await repo.setRoleFeatures('r1', ['orders', 'orders', 'ORDERS'] as any);
     const args = mockRole.updateMany.mock.calls[0][0];
-    expect(args.data.grants).toEqual(['orders']);
+    expect(args.data.grants).toEqual(['ORDERS']);
   });
 
   it('assignUserRole merges the role into membership roleIds and invalidates per-user cache', async () => {

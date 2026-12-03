@@ -76,11 +76,12 @@ export async function validateApiToken(authHeader: string | null): Promise<ApiTo
     async () => {
       const record = await getBasePrisma().apiKey.findUnique({
         where: { keyHash },
-        select: { id: true, status: true, tenantId: true, expiresAt: true, writeAccess: true },
+        select: { userId: true, status: true, tenantId: true, expiresAt: true, writeAccess: true },
       });
-      if (!record || record.status !== 'active') return null;
+      // A key without an owner has no permissions to act with.
+      if (!record || record.status !== 'active' || !record.userId) return null;
       return {
-        userId: record.id,
+        userId: record.userId,
         tenantId: record.tenantId,
         expiresAt: record.expiresAt ? record.expiresAt.toISOString() : null,
         writeAccess: record.writeAccess,

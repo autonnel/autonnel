@@ -4,15 +4,18 @@ import { createLogger } from '../lib/logger';
 import { safeFetch } from '../lib/utils/safe-url';
 import { runSweep } from '../lib/cron/run-sweep';
 import { PLUGIN_CRON_TRIGGER } from '../lib/cron/catalog';
-import { getConversionSubscribers, getPluginCrons, getPluginJobHandlers, getPluginModels } from '../lib/plugins/registry';
-import type { PluginCache, PluginConversion, PluginModelDelegate, PluginRuntime } from '../lib/plugins/types';
+import { getConversionSubscribers, getPluginAuditActions, getPluginCrons, getPluginJobHandlers, getPluginModels } from '../lib/plugins/registry';
+import { recordAudit } from '../lib/audit/record';
+import type { PluginCache, PluginConversion, PluginModelDelegate, PluginPageRef, PluginRuntime } from '../lib/plugins/types';
 import { getCache } from '../lib/adapters/cache';
 import { getCurrentTenantId } from '../lib/tenant/context';
 import { getPluginPaymentProvider } from '../lib/plugins/payment-providers';
-import { AppConfigTenantConfigAdapter } from '../modules/payments/infra/config/tenant-config.adapter';
-import type { PspSlug } from '../modules/payments/domain/value-objects';
+import { getPaymentAccountCredentials, listPaymentAccounts } from '../lib/payments/accounts';
 import { getTenantPrisma } from '../modules/platform/infra/prisma-tenant-extension';
+import { recordExternalConversion } from './plugin-external-conversions';
+import { makeActivityIngest } from './analytics/make-activity';
 import { makePlatform, registerJobHandler } from './make-platform';
+import { makePluginLlmPort, makePluginReadPort } from './plugin-read-port';
 
 const logger = createLogger('PluginRuntime');
 
@@ -25,6 +28,12 @@ type Locals = { cfContext?: { waitUntil(p: Promise<unknown>): void } } | undefin
 export function makePluginRuntime(pluginName: string, locals?: Locals): PluginRuntime {
   const pluginLogger = createLogger(`plugin:${pluginName}`);
   return {
+    listPages: async () =>
+      (await getTenantPrisma().page.findMany({
+        select: { id: true, name: true, slug: true, type: true, status: true },
+        orderBy: { updatedAt: 'desc' },
+        take: 2000,
+      })) as PluginPageRef[],
     getConfig: <T>(key: string) => getConfig<T>(key),
     enqueueJob: async (kind, idempotencyKey, payload) => {
       registerPluginJobHandlers();
@@ -44,7 +53,48 @@ export function makePluginRuntime(pluginName: string, locals?: Locals): PluginRu
       }),
     model: (name) => pluginModel(pluginName, name),
     cache: pluginCache(pluginName),
-    paymentConfig: (slug) => pluginPaymentConfig(pluginName, slug),
+    paymentAccounts: (slug) => pluginPaymentAccounts(pluginName, slug),
+    read: makePluginReadPort(),
+    llm: makePluginLlmPort(),
+    recordExternalConversion: async (input) => {
+      const [{ makeAcquisitionAds }, { createAdsDepsForRequest }] = await Promise.all([
+        import('./make-acquisition-ads'),
+        import('./make-ads-deps'),
+      ]);
+      const ads = await makeAcquisitionAds(await createAdsDepsForRequest(locals as never));
+      const { externalConversion } = getTenantPrisma();
+      const tenantId = getCurrentTenantId();
+      return recordExternalConversion(input, {
+        db: {
+          externalConversion: {
+            createMany: ({ data, skipDuplicates }) =>
+              externalConversion.createMany({ data: data.map((row) => ({ ...row, tenantId })), skipDuplicates }),
+            updateMany: (args) => externalConversion.updateMany(args),
+          },
+        },
+        recordConversion: (conversion) => ads.recordConversion.recordConversion(conversion),
+      });
+    },
+    recordActivityEvent: async (event) => {
+      if (event.kind !== 'outbound_click' && !event.kind.startsWith(`plugin:${pluginName}:`)) {
+        throw new Error(`plugin ${pluginName} cannot record activity kind ${event.kind}`);
+      }
+      const { stored } = await makeActivityIngest().recordActivity({ events: [event] });
+      if (stored === 0) throw new Error(`activity event ${event.kind} was rejected as invalid`);
+    },
+    recordAudit: (entry) => {
+      if (!Object.hasOwn(getPluginAuditActions(pluginName), entry.event)) {
+        throw new Error(`plugin ${pluginName} did not declare audit action ${entry.event} in auditActions`);
+      }
+      recordAudit({
+        action: `plugin.${pluginName}.${entry.event}`,
+        entityType: entry.entityType,
+        entityId: entry.entityId,
+        entityLabel: entry.entityLabel,
+        summary: entry.summary,
+        changes: entry.changes,
+      });
+    },
     logger: {
       info: (message, meta) => pluginLogger.info(message, meta),
       warn: (message, meta) => pluginLogger.warn(message, meta),
@@ -75,11 +125,18 @@ function pluginCache(pluginName: string): PluginCache {
   };
 }
 
-async function pluginPaymentConfig(pluginName: string, slug: string): Promise<Record<string, string>> {
+// Account-level config only: settings plus decrypted credentials, never the per-domain binding fields.
+async function pluginPaymentAccounts(pluginName: string, slug: string): Promise<Array<{ id: string; config: Record<string, string> }>> {
   if (getPluginPaymentProvider(slug)?.pluginName !== pluginName) {
     throw new Error(`payment provider ${slug} is not registered by plugin ${pluginName}`);
   }
-  return new AppConfigTenantConfigAdapter().providerConfig(slug as PspSlug);
+  const accounts = (await listPaymentAccounts(slug)).filter((a) => a.isActive);
+  return Promise.all(
+    accounts.map(async (a) => ({
+      id: a.id,
+      config: { ...(a.settings as Record<string, string>), ...((await getPaymentAccountCredentials(a.id)) ?? {}) },
+    })),
+  );
 }
 
 // Each cron is its own sweep: a throw is logged and isolated, and the lock plus interval marker are per cron.

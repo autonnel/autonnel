@@ -1,10 +1,20 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { z } from "zod";
+vi.mock("@/lib/audit/record", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/audit/record")>()),
+  recordAudit: () => undefined,
+}));
+vi.mock("@/lib/agent-access/config", async (orig) => ({
+  ...(await orig<typeof import("@/lib/agent-access/config")>()),
+  getAgentAccess: async () => ({ mcpEnabled: true, restEnabled: true, instructions: "", toolNotes: {} }),
+}));
+
 
 const state = vi.hoisted(() => ({
   authScope: ["PAGES"] as string[],
   writeAccess: true,
   handler: vi.fn(async (input: unknown) => ({ ok: true, input })),
+  renderHandler: vi.fn(async () => ({ rendered: true })),
 }));
 
 vi.mock("@/composition/identity-deps", () => ({ resolveIdentityDeps: () => ({}) }));
@@ -73,6 +83,16 @@ vi.mock("./tools", () => ({
       inputSchema: z.object({ page: z.number().int().nullable().default(1) }).strict(),
       handler: async (input: unknown) => ({ read: true, input }),
     },
+    {
+      name: "render_page",
+      title: "Render a page",
+      description: "d",
+      requiredFeature: "PAGES",
+      writeAccess: false,
+      isAvailable: async () => false,
+      inputSchema: z.object({ url: z.string() }),
+      handler: state.renderHandler,
+    },
   ],
 }));
 
@@ -101,6 +121,29 @@ beforeEach(() => {
 });
 
 describe("toolRoute", () => {
+  it("returns 404 for a tool that is not available in this deployment", async () => {
+    const res = (await toolRoute("render_page")(ctx({ body: { url: "https://shop.example/" } }))) as Response;
+    expect(res.status).toBe(404);
+    expect(((await res.json()) as { error: string }).error).toMatch(/not available/);
+    expect(state.renderHandler).not.toHaveBeenCalled();
+  });
+
+  it("maps a payload-too-large tool error to 413", async () => {
+    const { McpPayloadTooLargeError } = await import("./tool-errors");
+    state.handler.mockRejectedValueOnce(new McpPayloadTooLargeError("too big"));
+    const res = (await toolRoute("update_page")(ctx({ body: { pageId: "p1" } }))) as Response;
+    expect(res.status).toBe(413);
+    expect(await res.json()).toEqual({ error: "too big" });
+  });
+
+  it("maps a locked page to 423 with the PAGE_LOCKED code", async () => {
+    const { PageLockedError, PAGE_LOCKED_MESSAGE } = await import("@/lib/pages/page-lock");
+    state.handler.mockRejectedValueOnce(new PageLockedError(["p1"]));
+    const res = (await toolRoute("update_page")(ctx({ body: { pageId: "p1" } }))) as Response;
+    expect(res.status).toBe(423);
+    expect(await res.json()).toEqual({ error: PAGE_LOCKED_MESSAGE, code: "PAGE_LOCKED" });
+  });
+
   it("returns 401 without a key", async () => {
     const res = (await toolRoute("update_page")(ctx({ body: { pageId: "p1" }, auth: false }))) as Response;
     expect(res.status).toBe(401);

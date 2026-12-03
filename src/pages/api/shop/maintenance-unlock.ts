@@ -1,21 +1,15 @@
 import type { APIRoute } from 'astro';
 import { verifyPassword } from '@/lib/auth/password';
-import { getMaintenanceConfig } from '@/lib/config/keys';
+import { findTenantDomain, requestHost } from '@/lib/branding/domain-identity';
 import { createLogger } from '@/lib/logger';
 import { createMaintenanceUnlockToken } from '@/lib/auth/maintenance-unlock-token';
 import { getClientIp } from '@/lib/api/client-ip';
 import { enforceRateLimit, rateLimitKey, RATE_LIMITS } from '@/lib/adapters/rate-limit';
+import { MAINTENANCE_COOKIE, maintenanceResponse } from '@/lib/storefront/maintenance';
 
 const logger = createLogger('MaintenanceUnlock');
 
-const COOKIE_NAME = 'maintenance_pass';
 const COOKIE_MAX_AGE = 60 * 60 * 24;
-const MAINTENANCE_PAGE = '/_errors/maintenance';
-
-function maintenanceRedirect(error?: string): Response {
-  const location = error ? `${MAINTENANCE_PAGE}?error=${encodeURIComponent(error)}` : MAINTENANCE_PAGE;
-  return new Response(null, { status: 303, headers: { Location: location, 'Cache-Control': 'no-store' } });
-}
 
 function tooManyAttempts(retryAfterSeconds: number): Response {
   return new Response(null, {
@@ -39,19 +33,19 @@ export const POST: APIRoute = async ({ request, url, redirect }) => {
     logger.warn('Failed to parse unlock body', { error: err });
   }
 
-  const cfg = await getMaintenanceConfig();
+  const domain = await findTenantDomain(requestHost(request));
 
-  if (!cfg?.enabled) {
+  if (!domain?.maintenanceEnabled) {
     return redirect('/', 303);
   }
 
-  const hash = cfg.passwordHash;
+  const hash = domain.maintenancePasswordHash;
   if (!hash) {
-    return maintenanceRedirect();
+    return maintenanceResponse(domain);
   }
 
   if (password.length === 0) {
-    return maintenanceRedirect('Incorrect password.');
+    return maintenanceResponse(domain, 'Incorrect password.');
   }
 
   // Throttle BEFORE bcrypt: a cost-factor-10 comparison is deliberately expensive, so an
@@ -70,13 +64,13 @@ export const POST: APIRoute = async ({ request, url, redirect }) => {
 
   const ok = await verifyPassword(password, hash);
   if (!ok) {
-    return maintenanceRedirect('Incorrect password.');
+    return maintenanceResponse(domain, 'Incorrect password.');
   }
 
   const isHttps = url.protocol === 'https:';
   const unlockToken = await createMaintenanceUnlockToken(hash);
   const cookieParts = [
-    `${COOKIE_NAME}=${encodeURIComponent(unlockToken)}`,
+    `${MAINTENANCE_COOKIE}=${encodeURIComponent(unlockToken)}`,
     `Max-Age=${COOKIE_MAX_AGE}`,
     'Path=/',
     'HttpOnly',

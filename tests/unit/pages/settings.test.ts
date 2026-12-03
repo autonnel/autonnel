@@ -1,7 +1,5 @@
 import { describe, it, expect } from 'vitest';
 import {
-  resolveSettingsTab,
-  SETTINGS_TABS,
   statusBadgeClasses,
   httpStatusTone,
   describeRuntime,
@@ -15,58 +13,6 @@ import {
 
 const NOW = new Date('2026-04-24T12:00:00Z');
 const DAY = 24 * 60 * 60 * 1000;
-
-describe('resolveSettingsTab', () => {
-  it('falls back to branding for unknown values', () => {
-    expect(resolveSettingsTab(null)).toBe('branding');
-    expect(resolveSettingsTab(undefined)).toBe('branding');
-    expect(resolveSettingsTab('')).toBe('branding');
-    expect(resolveSettingsTab('mystery')).toBe('branding');
-  });
-  it('maps known values', () => {
-    expect(resolveSettingsTab('branding')).toBe('branding');
-    expect(resolveSettingsTab('recall')).toBe('recall');
-    expect(resolveSettingsTab('coupons')).toBe('coupons');
-    expect(resolveSettingsTab('api-keys')).toBe('api-keys');
-    expect(resolveSettingsTab('logs')).toBe('logs');
-  });
-  it('normalizes synonyms', () => {
-    expect(resolveSettingsTab('apikeys')).toBe('api-keys');
-    expect(resolveSettingsTab('keys')).toBe('api-keys');
-    expect(resolveSettingsTab('LOGS')).toBe('logs');
-  });
-});
-
-describe('SETTINGS_TABS', () => {
-  it('exposes the expected tabs in expected order', () => {
-    expect(SETTINGS_TABS.map((t) => t.id)).toEqual([
-      'branding',
-      'localization',
-      'domains',
-      'custom-code',
-      'storage',
-      'llm',
-      'integrations',
-      'email',
-      'email-templates',
-      'recall',
-      'maintenance',
-      'payment',
-      'ecommerce',
-      'coupons',
-      'users',
-      'permissions',
-      'api-keys',
-      'logs',
-    ]);
-  });
-  it('every tab has a label and description', () => {
-    for (const tab of SETTINGS_TABS) {
-      expect(tab.label.length).toBeGreaterThan(0);
-      expect(tab.description.length).toBeGreaterThan(0);
-    }
-  });
-});
 
 describe('statusBadgeClasses', () => {
   it('returns the right palette per tone', () => {

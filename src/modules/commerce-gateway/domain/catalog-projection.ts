@@ -8,6 +8,7 @@ export interface CatalogVariantViewProps {
   sku?: string;
   presentmentPrices: PresentmentPriceMap;
   inventory: InventorySnapshot;
+  imageUrl?: string;
 }
 
 export class CatalogVariantView {
@@ -29,6 +30,9 @@ export class CatalogVariantView {
   }
   get inventory(): InventorySnapshot {
     return this.props.inventory;
+  }
+  get imageUrl(): string | undefined {
+    return this.props.imageUrl;
   }
   hasResolvablePrice(): boolean {
     return !this.props.presentmentPrices.isEmpty();

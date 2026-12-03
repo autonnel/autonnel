@@ -1,5 +1,7 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { isAdminHost, isPublicStorefrontPath } from '@/lib/runtime/admin-host';
+import { registerPlugins } from '@/integration/register-plugins';
+import { resetUiAndPolicyRegistry } from '@/lib/plugins/registry';
 
 const original = process.env.ADMIN_DOMAIN;
 
@@ -66,5 +68,18 @@ describe('isPublicStorefrontPath', () => {
     expect(isPublicStorefrontPath('/login')).toBe(false);
     expect(isPublicStorefrontPath('/settings/branding')).toBe(false);
     expect(isPublicStorefrontPath('/api/funnels')).toBe(false);
+  });
+});
+
+describe('public plugin route prefixes', () => {
+  afterEach(() => resetUiAndPolicyRegistry());
+
+  it('public plugin route prefix is public on storefront hosts', () => {
+    expect(isPublicStorefrontPath('/go/aff/abc')).toBe(false);
+    registerPlugins([{ name: 'p', version: '1.0.0', routes: [{ pattern: '/go/aff/[id]', entrypoint: 'x.astro', public: true }] }], { checkEngines: false });
+    expect(isPublicStorefrontPath('/go/aff/abc')).toBe(true);
+    expect(isPublicStorefrontPath('/go/other')).toBe(false);
+    resetUiAndPolicyRegistry();
+    expect(isPublicStorefrontPath('/go/aff/abc')).toBe(false);
   });
 });

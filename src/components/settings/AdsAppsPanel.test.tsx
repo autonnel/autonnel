@@ -2,18 +2,11 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import React from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 
-const h = vi.hoisted(() => ({ apiCall: vi.fn(), pollSyncStatus: vi.fn() }));
+const h = vi.hoisted(() => ({ apiCall: vi.fn() }));
 
 vi.mock('@/lib/api/client', async () => {
   const actual = await vi.importActual<typeof import('@/lib/api/client')>('@/lib/api/client');
   return { ...actual, apiCall: h.apiCall };
-});
-
-vi.mock('@/lib/dashboard/ads-refresh-client', async () => {
-  const actual = await vi.importActual<typeof import('@/lib/dashboard/ads-refresh-client')>(
-    '@/lib/dashboard/ads-refresh-client',
-  );
-  return { ...actual, pollSyncStatus: h.pollSyncStatus };
 });
 
 import AdsAppsPanel from './AdsAppsPanel';
@@ -34,7 +27,6 @@ function platform(overrides: Partial<AdsAppPlatformWire> = {}): AdsAppPlatformWi
 
 beforeEach(() => {
   vi.clearAllMocks();
-  h.pollSyncStatus.mockResolvedValue({ running: false, lastRunAt: null, runs: [] });
 });
 
 describe('AdsAppsPanel - relay visibility', () => {
@@ -43,14 +35,9 @@ describe('AdsAppsPanel - relay visibility', () => {
     expect(screen.getByText('Use our app')).toBeTruthy();
   });
 
-  it('hides the relay button for TikTok, whose relayEnabled is false, and explains why', () => {
-    render(
-      <AdsAppsPanel
-        initial={{ platforms: [platform({ platform: 'TIKTOK', label: 'TikTok Ads', relayEnabled: false })] }}
-      />,
-    );
-    expect(screen.queryByText('Use our app')).toBeNull();
-    expect(screen.getByText(/Hosted relay authorization is not available for TikTok/)).toBeTruthy();
+  it('shows the relay button for TikTok once the relay serves it', () => {
+    render(<AdsAppsPanel initial={{ platforms: [platform({ platform: 'TIKTOK', label: 'TikTok Ads', relayEnabled: true })] }} />);
+    expect(screen.getByText('Use our app')).toBeTruthy();
   });
 
   it('hides the relay button for Bing and states the reporting limitation verbatim', () => {
@@ -116,91 +103,27 @@ describe('AdsAppsPanel - Edit then Save', () => {
   });
 });
 
-describe('AdsAppsPanel - per-connection refresh', () => {
-  const withConnection = platform({
-    platform: 'META',
-    hasConfig: true,
-    clientIdMasked: '••••1234',
-    connections: [{ id: 'conn-1', externalAccountId: 'act_1', status: 'ACTIVE', reportingTimezone: 'UTC' }],
+describe('AdsAppsPanel - connected accounts', () => {
+  const conn = (id: string) => ({ id, externalAccountId: id, displayName: `Account ${id}`, status: 'ACTIVE', reportingTimezone: null, credentialKind: 'OAUTH' as const });
+
+  it('shows only the number of connected accounts, not each account', () => {
+    render(<AdsAppsPanel initial={{ platforms: [platform({ connections: [conn('1'), conn('2'), conn('3')] })] }} />);
+    expect(screen.getByText('3 accounts connected.')).toBeTruthy();
+    expect(screen.queryByText('Account 1')).toBeNull();
+    expect(screen.queryByRole('button', { name: /refresh/i })).toBeNull();
   });
 
-  it('disables the refresh button and shows a non-countdown message on a 429 cooldown', async () => {
-    const fetchMock = vi.fn().mockResolvedValue({
-      ok: false,
-      status: 429,
-      json: async () => ({ retryAfterSeconds: 42, reason: 'cooldown' }),
-    });
-    vi.stubGlobal('fetch', fetchMock);
-
-    render(<AdsAppsPanel initial={{ platforms: [withConnection] }} />);
-    const button = screen.getByRole('button', { name: 'Refresh' });
-    fireEvent.click(button);
-
-    await waitFor(() => expect(screen.getByText(/Refresh is rate limited right now/)).toBeTruthy());
-    expect(screen.queryByText(/42/)).toBeNull();
-    expect((button as HTMLButtonElement).disabled).toBe(true);
-    expect(h.pollSyncStatus).not.toHaveBeenCalled();
-
-    vi.unstubAllGlobals();
+  it('notes how many connections are conversions only', () => {
+    const token = { ...conn('t'), credentialKind: 'TOKEN' as const };
+    render(<AdsAppsPanel initial={{ platforms: [platform({ connections: [conn('1'), token] })] }} />);
+    expect(screen.getByText('1 of them conversions only (no insights sync).')).toBeTruthy();
   });
 
-  it('surfaces a truncated run after a successful refresh', async () => {
-    const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({ started: true }) });
-    vi.stubGlobal('fetch', fetchMock);
-    h.pollSyncStatus.mockResolvedValue({
-      running: false,
-      lastRunAt: '2026-09-12T10:00:00.000Z',
-      runs: [
-        {
-          connectionId: 'conn-1',
-          platform: 'META',
-          status: 'OK',
-          startedAt: '2026-09-12T10:00:00.000Z',
-          finishedAt: '2026-09-12T10:01:00.000Z',
-          adsFetched: 5,
-          daysUpserted: 1,
-          truncated: true,
-          error: null,
-        },
-      ],
-    });
-
-    render(<AdsAppsPanel initial={{ platforms: [withConnection] }} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
-
-    await waitFor(() =>
-      expect(screen.getByText(/only partially fetched this account's spend/)).toBeTruthy(),
-    );
-
-    vi.unstubAllGlobals();
-  });
-
-  it('shows the real error string after a failed refresh', async () => {
-    const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({ started: true }) });
-    vi.stubGlobal('fetch', fetchMock);
-    h.pollSyncStatus.mockResolvedValue({
-      running: false,
-      lastRunAt: '2026-09-12T10:00:00.000Z',
-      runs: [
-        {
-          connectionId: 'conn-1',
-          platform: 'META',
-          status: 'FAILED',
-          startedAt: '2026-09-12T10:00:00.000Z',
-          finishedAt: '2026-09-12T10:00:05.000Z',
-          adsFetched: 0,
-          daysUpserted: 0,
-          truncated: false,
-          error: 'platform token expired',
-        },
-      ],
-    });
-
-    render(<AdsAppsPanel initial={{ platforms: [withConnection] }} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
-
-    await waitFor(() => expect(screen.getByText(/platform token expired/)).toBeTruthy());
-
-    vi.unstubAllGlobals();
+  it('uses the singular for one account and an empty-state line for none', () => {
+    const { unmount } = render(<AdsAppsPanel initial={{ platforms: [platform({ connections: [conn('1')] })] }} />);
+    expect(screen.getByText('1 account connected.')).toBeTruthy();
+    unmount();
+    render(<AdsAppsPanel initial={{ platforms: [platform()] }} />);
+    expect(screen.getByText('No accounts connected yet.')).toBeTruthy();
   });
 });

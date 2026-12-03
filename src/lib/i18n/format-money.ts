@@ -3,6 +3,8 @@ const LOCALE_TAG: Record<string, string> = {
   de: 'de-DE',
   fr: 'fr-FR',
   es: 'es-ES',
+  pl: 'pl-PL',
+  ro: 'ro-RO',
 };
 
 export function formatMoney(amount: number, currencyCode: string, language: string): string {

@@ -1,24 +1,29 @@
 import React, { useEffect, useState } from 'react';
 import type { CustomField } from '@puckeditor/core';
-import { SUPPORTED_PAGE_CURRENCIES } from '@/lib/i18n/page-currencies';
 
 const STORE_DEFAULT_LABEL = 'Store default';
 
-export function currencyOptions(regionCurrencies: string[]): { label: string; value: string }[] {
-  const supported = new Set(SUPPORTED_PAGE_CURRENCIES);
-  const codes = [...new Set(regionCurrencies.map((c) => c.toUpperCase()))].filter((c) => supported.has(c));
-  return [{ label: STORE_DEFAULT_LABEL, value: '' }, ...codes.map((c) => ({ label: c, value: c }))];
+// Regions already list exactly the currencies the commerce backend sells in.
+// null while the regions are still loading.
+export function currencyOptions(regionCurrencies: string[] | null, current = ''): { label: string; value: string }[] {
+  const codes = [...new Set((regionCurrencies ?? []).map((c) => c.toUpperCase()))];
+  const options = [{ label: STORE_DEFAULT_LABEL, value: '' }, ...codes.map((c) => ({ label: c, value: c }))];
+  if (current && !codes.includes(current.toUpperCase())) {
+    const label = regionCurrencies ? `${current} (not enabled in the commerce backend)` : current;
+    options.push({ label, value: current });
+  }
+  return options;
 }
 
 function PageCurrencySelect({ value, onChange }: { value: string; onChange: (value: string) => void }) {
-  const [regionCurrencies, setRegionCurrencies] = useState<string[]>([]);
+  const [regionCurrencies, setRegionCurrencies] = useState<string[] | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     fetch('/api/shop/regions')
-      .then((res) => (res.ok ? res.json() : { regions: [] }) as Promise<{ regions?: { currencyCode?: string }[] }>)
+      .then((res) => (res.ok ? res.json() : null) as Promise<{ regions?: { currencyCode?: string }[] } | null>)
       .then((data) => {
-        if (cancelled) return;
+        if (cancelled || !data) return;
         setRegionCurrencies((data.regions ?? []).map((r) => r.currencyCode).filter((c): c is string => !!c));
       })
       .catch(() => {});
@@ -27,8 +32,7 @@ function PageCurrencySelect({ value, onChange }: { value: string; onChange: (val
     };
   }, []);
 
-  const options = currencyOptions(regionCurrencies);
-  if (value && !options.some((o) => o.value === value)) options.push({ label: value, value });
+  const options = currencyOptions(regionCurrencies, value);
 
   return (
     <select

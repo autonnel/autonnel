@@ -12,6 +12,8 @@ const tiktok = vi.hoisted(() => ({
   resolvedCurrency: null as string | null,
   fetchAdInsights: vi.fn(async () => ({ rows: [], truncated: false })),
   fetchAccountTimezone: vi.fn(async () => null),
+  fetchHourlyInsights: vi.fn(async () => ({ rows: [], truncated: false })),
+  fetchCountryInsights: vi.fn(async () => ({ rows: [], truncated: false })),
 }));
 
 vi.mock('@/modules/acquisition-ads/infra/platforms/tiktok/insights.adapter', () => ({
@@ -24,6 +26,8 @@ vi.mock('@/modules/acquisition-ads/infra/platforms/tiktok/insights.adapter', () 
     this.platform = 'TIKTOK';
     this.fetchAdInsights = tiktok.fetchAdInsights;
     this.fetchAccountTimezone = tiktok.fetchAccountTimezone;
+    this.fetchHourlyInsights = tiktok.fetchHourlyInsights;
+    this.fetchCountryInsights = tiktok.fetchCountryInsights;
     Object.defineProperty(this, 'resolvedCurrency', { get: () => tiktok.resolvedCurrency });
   }),
 }));
@@ -48,6 +52,8 @@ function makeFakeDeps(overrides: Partial<AdsDeps> = {}): AdsDeps {
       funnelAdConnection: {},
       adCreative: {},
       adDailyMetric: {},
+      adHourlyMetric: {},
+      adDailyCountryMetric: {},
       adSyncRun: {},
       page: { findMany: vi.fn(async () => []) },
       funnel: { findMany: vi.fn(async () => []), findFirst: vi.fn(async () => null) },
@@ -261,5 +267,82 @@ describe('makeAcquisitionAds TikTok currency wiring', () => {
       where: { platform: 'TIKTOK', externalAccountId: 'acct-new' },
       data: { reportingCurrency: 'GBP' },
     });
+  });
+});
+
+describe('makeAcquisitionAds breakdown wiring', () => {
+  it('exposes the TikTok breakdown methods with the cached account currency', async () => {
+    const deps = makeFakeDeps();
+    (deps.prisma.adAccountConnection.findMany as any) = vi.fn(async () => [
+      { id: 'conn-tt', platform: 'TIKTOK', externalAccountId: 'acct-eur', reportingTimezone: 'UTC', reportingCurrency: 'EUR' },
+    ]);
+    const ads = await makeAcquisitionAds(deps);
+    await ads.listConnections();
+    const port = ads.insightsFor('TIKTOK')!;
+    const input = { accessToken: 't', externalAccountId: 'acct-eur', start: '2026-01-01', end: '2026-01-02' };
+
+    await port.fetchHourlyInsights!(input);
+    await port.fetchCountryInsights!(input);
+
+    expect(tiktok.fetchHourlyInsights).toHaveBeenCalledWith(input);
+    expect(tiktok.fetchCountryInsights).toHaveBeenCalledWith(input);
+    expect(tiktok.constructedWith).toEqual(['EUR', 'EUR']);
+  });
+
+  it('writes each breakdown window through the batch transaction on the breakdown tables', async () => {
+    const hourlyDelete = vi.fn(() => 'hourly-delete-op');
+    const countryDelete = vi.fn(() => 'country-delete-op');
+    const transaction = vi.fn(async (_ops: unknown[]) => []);
+    const deps = makeFakeDeps({
+      transaction,
+      prisma: {
+        adAccountConnection: {
+          findFirst: vi.fn(async () => null),
+          findMany: vi.fn(async () => [
+            { id: 'conn-tt', platform: 'TIKTOK', externalAccountId: 'acct-1', reportingTimezone: 'UTC', reportingCurrency: 'USD' },
+          ]),
+          update: vi.fn(async () => ({})),
+          updateMany: vi.fn(async () => ({ count: 0 })),
+        },
+        adCreative: { findMany: vi.fn(async () => []) },
+        adHourlyMetric: { deleteMany: hourlyDelete, createMany: vi.fn() },
+        adDailyCountryMetric: { deleteMany: countryDelete, createMany: vi.fn() },
+      } as never,
+    });
+    const ads = await makeAcquisitionAds(deps);
+    const sync = ads.syncInsights as any;
+    sync.deps.accessTokenFor = vi.fn(async () => ({ accessToken: 't' }));
+
+    const result = await ads.syncInsights.syncBreakdowns({ connectionId: 'conn-tt', windowDays: 3 });
+
+    expect(result).toEqual({ connectionId: 'conn-tt', hourly: 'OK', country: 'OK' });
+    expect(transaction).toHaveBeenCalledWith(['hourly-delete-op']);
+    expect(transaction).toHaveBeenCalledWith(['country-delete-op']);
+  });
+});
+
+describe('makeAcquisitionAds listConnections', () => {
+  const rows = [
+    { id: 'oauth', platform: 'META', externalAccountId: 'act_1', reportingTimezone: null, credentialKind: 'OAUTH' },
+    { id: 'token', platform: 'FACEBOOK', externalAccountId: 'pixel_1', reportingTimezone: null, credentialKind: 'TOKEN' },
+  ];
+  const depsWithRows = () => {
+    const deps = makeFakeDeps();
+    (deps.prisma.adAccountConnection.findMany as any) = vi.fn(async (args?: { where?: { credentialKind?: string } }) =>
+      rows.filter((r) => !args?.where?.credentialKind || r.credentialKind === args.where.credentialKind),
+    );
+    return deps;
+  };
+
+  it('skips TOKEN connections in listConnections', async () => {
+    const ads = await makeAcquisitionAds(depsWithRows());
+    expect((await ads.listConnections()).map((c) => c.id)).toEqual(['oauth']);
+  });
+
+  it('keeps OAuth connections in the sync list', async () => {
+    const ads = await makeAcquisitionAds(depsWithRows());
+    expect(await ads.listConnections()).toEqual([
+      { id: 'oauth', platform: 'META', externalAccountId: 'act_1', reportingTimezone: null },
+    ]);
   });
 });

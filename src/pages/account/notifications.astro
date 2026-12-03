@@ -1,0 +1,19 @@
+---
+import DashboardLayout from '@/layouts/DashboardLayout.astro';
+import { checkAuth } from '@/lib/auth/middleware';
+import NotificationMethodPanel from '@/components/account/NotificationMethodPanel';
+import { getPersonalChannel, maskPersonalChannel } from '@/lib/notifications/personal-channel';
+
+const auth = await checkAuth(Astro);
+if (!auth.authenticated || !auth.user) {
+  return Astro.redirect('/login');
+}
+
+const channel = await getPersonalChannel(auth.user.id);
+---
+
+<DashboardLayout title="Notifications">
+  <div class="bg-ds-card border border-ds-line rounded-[10px] shadow-[0_1px_2px_rgba(17,24,39,.04)] px-6 py-5">
+    <NotificationMethodPanel client:load initial={channel ? maskPersonalChannel(channel) : null} />
+  </div>
+</DashboardLayout>

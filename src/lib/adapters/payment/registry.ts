@@ -32,6 +32,13 @@ export interface PaymentFormFieldSpec {
   hint?: string;
 }
 
+// A boolean stored in the provider's `settings` (not a credential).
+export interface PaymentSettingToggleSpec {
+  key: string;
+  label: string;
+  hint?: string;
+}
+
 export type DbPaymentProvider = string;
 
 export interface PaymentProviderRegistration {
@@ -41,6 +48,11 @@ export interface PaymentProviderRegistration {
   display: PaymentDisplayInfo;
   displayName: string;
   formFields: PaymentFormFieldSpec[];
+  // Non-secret, per-domain fields filled in when the provider is bound to a domain; all are required.
+  bindingFields?: PaymentFormFieldSpec[];
+  settingsToggles?: PaymentSettingToggleSpec[];
+  // The provider ignores settings.mode, so the account form hides the Sandbox/Live selector.
+  modeless?: boolean;
   details: Record<string, PaymentDetailInfo>;
   statsColumns: StatsColumnDef[];
   getPublicConfig?: (credentials: Record<string, any>, settings: Record<string, any>) => Record<string, any> | null;
@@ -100,6 +112,10 @@ export function getAllProviders(): PaymentProviderRegistration[] {
   return entries();
 }
 
+export function getBindingFields(provider: string): PaymentFormFieldSpec[] {
+  return getProviderByDbKey(provider)?.bindingFields ?? [];
+}
+
 export function getAllDbProviderKeys(): string[] {
   return [...getStore().byDbProvider.keys()];
 }
@@ -135,6 +151,16 @@ export function getPaymentDisplay(paymentMethod: string): PaymentDisplayInfo {
   const provider = getProviderByMethod(paymentMethod);
   if (provider) return provider.display;
   return { ...FALLBACK_DISPLAY, label: paymentMethod };
+}
+
+export function getPaymentDisplayByProvider(dbProvider: string | null): PaymentDisplayInfo | null {
+  if (!dbProvider) return null;
+  // Core intents store lowercase slugs ('stripe'), registrations use uppercase keys ('STRIPE').
+  const key = dbProvider.toUpperCase();
+  for (const registration of getStore().byDbProvider.values()) {
+    if (registration.dbProvider.toUpperCase() === key) return registration.display;
+  }
+  return null;
 }
 
 export function getPaymentDetailDisplay(paymentDetail: string): PaymentDetailInfo {

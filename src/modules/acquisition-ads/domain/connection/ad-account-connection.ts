@@ -3,6 +3,7 @@ import { isConversionScopeSatisfied, type PlatformRef } from '../value-objects/p
 import { IllegalConnectionTransition, StaleTokenVersion } from '../errors';
 
 export type ConnectionStatus = 'ACTIVE' | 'EXPIRING' | 'REVOKED' | 'SCOPE_INSUFFICIENT';
+export type CredentialKind = 'OAUTH' | 'TOKEN';
 export type DestinationKind = 'PIXEL' | 'CUSTOMER_LIST' | 'EVENT_SET';
 
 export interface ConversionDestination {
@@ -21,6 +22,8 @@ interface ConnectProps {
   accessTokenExpiresAt: Date;
   grantedScopes: string[];
   requiredConversionScopes: string[];
+  displayName?: string | null;
+  credentialKind?: CredentialKind;
 }
 
 export class AdAccountConnection {
@@ -36,6 +39,8 @@ export class AdAccountConnection {
     private readonly _requiredScopes: string[],
     private _tokenVersion: number,
     private _destinations: ConversionDestination[],
+    private _displayName: string | null,
+    readonly credentialKind: CredentialKind,
   ) {}
 
   static connect(p: ConnectProps): AdAccountConnection {
@@ -46,6 +51,7 @@ export class AdAccountConnection {
       p.id, p.platform, p.externalAccountId, status,
       p.accessToken, p.refreshToken, p.accessTokenExpiresAt,
       p.grantedScopes, p.requiredConversionScopes, p.accessToken.tokenVersion, [],
+      normalizeDisplayName(p.displayName), p.credentialKind ?? 'OAUTH',
     );
   }
 
@@ -54,6 +60,7 @@ export class AdAccountConnection {
       p.id, p.platform, p.externalAccountId, p.status,
       p.accessToken, p.refreshToken, p.accessTokenExpiresAt,
       p.grantedScopes, p.requiredConversionScopes, p.accessToken.tokenVersion, p.destinations,
+      normalizeDisplayName(p.displayName), p.credentialKind ?? 'OAUTH',
     );
   }
 
@@ -65,6 +72,11 @@ export class AdAccountConnection {
   get accessTokenExpiresAt(): Date { return this._accessTokenExpiresAt; }
   get grantedScopes(): string[] { return this._grantedScopes; }
   get requiredConversionScopes(): string[] { return this._requiredScopes; }
+  get displayName(): string | null { return this._displayName; }
+
+  rename(displayName: string | null | undefined): void {
+    this._displayName = normalizeDisplayName(displayName);
+  }
 
   isCapiCapable(): boolean {
     return this._status === 'ACTIVE' && isConversionScopeSatisfied(this._grantedScopes, this._requiredScopes);
@@ -132,4 +144,9 @@ export class AdAccountConnection {
       d.id === target.id ? { ...d, externalId } : d,
     );
   }
+}
+
+function normalizeDisplayName(value: string | null | undefined): string | null {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed.slice(0, 200) : null;
 }

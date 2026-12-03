@@ -227,3 +227,27 @@ describe("OutboxDrainService — atomic claim prevents double delivery", () => {
     expect(rows[0].attemptCount).toBe(1);
   });
 });
+
+describe("OutboxDrainService — checkout pass", () => {
+  it("delivers the waiting sale's events first and stops once the caller has what it needs", async () => {
+    const now = new Date("2026-11-20T15:26:41Z");
+    const backlog = [1, 2, 3].map((n) => ({ ...makeRow(`old-${n}`, new Date(now.getTime() - 60_000 + n)), payload: { saleRef: "other" }, correlation: { saleRef: "other" } }));
+    const mine = { ...makeRow("mine", now), payload: { saleRef: "s-mine" }, correlation: { saleRef: "s-mine" } };
+    const rows = [...backlog, mine];
+    const db = makeFakeDb(rows, () => now);
+    const seen: string[] = [];
+    const deliver = vi.fn(async (e: DomainEventEnvelope) => { seen.push(e.eventId); });
+    const svc = new OutboxDrainService(db, deliver, 100, () => now);
+
+    const delivered = await svc.drain({
+      prioritize: (r) => JSON.stringify(r.payload).includes("s-mine"),
+      stopWhen: async () => seen.includes("mine"),
+    });
+    expect(seen).toEqual(["mine"]);
+    expect(delivered).toBe(1);
+    expect(rows.filter((r) => r.publishedAt === null).map((r) => r.eventId)).toEqual(["old-1", "old-2", "old-3"]);
+
+    await svc.drain();
+    expect(seen).toEqual(["mine", "old-1", "old-2", "old-3"]);
+  });
+});

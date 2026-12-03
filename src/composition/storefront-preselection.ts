@@ -15,7 +15,7 @@ import type { Purchasable } from '@/modules/commerce-gateway/domain/value-object
 import { Market } from '@/modules/commerce-gateway/domain/value-objects/market';
 import { ExternalRef } from '@/modules/commerce-gateway/domain/value-objects/external-ref';
 import { checkoutMarket, isSellablePurchasable, marketForCurrency, type CheckoutMarket } from './checkout-market';
-import { makeLiveCheckoutReadSides } from './make-commerce-gateway';
+import { makeLiveCheckoutReadSides, readSellingMarkets } from './make-commerce-gateway';
 
 const logger = createLogger('StorefrontPreselection');
 // Backends name the only variant of a simple product with a placeholder (Shopify, WooCommerce).
@@ -67,6 +67,7 @@ export function buildPreselectedItems(
 
 export interface PreselectionDeps {
   market: CheckoutMarket;
+  resolveMarket(currencyCode: string): Promise<CheckoutMarket>;
   loadReadSides(countryCode: string): Promise<{
     purchasables: Pick<CatalogReadPort, 'resolvePurchasables'>;
     storefront: Pick<StorefrontCatalogReadPort, 'getByRef'>;
@@ -74,7 +75,11 @@ export interface PreselectionDeps {
 }
 
 function defaultDeps(): PreselectionDeps {
-  return { market: checkoutMarket(), loadReadSides: makeLiveCheckoutReadSides };
+  return {
+    market: checkoutMarket(),
+    resolveMarket: (currency) => marketForCurrency(currency, readSellingMarkets),
+    loadReadSides: makeLiveCheckoutReadSides,
+  };
 }
 
 // Display and selection seeding only: the cart re-prices every line server-side on add.
@@ -93,7 +98,7 @@ export async function resolvePreselectedItems(
   if (ids.length === 0) return null;
 
   try {
-    const market = pageCurrency ? marketForCurrency(pageCurrency) : deps.market;
+    const market = pageCurrency ? await deps.resolveMarket(pageCurrency) : deps.market;
     const sides = await deps.loadReadSides(market.countryCode);
     const purchasables = await sides.purchasables.resolvePurchasables({
       variantRefs: ids.flatMap(variantRefCandidates).map((ref) => ExternalRef.of(ref)),

@@ -10,6 +10,8 @@ export interface UserPrincipal {
 export interface ApiClientPrincipal {
   readonly kind: 'apiClient';
   readonly apiKeyId: string;
+  // The key's owner: the key acts as this user, with the user's current permissions.
+  readonly userId: string;
   readonly tenantId: string;
   readonly permissions: PermissionSet;
   readonly writeAccess: boolean;

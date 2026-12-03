@@ -2,9 +2,10 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { normalizeSelection, type SelectedItem, type ProductSelectionData } from './product-selection-types';
 import { createTextField, type TextFieldValue, scaledFontSize } from '../TextField';
 import { useTranslation } from '../LanguageContext';
-import { SectionTitle } from '../SectionTitle';
+import { SectionTitle, titleCheckField } from '../SectionTitle';
 import { ProductSelectorCardTheme } from './ProductSelectorCardTheme';
 import { ProductSelectorKitTheme } from './ProductSelectorKitTheme';
+import { ProductSelectorTileTheme } from './ProductSelectorTileTheme';
 import { ProductSelectorField } from './ProductSelectorField';
 import { type BadgeDefaults } from './badge-utils';
 import { parseVariantIds, pickPreselectedId, VARIANT_QUERY_PARAM } from '@/lib/storefront/variant-params';
@@ -13,12 +14,13 @@ import { CART_LINE_REJECTED_EVENT, useLiveSelection } from './live-selection';
 
 export interface VariantSelectorProps {
   sectionTitle?: string | TextFieldValue;
+  titleCheck?: boolean;
   selectedItems?: SelectedItem[] | ProductSelectionData;
   accentColor?: string;
   backgroundColor?: string;
   borderColor?: string;
   borderRadius?: number;
-  theme?: 'card' | 'kit';
+  theme?: 'card' | 'kit' | 'tile';
   perUnitText?: string;
   discountBadgeColor?: string;
   bottomText?: string;
@@ -76,6 +78,7 @@ function EmptyPanel({ label, hint }: { label: string; hint?: string }) {
 
 export function VariantSelector({
   sectionTitle = '',
+  titleCheck = false,
   selectedItems,
   accentColor = '#22c55e',
   backgroundColor = '#ffffff',
@@ -204,6 +207,7 @@ export function VariantSelector({
   const themeRenderers: Record<string, () => React.ReactNode> = {
     card: renderCard,
     kit: renderKit,
+    tile: () => <ProductSelectorTileTheme {...shared} />,
   };
 
   const emptyPanel = pricing.live ? (
@@ -218,7 +222,7 @@ export function VariantSelector({
 
   return (
     <div style={wrapStyle(backgroundColor, borderRadius)}>
-      {sectionTitle && <SectionTitle title={sectionTitle} />}
+      {sectionTitle && <SectionTitle title={sectionTitle} check={titleCheck} />}
       {body}
     </div>
   );
@@ -233,9 +237,11 @@ export const VariantSelectorConfig = {
       options: [
         { label: 'Card (Grid + Total)', value: 'card' },
         { label: 'Kit (Radio Tiers)', value: 'kit' },
+        { label: 'Tile (Centered Grid)', value: 'tile' },
       ],
     },
     sectionTitle: createTextField({ label: 'Section Title', defaultColor: '#1a1a1a', defaultFontSize: 16 }),
+    titleCheck: titleCheckField,
     selectedItems: {
       type: 'custom' as const,
       label: 'Selected Products',
@@ -259,6 +265,7 @@ export const VariantSelectorConfig = {
   defaultProps: {
     theme: 'card',
     sectionTitle: '',
+    titleCheck: false,
     selectedItems: { items: [], currency: 'USD' },
     accentColor: '#22c55e',
     backgroundColor: '#ffffff',

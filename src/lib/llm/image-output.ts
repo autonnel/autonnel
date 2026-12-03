@@ -5,7 +5,7 @@ import {
   uploadFromUrl,
   uploadToS3,
 } from '@/lib/s3';
-import { getStorageContext } from '@/lib/config/storage';
+import { resolveOutputStorage } from './output-storage';
 import type { ImageOutput } from './types';
 
 const FOLDER_ROOT = 'ai-generated';
@@ -20,8 +20,10 @@ function extensionForMime(mimeType: string): string {
 export async function normalizeToS3Url(
   output: ImageOutput,
   userId: string | undefined,
+  opts: { pageId?: string } = {},
 ): Promise<string> {
-  const { s3Config, staticDomain, primaryDomain } = await getStorageContext();
+  const ctx = await resolveOutputStorage(opts.pageId);
+  const { s3Config, staticBase } = ctx;
   if (!s3Config) {
     // Graceful fallback: when object storage isn't configured, serve the provider's
     // own hosted URL directly instead of hard-failing (base64 outputs still need storage).
@@ -40,5 +42,5 @@ export async function normalizeToS3Url(
     key = await uploadFromUrl(output.url, folder, s3Config);
   }
 
-  return buildStaticUrl(key, staticDomain, primaryDomain);
+  return buildStaticUrl(key, staticBase);
 }

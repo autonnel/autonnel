@@ -19,7 +19,7 @@ function deps(over: Partial<Record<string, unknown>> = {}, beforePublish?: (i: u
   };
   const provider = { getIntent: vi.fn(async () => ({ status: 'CAPTURED', capture })) };
   const events = { publish: vi.fn(async () => {}) };
-  return { repo, provider, events, svc: new CompleteRedirectPaymentService({ providerFor: async () => provider as never, intentRepo: { ...repo, ...over } as never, events: events as never, beforePublish: beforePublish as never }) };
+  return { repo, provider, events, svc: new CompleteRedirectPaymentService({ providerForIntent: async () => provider as never, intentRepo: { ...repo, ...over } as never, events: events as never, beforePublish: beforePublish as never }) };
 }
 
 describe('CompleteRedirectPaymentService', () => {

@@ -8,11 +8,13 @@ export class BrowserRenderingNotConfiguredError extends Error {
 export class BrowserRenderingHttpError extends Error {
   readonly status: number;
   readonly body: string;
-  constructor(status: number, body: string) {
+  readonly retryAfter: number | null;
+  constructor(status: number, body: string, retryAfter: number | null = null) {
     super(`Browser Rendering HTTP ${status}: ${body.slice(0, 200)}`);
     this.name = 'BrowserRenderingHttpError';
     this.status = status;
     this.body = body;
+    this.retryAfter = retryAfter;
   }
 }
 

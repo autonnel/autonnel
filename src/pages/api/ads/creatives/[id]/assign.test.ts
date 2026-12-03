@@ -35,9 +35,9 @@ beforeEach(() => {
 });
 
 describe('POST /api/ads/creatives/:id/assign', () => {
-  it('requires the ANALYTICS feature', async () => {
+  it('requires the MARKETING feature', async () => {
     await POST(ctx('cr-1', { funnelId: 'funnel-a' }));
-    expect(h.requireFeature).toHaveBeenCalledWith('ANALYTICS');
+    expect(h.requireFeature).toHaveBeenCalledWith('MARKETING');
   });
 
   it('assigns the creative to the given funnel and returns ok', async () => {

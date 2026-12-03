@@ -26,6 +26,7 @@ export interface PaymentCapturePort {
     captureMethod: CaptureMethod,
     provider?: PaymentProviderChoice,
     checkoutSnapshot?: CheckoutSnapshot,
+    options?: { skipCheckoutGuard?: boolean },
   ): Promise<{ clientHandle: string }>;
 }
 
@@ -46,6 +47,7 @@ export interface CommerceHandoffPort {
 }
 
 export interface CapturedPaymentView {
+  provider?: string;
   status: string;
   capturedAmountMinor: number | null;
   currencyCode: string;
@@ -68,8 +70,10 @@ export interface FunnelStepSnapshot {
 }
 
 export interface FunnelSnapshotReaderPort {
-  loadByStepSlug(stepSlug: string): Promise<FunnelStepSnapshot | null>;
+  loadByStepSlug(stepSlug: string, host: string): Promise<FunnelStepSnapshot | null>;
   loadPinned(funnelId: string, version: number): Promise<FunnelStepSnapshot | null>;
+  // A published checkout page in no funnel, continuing to the domain's first thank-you page.
+  loadStandalone(stepSlug: string, host: string): Promise<FunnelStepSnapshot | null>;
 }
 
 export interface DomainEventPublisherPort {

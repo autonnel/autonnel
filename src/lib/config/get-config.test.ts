@@ -7,7 +7,12 @@ vi.mock("../../composition/make-platform", () => ({
   makePlatform: () => ({
     getEffectiveConfig: { get: getSpy },
     setConfig: { set: setSpy },
+    readConfigEntry: async () => null,
   }),
+}));
+vi.mock("../audit/record", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../audit/record")>()),
+  recordAudit: () => undefined,
 }));
 
 import { getConfig, setConfig } from "./get-config";

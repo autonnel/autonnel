@@ -1,30 +1,26 @@
 import type { APIRoute } from 'astro';
-import { requireFeature, getPrincipal, ForbiddenError } from '@/modules/identity/published/principal';
+import { getPrincipal } from '@/modules/identity/published/principal';
 import { makeAcquisitionAds } from '@/composition/make-acquisition-ads';
 import { createAdsDepsForRequest } from '@/composition/make-ads-deps';
 import { getAdsOAuthApp, relayEnabledFor, getRelayBaseUrl, canonicalAdsPlatform, RELAY_PLATFORMS } from '@/lib/config/ads-apps';
 import { issueOAuthState } from '@/lib/auth/oauth-state';
 import { getCurrentTenantId } from '@/lib/tenant/context';
 import { unsupportedAdsOAuthPlatform } from './_supported';
-import { forbiddenJson } from './_forbidden';
+import { adsConnectForbidden } from './_forbidden';
+import { adsOAuthReturnCookie, parseAdsOAuthReturn } from '@/lib/dashboard/ads-oauth';
 
 // Two modes, chosen by ?mode=relay (default is 'byo'):
 // - byo: the tenant's own OAuth app, credentials from getAdsOAuthApp. Unchanged from before.
 // - relay: the hosted OAuth relay already holds credentials; this route only issues a signed
 //   state and redirects. See src/pages/api/ads/oauth/relay/callback.ts for the receiving end.
 export const GET: APIRoute = async ({ params, request, locals, url }) => {
-  // Not defineRoute (this route redirects and returns plain-text errors), so requireFeature's
-  // ForbiddenError must be caught here explicitly -- otherwise an unauthenticated or unauthorized
-  // request crashes with a raw 500 instead of the 401/403 every other ads endpoint returns.
-  try {
-    requireFeature('SETTINGS_ADS');
-  } catch (err) {
-    if (err instanceof ForbiddenError) return forbiddenJson(getPrincipal() ? 403 : 401);
-    throw err;
-  }
+  const forbidden = adsConnectForbidden();
+  if (forbidden) return forbidden;
   const platform = String(params.platform ?? '');
   const unsupported = unsupportedAdsOAuthPlatform(platform);
   if (unsupported) return unsupported;
+
+  const returnTo = parseAdsOAuthReturn(url.searchParams.get('return'));
 
   if (url.searchParams.get('mode') === 'relay') {
     if (!relayEnabledFor(platform)) {
@@ -54,6 +50,7 @@ export const GET: APIRoute = async ({ params, request, locals, url }) => {
     const state = await issueOAuthState({ platform, tenantId: getCurrentTenantId(), userId: principal.userId });
     const callbackUrl = new URL('/api/ads/oauth/relay/callback', request.url);
     callbackUrl.searchParams.set('state', state);
+    if (returnTo) callbackUrl.searchParams.set('return', returnTo);
 
     const relaySlug = RELAY_PLATFORMS[canonicalAdsPlatform(platform)].slug;
     const relayUrl = `${relayBase}/api/auth/${relaySlug}?callback_url=${encodeURIComponent(callbackUrl.toString())}`;
@@ -66,5 +63,9 @@ export const GET: APIRoute = async ({ params, request, locals, url }) => {
   const ads = await makeAcquisitionAds(await createAdsDepsForRequest(locals));
   const redirectUri = new URL(`/api/ads/oauth/${platform}/callback`, request.url).toString();
   const { authorizeUrl } = await ads.startConnection.start({ platform, redirectUri });
-  return Response.redirect(authorizeUrl, 302);
+  // The registered redirect_uri cannot carry extra params, so the return target rides in a cookie.
+  return new Response(null, {
+    status: 302,
+    headers: { Location: authorizeUrl, 'Set-Cookie': adsOAuthReturnCookie(returnTo) },
+  });
 };

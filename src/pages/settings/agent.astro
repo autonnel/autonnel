@@ -1,0 +1,24 @@
+---
+import DashboardLayout from '@/layouts/DashboardLayout.astro';
+import { checkAuth } from '@/lib/auth/middleware';
+import { userHasFeature, FEATURES } from '@/lib/rbac';
+import AgentSettingsPanel from '@/components/settings/AgentSettingsPanel';
+
+const auth = await checkAuth(Astro);
+if (!auth.authenticated || !auth.user) {
+  return Astro.redirect('/login');
+}
+const hasAccess = await userHasFeature(auth.user.id, FEATURES.SETTINGS_AGENT);
+if (!hasAccess) {
+  return Astro.redirect('/');
+}
+---
+
+<DashboardLayout
+  title="Agent"
+  activeNav="settings.agent"
+>
+  <div class="bg-ds-card border border-ds-line rounded-[10px] shadow-[0_1px_2px_rgba(17,24,39,.04)] px-6 py-5">
+    <AgentSettingsPanel client:load />
+  </div>
+</DashboardLayout>

@@ -1,16 +1,14 @@
 import { defineRoute } from '@/lib/api/define-route';
-import { getConfig } from '@/lib/config/get-config';
+import { findTenantDomain, requestHost } from '@/lib/branding/domain-identity';
+import { getPaymentConfig } from '@/lib/storefront/storefront-data.loaders';
 
-// NEVER returns secrets.
-export const GET = defineRoute('GET /api/shop/payment-config', {}, async () => {
-  const cfg = (await getConfig('payment.config')) as { providers?: Record<string, any> } | null;
-  const providers = cfg?.providers ?? {};
+// NEVER returns secrets: only the providers' public config for the request host's domain.
+export const GET = defineRoute('GET /api/shop/payment-config', {}, async ({ request }) => {
+  const domain = await findTenantDomain(requestHost(request));
+  const { paypal, providers } = await getPaymentConfig('CHECKOUT', domain?.id ?? null);
+  const publishableKey = providers?.card?.publishableKey as string | undefined;
   return {
-    stripe: providers.STRIPE
-      ? { publishableKey: providers.STRIPE.publishableKey, enabled: providers.STRIPE.isActive !== false }
-      : null,
-    paypal: providers.PAYPAL
-      ? { clientId: providers.PAYPAL.clientId, enabled: providers.PAYPAL.isActive !== false }
-      : null,
+    stripe: publishableKey ? { publishableKey, enabled: true } : null,
+    paypal: paypal?.clientId ? { clientId: paypal.clientId, enabled: true } : null,
   };
 });

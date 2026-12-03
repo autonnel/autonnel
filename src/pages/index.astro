@@ -1,9 +1,10 @@
 ---
 import { checkAuth } from '@/lib/auth/middleware';
+import { landingHrefFor } from '@/lib/dashboard/landing';
 
 const auth = await checkAuth(Astro);
-if (!auth.authenticated) {
+if (!auth.authenticated || !auth.user) {
   return Astro.redirect('/login');
 }
-return Astro.redirect('/overview');
+return Astro.redirect(await landingHrefFor(auth.user.id));
 ---

@@ -56,6 +56,7 @@ export const MediaFieldComponent = forwardRef<MediaFieldHandle, {
 
   const [uploading, setUploading] = useState(false);
   const [uploadingReference, setUploadingReference] = useState(false);
+  const [uploadError, setUploadError] = useState('');
   const [aiExpanded, setAiExpanded] = useState(() => Boolean(mediaPrompt));
   const fileInputRef = useRef<HTMLInputElement>(null);
   const valueRef = useRef(value);
@@ -117,6 +118,7 @@ export const MediaFieldComponent = forwardRef<MediaFieldHandle, {
 
     try {
       const refImage = valueRef.current.referenceImageUrl || undefined;
+      const pageId = extractPageId();
       const response = await fetch('/api/media/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -127,6 +129,7 @@ export const MediaFieldComponent = forwardRef<MediaFieldHandle, {
           purpose: 'component_media',
           aspectRatio: effectiveAspectRatio,
           ...(refImage ? { inputImage: refImage } : {}),
+          ...(pageId ? { pageId } : {}),
         }),
       });
       if (response.ok) {
@@ -164,6 +167,7 @@ export const MediaFieldComponent = forwardRef<MediaFieldHandle, {
   const uploadOne = async (file: File, target: 'url' | 'referenceImageUrl') => {
     const setBusy = target === 'url' ? setUploading : setUploadingReference;
     setBusy(true);
+    setUploadError('');
     try {
       const formData = new FormData();
       formData.append('file', file);
@@ -175,10 +179,10 @@ export const MediaFieldComponent = forwardRef<MediaFieldHandle, {
         onChange({ ...valueRef.current, [target]: data.url });
       } else {
         const errorData = (await response.json().catch(() => ({}))) as { error?: string };
-        setMediaState(fieldId, { error: errorData.error || 'Upload failed' });
+        setUploadError(describeUploadError(response.status, errorData.error));
       }
     } catch {
-      setMediaState(fieldId, { error: 'Failed to upload file' });
+      setUploadError('Failed to upload file');
     } finally {
       setBusy(false);
     }
@@ -242,6 +246,12 @@ export const MediaFieldComponent = forwardRef<MediaFieldHandle, {
         hasUnsentPrompt={hasUnsentPrompt}
       />
 
+      {uploadError && (
+        <div role="alert" style={{ color: '#dc2626', fontSize: 12, marginTop: -6, marginBottom: 12 }}>
+          {uploadError}
+        </div>
+      )}
+
       {aiVisible && (
         <AiSection
           mediaType={mediaType}
@@ -263,6 +273,15 @@ export const MediaFieldComponent = forwardRef<MediaFieldHandle, {
     </div>
   );
 });
+
+function describeUploadError(status: number, code?: string): string {
+  if (status === 401) return 'Session expired, please sign in again';
+  if (status === 403) return 'You do not have permission to upload media';
+  if (code === 'invalid_type') return 'Unsupported file type (JPEG, PNG, WebP, GIF, MP4, WebM)';
+  if (code === 'too_large') return 'File is larger than 50 MB';
+  if (status === 413) return 'File is too large';
+  return code && code !== 'internal_error' ? code : 'Upload failed';
+}
 
 MediaFieldComponent.displayName = 'MediaFieldComponent';
 

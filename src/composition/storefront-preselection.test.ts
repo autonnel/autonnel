@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { Money } from '@/modules/shared-kernel/money';
 import { ExternalRef } from '@/modules/commerce-gateway/domain/value-objects/external-ref';
+import { marketForCurrency } from './checkout-market';
 import { Market } from '@/modules/commerce-gateway/domain/value-objects/market';
 import { Sellability } from '@/modules/commerce-gateway/domain/value-objects/sellability';
 import type { Purchasable } from '@/modules/commerce-gateway/domain/value-objects/purchasable';
@@ -116,7 +117,9 @@ describe('resolvePreselectedItems', () => {
     const resolvePurchasables = vi.fn(async (_query: unknown) => purchasables);
     const getByRef = vi.fn(async (ref: string) => views.find((v) => v.ref === ref) ?? null);
     const loadReadSides = vi.fn(async () => ({ purchasables: { resolvePurchasables }, storefront: { getByRef } }));
-    const d: PreselectionDeps = { market: { countryCode: 'DE', currencyCode: 'EUR' }, loadReadSides };
+    const resolveMarket = (currency: string) =>
+      marketForCurrency(currency, async () => [{ currencyCode: 'EUR', countryCode: 'DE' }], { DEFAULT_COUNTRY: 'US', DEFAULT_CURRENCY: 'USD' });
+    const d: PreselectionDeps = { market: { countryCode: 'DE', currencyCode: 'EUR' }, resolveMarket, loadReadSides };
     return { d, resolvePurchasables, getByRef, loadReadSides };
   }
 
@@ -167,6 +170,7 @@ describe('resolvePreselectedItems', () => {
   it('never throws when the backend is unavailable', async () => {
     const d: PreselectionDeps = {
       market: { countryCode: 'US', currencyCode: 'USD' },
+      resolveMarket: async () => ({ countryCode: 'US', currencyCode: 'USD' }),
       loadReadSides: async () => {
         throw new Error('commerce backend not configured');
       },

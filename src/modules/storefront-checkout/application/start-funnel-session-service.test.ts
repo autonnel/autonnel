@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { StartFunnelSessionService } from './start-funnel-session-service';
 
-function stubResolveMarket(currency: string | null) {
+async function stubResolveMarket(currency: string | null) {
   if (!currency) return { countryCode: 'US', currencyCode: 'USD' };
   if (currency === 'EUR') return { countryCode: 'DE', currencyCode: 'EUR' };
   throw new Error(`Unsupported checkout currency: ${currency}`);
@@ -23,11 +23,11 @@ describe('StartFunnelSessionService', () => {
       newSessionId: () => 'sess_new',
       ttlSeconds: 1800,
       tenantId: 'default',
-      resolveMarket: () => ({ countryCode: 'US', currencyCode: 'USD' }),
+      resolveMarket: async () => ({ countryCode: 'US', currencyCode: 'USD' }),
     };
     const svc = new StartFunnelSessionService(deps as any);
-    const session = await svc.execute('checkout');
-
+    const session = await svc.execute('checkout', 'shop.example.com');
+    expect(deps.snapshots.loadByStepSlug).toHaveBeenCalledWith('checkout', 'shop.example.com');
     expect(session.sessionId).toBe('sess_new');
     expect(session.snapshotRef.funnelId).toBe('fn_1');
     expect(session.snapshotRef.version).toBe(3);
@@ -49,10 +49,10 @@ describe('StartFunnelSessionService', () => {
       newSessionId: () => 'sess_new',
       ttlSeconds: 1800,
       tenantId: 'default',
-      resolveMarket: () => ({ countryCode: 'US', currencyCode: 'USD' }),
+      resolveMarket: async () => ({ countryCode: 'US', currencyCode: 'USD' }),
     };
     const svc = new StartFunnelSessionService(deps as any);
-    const session = await svc.execute('checkout');
+    const session = await svc.execute('checkout', 'shop.example.com');
     expect(session.attribution.sessionId).toBe('sess_new');
     expect(session.attribution.toJSON().clickIds.gclid).toBe('abc');
   });
@@ -76,32 +76,57 @@ describe('StartFunnelSessionService', () => {
   }
 
   it('start uses entry page currency', async () => {
-    const session = await new StartFunnelSessionService(depsWithPageCurrency({ checkout: 'EUR' }) as any).execute('checkout');
+    const session = await new StartFunnelSessionService(depsWithPageCurrency({ checkout: 'EUR' }) as any).execute('checkout', 'shop.example.com');
     expect(session.market).toEqual({ countryCode: 'DE', currencyCode: 'EUR' });
   });
 
   it('start with empty page currency uses default', async () => {
-    const session = await new StartFunnelSessionService(depsWithPageCurrency({ checkout: '' }) as any).execute('checkout');
+    const session = await new StartFunnelSessionService(depsWithPageCurrency({ checkout: '' }) as any).execute('checkout', 'shop.example.com');
     expect(session.market).toEqual({ countryCode: 'US', currencyCode: 'USD' });
   });
 
   it('fails the session start for an unsupported page currency', async () => {
     const deps = depsWithPageCurrency({ checkout: 'XYZ' });
-    await expect(new StartFunnelSessionService(deps as any).execute('checkout')).rejects.toThrow(/Unsupported checkout currency/);
+    await expect(new StartFunnelSessionService(deps as any).execute('checkout', 'shop.example.com')).rejects.toThrow(/Unsupported checkout currency/);
     expect(deps.sessions.store).not.toHaveBeenCalled();
   });
 
   it('throws when no published funnel exists for the step', async () => {
     const deps = {
-      snapshots: { loadByStepSlug: vi.fn(async () => null), loadPinned: vi.fn() },
+      snapshots: { loadByStepSlug: vi.fn(async () => null), loadPinned: vi.fn(), loadStandalone: vi.fn(async () => null) },
       attribution: { read: vi.fn() },
       sessions: { store: vi.fn(), load: vi.fn() },
       newSessionId: () => 'sess_new',
       ttlSeconds: 1800,
       tenantId: 'default',
-      resolveMarket: () => ({ countryCode: 'US', currencyCode: 'USD' }),
+      resolveMarket: async () => ({ countryCode: 'US', currencyCode: 'USD' }),
     };
     const svc = new StartFunnelSessionService(deps as any);
-    await expect(svc.execute('checkout')).rejects.toThrow(/No published funnel/);
+    await expect(svc.execute('checkout', 'shop.example.com')).rejects.toThrow(/No published funnel/);
+  });
+
+  it('starts a standalone checkout session when the page is in no funnel', async () => {
+    const stored: any[] = [];
+    const deps = {
+      snapshots: {
+        loadByStepSlug: vi.fn(async () => null),
+        loadPinned: vi.fn(),
+        loadStandalone: vi.fn(async () => ({
+          funnelId: 'standalone:co', version: 1, stepSlugs: ['checkout-cod-pl', 'thank-you-pl'],
+          pageHtmlByStep: {}, pageCurrencyByStep: { 'checkout-cod-pl': 'EUR' }, entryStep: 'checkout-cod-pl',
+        })),
+      },
+      attribution: { read: vi.fn(async () => null) },
+      sessions: { store: vi.fn(async (s: any) => { stored.push(s); }), load: vi.fn() },
+      newSessionId: () => 'sess_standalone',
+      ttlSeconds: 1800,
+      tenantId: 'default',
+      resolveMarket: stubResolveMarket,
+    };
+    const session = await new StartFunnelSessionService(deps as any).execute('checkout-cod-pl', 'shop.example.com');
+    expect(deps.snapshots.loadStandalone).toHaveBeenCalledWith('checkout-cod-pl', 'shop.example.com');
+    expect(session.snapshotRef.attributedFunnelId).toBeNull();
+    expect(session.market).toEqual({ countryCode: 'DE', currencyCode: 'EUR' });
+    expect(stored).toHaveLength(1);
   });
 });

@@ -14,6 +14,8 @@ import {
 } from '@/lib/stats/engagement';
 import type { AnalyticsWindow } from './analytics-helpers';
 import { loadSourceVisitorIds, SOURCE_VISITOR_LIMIT } from './analytics-data';
+import { clickIdVisitorClause } from './funnel-stats-queries';
+import type { DomainScope } from './domain-filter';
 
 const logger = createLogger('dashboard:interest');
 
@@ -169,34 +171,63 @@ async function buyerVisitorIds(start: Date, end: Date): Promise<string[]> {
   return ids;
 }
 
-export async function loadPrimaryStorefrontHost(): Promise<string | null> {
-  const { getDomainRepository } = await import('@/lib/repositories/domain.repository');
-  const primary = await getDomainRepository().getPrimary();
-  return primary?.host ?? null;
+async function clickIdVisitorIds(start: Date, end: Date, funnelId: string | null): Promise<string[]> {
+  const params: unknown[] = [getCurrentTenantId(), start, end];
+  let funnel = '';
+  if (funnelId) {
+    params.push(funnelId);
+    funnel = ` AND pe."funnelId" = $${params.length}`;
+  }
+  const rows = await getBasePrisma().$queryRawUnsafe<Array<{ visitorId: string }>>(
+    `SELECT DISTINCT pe."visitorId" AS "visitorId"
+       FROM "page_engagement" pe
+      WHERE pe."tenantId" = $1 AND pe."occurredAt" >= $2 AND pe."occurredAt" < $3${funnel}${clickIdVisitorClause(true, 'pe."visitorId"')}
+      LIMIT ${SOURCE_VISITOR_LIMIT}`,
+    ...params,
+  );
+  if (rows.length >= SOURCE_VISITOR_LIMIT) {
+    logger.warn('click id filter truncated; panels under-report', { limit: SOURCE_VISITOR_LIMIT });
+  }
+  return rows.map((r) => r.visitorId);
 }
 
 export async function loadInterestRows(opts: {
   funnelId?: string | null;
   source?: string | null;
   excludeBuyers: boolean;
+  clickIdOnly?: boolean;
   window: AnalyticsWindow;
+  scope?: DomainScope | null;
 }): Promise<InterestRow[]> {
   const db = getTenantPrisma();
   const { start, end } = opts.window;
+  const scope = opts.scope ?? null;
+  // page_engagement carries no URL, so a domain is matched through the pages attached to it.
+  if (scope && scope.pageIds.length === 0) return [];
 
-  const sourceVisitorIds = opts.source
-    ? await loadSourceVisitorIds({ funnelId: opts.funnelId ?? null, source: opts.source, start, end })
-    : null;
-  if (sourceVisitorIds && sourceVisitorIds.length === 0) return [];
+  const allowedVisitorIds = opts.source
+    ? await loadSourceVisitorIds({
+        funnelId: opts.funnelId ?? null,
+        source: opts.source,
+        start,
+        end,
+        host: scope?.host ?? null,
+        clickIdOnly: opts.clickIdOnly,
+      })
+    : opts.clickIdOnly
+      ? await clickIdVisitorIds(start, end, opts.funnelId ?? null)
+      : null;
+  if (allowedVisitorIds && allowedVisitorIds.length === 0) return [];
 
   const buyers = opts.excludeBuyers ? await buyerVisitorIds(start, end) : [];
 
   const where: Record<string, unknown> = { occurredAt: { gte: start, lt: end } };
   if (opts.funnelId) where.funnelId = opts.funnelId;
-  if (sourceVisitorIds) where.visitorId = { in: sourceVisitorIds };
+  if (scope) where.pageId = { in: scope.pageIds };
+  if (allowedVisitorIds) where.visitorId = { in: allowedVisitorIds };
   if (buyers.length) {
-    where.visitorId = sourceVisitorIds
-      ? { in: sourceVisitorIds, notIn: buyers }
+    where.visitorId = allowedVisitorIds
+      ? { in: allowedVisitorIds, notIn: buyers }
       : { notIn: buyers };
   }
 
@@ -211,6 +242,8 @@ export async function loadInterestRows(opts: {
   logger.info('interest query', {
     funnelId: opts.funnelId ?? null,
     source: opts.source ?? null,
+    clickIdOnly: opts.clickIdOnly ?? false,
+    domain: scope?.host ?? null,
     excludeBuyers: opts.excludeBuyers,
     rows: visits.length,
   });

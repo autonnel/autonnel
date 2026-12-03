@@ -45,4 +45,10 @@ describe("WooCommerceFulfillmentAdapter", () => {
     const result = await adapter.readFulfillment(ExternalRef.of("9001"));
     expect(result.status).toBe("unknown");
   });
+
+  it("reads the backend order number", async () => {
+    const adapter = new WooCommerceFulfillmentAdapter(clientReturning({ status: "processing", number: 1015, meta_data: [] }));
+    expect(await adapter.readOrderNumber(ExternalRef.of("1015"))).toBe("1015");
+    expect(await new WooCommerceFulfillmentAdapter(clientReturning({ status: "processing" })).readOrderNumber(ExternalRef.of("1"))).toBeNull();
+  });
 });

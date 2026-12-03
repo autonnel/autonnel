@@ -22,6 +22,9 @@ export default defineConfig({
   test: {
     globals: true,
     environment: 'happy-dom',
+    // Some tests import the whole Puck config or the Cloudflare preset; under a full parallel run
+    // that import alone can pass the 5 s default.
+    testTimeout: 30_000,
     env: {
       // Dummy connection string so the lazy PrismaPg adapter can be constructed in unit tests
       // (composition root / base client). No query is issued, so no real DB is ever contacted.

@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { Table, Thead, Tbody, Tr, Th, Td, Badge } from '../primitives/ds';
-import { dsSelectClass } from '../primitives/field-styles';
+import { SearchableSelect } from '../primitives/SearchableSelect';
 import { formatMoney } from './ad-diff-cells';
 import { apiCall, ApiCallError } from '@/lib/api/client';
 import type { UnassignedCreativeVM } from '@/lib/dashboard/ads-reconciliation-data';
@@ -34,8 +34,7 @@ function AssignRow({
   const [error, setError] = React.useState<string | null>(null);
   const options = optionsFor(item, funnelOptions);
 
-  const handleChange = async (e: React.ChangeEvent<HTMLSelectElement>) => {
-    const funnelId = e.target.value;
+  const handleChange = async (funnelId: string) => {
     if (!funnelId) return;
     setPending(true);
     setError(null);
@@ -61,19 +60,16 @@ function AssignRow({
         <Badge tone={item.matchState === 'AMBIGUOUS' ? 'warn' : 'bad'}>{item.matchState}</Badge>
       </Td>
       <Td>
-        <select
-          className={`${dsSelectClass} h-8 min-w-[160px]`}
-          defaultValue=""
+        <SearchableSelect
+          aria-label="Assign to funnel"
+          size="sm"
+          className="w-[200px]"
+          clearable={false}
+          placeholder={options.length === 0 ? 'No candidate funnel' : 'Assign to funnel'}
           disabled={pending || options.length === 0}
+          options={options.map((f) => ({ value: f.id, label: f.name }))}
           onChange={handleChange}
-        >
-          <option value="" disabled>
-            {options.length === 0 ? 'No candidate funnel' : 'Assign to funnel'}
-          </option>
-          {options.map((f) => (
-            <option key={f.id} value={f.id}>{f.name}</option>
-          ))}
-        </select>
+        />
         {error && <div className="text-[11px] text-ds-bad mt-1">{error}</div>}
       </Td>
     </Tr>

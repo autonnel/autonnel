@@ -5,6 +5,7 @@ import { Button as DsButton } from '../primitives/ds';
 import { SearchableSelect } from '../primitives/SearchableSelect';
 import { FUNNEL_TO_DB_PAGE_TYPE, PAGE_TYPE_LABELS } from './types';
 import type { FunnelPage, Page } from './types';
+import { apiErrorMessage, type ApiErrorBody } from './api-error';
 
 export interface ReplacePageModalProps {
   funnelId: string;
@@ -67,8 +68,8 @@ export default function ReplacePageModal({
       if (response.ok) {
         window.location.reload();
       } else {
-        const error = (await response.json()) as { error?: string };
-        alert(error.error || 'Failed to replace page');
+        const error = (await response.json().catch(() => ({}))) as ApiErrorBody;
+        alert(apiErrorMessage(error, 'Failed to replace page'));
       }
     } catch (err) {
       console.error(err);

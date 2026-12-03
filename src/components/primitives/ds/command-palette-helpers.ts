@@ -24,7 +24,7 @@ const NAV_ITEMS: PaletteItem[] = [
   { id: 'nav-payment', kind: 'navigate', label: 'Payment', href: '/payment', group: 'Navigate' },
   { id: 'nav-marketing', kind: 'navigate', label: 'Marketing', href: '/marketing', group: 'Navigate' },
   { id: 'nav-analytics', kind: 'navigate', label: 'Analytics', href: '/analytics', group: 'Navigate' },
-  { id: 'nav-settings', kind: 'navigate', label: 'Settings', href: '/settings/branding', group: 'Navigate' },
+  { id: 'nav-settings', kind: 'navigate', label: 'Settings', href: '/settings', group: 'Navigate' },
   { id: 'nav-llm', kind: 'navigate', label: 'LLM settings', href: '/settings/llm', group: 'Navigate', keywords: ['ai', 'openai', 'model'] },
   { id: 'nav-integrations', kind: 'navigate', label: 'Integrations settings', href: '/settings/integrations', group: 'Navigate', keywords: ['google', 'maps', 'address', 'autocomplete', 'browser', 'rendering', 'cloudflare', 'import'] },
   { id: 'nav-permissions', kind: 'navigate', label: 'Permissions', href: '/settings/permissions', group: 'Navigate', keywords: ['roles', 'users'] },

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { cpSync, existsSync, readdirSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -15,13 +15,23 @@ const REQUIRED = [
   'dist/lib/hooks/index.js',
   'dist/lib/tenant/index.js',
   'dist/lib/api-helpers.js',
+  // Built-in agent guides: index.js globs the .md files next to it.
+  'dist/lib/agent/guides/overview.md',
 ];
+
+spawnSync('node', ['scripts/sync-skill.mjs'], { cwd: repoRoot, stdio: 'inherit' });
 
 const result = spawnSync(
   'npx',
   ['tsc', '-p', 'tsconfig.build.json'],
   { cwd: repoRoot, stdio: 'inherit', shell: true }
 );
+
+// tsc emits only JS; copy the agent guides that guides/index.js loads with import.meta.glob.
+const guidesSrc = resolve(repoRoot, 'src/lib/agent/guides');
+for (const file of readdirSync(guidesSrc).filter((f) => f.endsWith('.md'))) {
+  cpSync(resolve(guidesSrc, file), resolve(repoRoot, 'dist/lib/agent/guides', file));
+}
 
 const missing = REQUIRED.filter((p) => !existsSync(resolve(repoRoot, p)));
 if (missing.length > 0) {

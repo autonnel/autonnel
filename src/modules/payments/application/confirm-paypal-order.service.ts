@@ -1,19 +1,24 @@
+import type { PaymentIntent } from '../domain/payment-intent';
 import { CaptureResult, SaleRef } from '../domain/value-objects';
 import { Money } from '../../shared-kernel/money';
 import { CaptureResultReconciler, CaptureSource } from '../domain/capture-result-reconciler';
 import { paymentCaptured } from '../domain/events';
 import { PaymentIntentStatus } from '../domain/payment-intent-state-machine';
 import type { PaymentProviderPort, PaymentIntentRepositoryPort } from './ports/outbound';
-import type { PspSlug } from '../domain/value-objects';
 import type { DomainEventPublisherPort } from '../../shared-kernel/event-envelope';
 import { createLogger } from '../../../lib/logger';
+import type { CheckoutGuardInput } from '../../../lib/plugins/types';
+import { normalizeGuardEmail, type CheckoutDenial } from '../../../lib/checkout/run-checkout-guards';
+import { isDeferredContactNormalized } from '../../storefront-checkout/domain/value-objects/deferred-contact';
+import { guardFieldsFromSnapshot, snapshotBuyerNormalized } from './checkout-guard-snapshot';
 
 const logger = createLogger('ConfirmPayPalOrderService');
 
 export interface ConfirmPayPalOrderDeps {
-  providerFor: (slug: PspSlug) => Promise<PaymentProviderPort>;
+  providerForIntent: (intent: PaymentIntent) => Promise<PaymentProviderPort>;
   intentRepo: PaymentIntentRepositoryPort;
   events: DomainEventPublisherPort;
+  checkoutGuard?: (input: CheckoutGuardInput) => Promise<CheckoutDenial | null>;
 }
 
 export interface ApproveInput {
@@ -27,7 +32,7 @@ export interface ApproveInput {
 
 export type ConfirmPayPalOrderResult =
   | { status: 'succeeded'; deferred?: boolean }
-  | { status: 'failed'; error?: string };
+  | { status: 'failed'; error?: string; message?: string; previousOrderUrl?: string | null };
 
 export class ConfirmPayPalOrderService {
   private readonly reconciler = new CaptureResultReconciler();
@@ -37,6 +42,18 @@ export class ConfirmPayPalOrderService {
     const intent = await this.deps.intentRepo.findBySaleRef(input.saleRef);
     if (!intent?.providerRef) return { status: 'failed', error: 'intent_not_found' };
     if (intent.status === PaymentIntentStatus.CAPTURED) return { status: 'succeeded' };
+    // A terminal intent can never take the capture, so the provider must not be charged for it.
+    if (intent.status === PaymentIntentStatus.CANCELED) return { status: 'failed', error: 'intent_canceled' };
+    if (intent.status === PaymentIntentStatus.FAILED) return { status: 'failed', error: 'intent_failed' };
+
+    const denial = await this.denialForDeferredBuyer(intent);
+    if (denial) {
+      intent.markCanceled();
+      intent.setCaptureDeferred(false);
+      await this.deps.intentRepo.save(intent);
+      logger.info('PayPal order blocked by checkout guard', { saleRef: input.saleRef, code: denial.code });
+      return { status: 'failed', error: denial.code, message: denial.message ?? undefined, previousOrderUrl: denial.previousOrderUrl };
+    }
 
     if (input.defer) {
       if (intent.status !== PaymentIntentStatus.AUTHORIZED) intent.markAuthorized();
@@ -49,6 +66,32 @@ export class ConfirmPayPalOrderService {
     return this.captureAndPublish(intent, input.idempotencyKey);
   }
 
+  // Express intents are created with a placeholder buyer, so the submit-time guard could not see the
+  // real email; re-check with the payer email before anything is captured. Fails open.
+  private async denialForDeferredBuyer(intent: PaymentIntent): Promise<CheckoutDenial | null> {
+    const guard = this.deps.checkoutGuard;
+    const normalized = snapshotBuyerNormalized(intent.checkoutSnapshot);
+    if (!guard || !normalized || !isDeferredContactNormalized(normalized)) return null;
+    try {
+      const provider = await this.deps.providerForIntent(intent);
+      const payerEmail = provider.getPayerEmail ? await provider.getPayerEmail(intent.providerRef!.providerIntentId) : null;
+      const email = normalizeGuardEmail(payerEmail);
+      if (!email) return null;
+      return await guard({
+        ...guardFieldsFromSnapshot(intent.checkoutSnapshot),
+        email,
+        provider: intent.provider,
+        amountMinor: intent.amount.amountMinor,
+        currencyCode: intent.amount.currencyCode,
+        stage: 'approve',
+        excludeSaleRef: intent.saleRef.value,
+      });
+    } catch (err) {
+      logger.warn('PayPal approve guard check failed, continuing', { saleRef: intent.saleRef.value, error: err });
+      return null;
+    }
+  }
+
   // Final capture of a deferred (AUTHORIZED) order — from the last upsell step or the safety-net cron.
   async captureNow(input: { saleRef: string; idempotencyKey?: string }): Promise<ConfirmPayPalOrderResult> {
     const intent = await this.deps.intentRepo.findBySaleRef(input.saleRef);
@@ -58,8 +101,8 @@ export class ConfirmPayPalOrderService {
     return this.captureAndPublish(intent, input.idempotencyKey);
   }
 
-  private async captureAndPublish(intent: import('../domain/payment-intent').PaymentIntent, idempotencyKey?: string): Promise<ConfirmPayPalOrderResult> {
-    const provider = await this.deps.providerFor(intent.provider);
+  private async captureAndPublish(intent: PaymentIntent, idempotencyKey?: string): Promise<ConfirmPayPalOrderResult> {
+    const provider = await this.deps.providerForIntent(intent);
     const idemKey = idempotencyKey ?? `capture:${intent.providerRef!.providerIntentId}`;
     const capture = await provider.capture(intent.providerRef!.providerIntentId, idemKey);
 

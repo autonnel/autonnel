@@ -3,7 +3,7 @@ import type { PaymentRequestContext } from './outbound';
 import type { SaleRef, CaptureMethod, RefundKind } from '../../domain/value-objects';
 
 export interface PaymentIntentCommandPort {
-  create(input: { saleRef: SaleRef; amount: Money; captureMethod: CaptureMethod; provider?: string; checkoutSnapshot?: unknown; context?: PaymentRequestContext }): Promise<{ intentId: string; clientHandle: { provider: string; kind: string; value: string } }>;
+  create(input: { domainId: string; saleRef: SaleRef; amount: Money; captureMethod: CaptureMethod; provider?: string; checkoutSnapshot?: unknown; context?: PaymentRequestContext; contextFor?: (provider: string) => Promise<PaymentRequestContext> }): Promise<{ intentId: string; provider: string; clientHandle: { provider: string; kind: string; value: string }; providerIntentId: string }>;
 }
 
 export interface PaymentRefundPort {
@@ -15,6 +15,7 @@ export interface PaymentWebhookPort {
 }
 
 export interface CapturedIntentView {
+  provider: string;
   status: string;
   capturedAmountMinor: number | null;
   currencyCode: string;

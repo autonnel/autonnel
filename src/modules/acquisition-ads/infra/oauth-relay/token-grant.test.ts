@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { tiktokCapability } from '../platforms/tiktok/capability';
 import { toGrant } from './token-grant';
 import { metaCapability } from '../platforms/meta/capability';
 
@@ -33,21 +34,20 @@ describe('toGrant', () => {
     });
   });
 
-  it('maps a TIKTOK relay response for contract symmetry, even though the relay disables it today', () => {
+  it('maps a TIKTOK Marketing API relay response, carrying advertiser_ids through as account ids', () => {
     const grant = toGrant('TIKTOK', JSON.stringify({
       access_token: 'act.example',
-      expires_in: 86400,
-      open_id: 'user-1',
-      refresh_token: 'rft.example',
-      scope: 'user.info.basic,video.list',
-      token_type: 'Bearer',
+      advertiser_ids: ['7001', 7002, null, ''],
+      scope: [4, 5, 13],
     }));
     expect(grant).toEqual({
       accessToken: 'act.example',
-      refreshToken: 'rft.example',
+      refreshToken: 'act.example',
       expiresInSec: 86400,
-      grantedScopes: ['user.info.basic', 'video.list'],
+      grantedScopes: tiktokCapability.requiredConversionScopes,
+      accountIds: ['7001', '7002'],
     });
+    expect(toGrant('TIKTOK', JSON.stringify({ access_token: 'a' })).accountIds).toBeUndefined();
   });
 
   it('falls back to the capability required scopes when scope is missing', () => {

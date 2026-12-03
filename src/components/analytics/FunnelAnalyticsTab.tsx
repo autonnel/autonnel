@@ -17,6 +17,7 @@ import { Input, dsSelectClass } from '@/components/primitives';
 import type { RevenueMetricsDto } from '@/contracts/analytics-diagnostics';
 import type { StatsResponseDto, FunnelAdTotalsDto } from '@/contracts/stats';
 import { cn } from '@/lib/utils';
+import { FUNNEL_CLICK_ID_HINT } from '@/lib/dashboard/analytics-helpers';
 
 const DEFAULT_TIMEZONE = 'Etc/GMT-8';
 
@@ -43,6 +44,7 @@ export default function FunnelAnalyticsTab({
   const [startDate, setStartDate] = useState(initialStartDate || getToday());
   const [endDate, setEndDate] = useState(initialEndDate || getToday());
   const [timezone, setTimezone] = useState(initialTimezone || DEFAULT_TIMEZONE);
+  const [clickIdOnly, setClickIdOnly] = useState(true);
 
   // Committed filters drive every panel; editing the inputs above does not re-fetch until Refresh.
   const [filters, setFilters] = useState<DiagnosticsFilters>({
@@ -50,6 +52,7 @@ export default function FunnelAnalyticsTab({
     startDate: initialStartDate || getToday(),
     endDate: initialEndDate || getToday(),
     timezone: initialTimezone || DEFAULT_TIMEZONE,
+    clickIdOnly: true,
     revision: 0,
   });
 
@@ -70,6 +73,7 @@ export default function FunnelAnalyticsTab({
         endDate: filters.endDate,
         timezone: filters.timezone,
         funnelId: filters.funnelId,
+        clid: filters.clickIdOnly ? '1' : '0',
       },
     })
       .then((result) => {
@@ -106,8 +110,14 @@ export default function FunnelAnalyticsTab({
       startDate,
       endDate,
       timezone,
+      clickIdOnly,
       revision: prev.revision + 1,
     }));
+  };
+
+  const handleClickIdToggle = (checked: boolean) => {
+    setClickIdOnly(checked);
+    setFilters((prev) => ({ ...prev, clickIdOnly: checked, revision: prev.revision + 1 }));
   };
 
   return (
@@ -158,6 +168,15 @@ export default function FunnelAnalyticsTab({
               ))}
             </select>
           </div>
+          <label className="flex items-center gap-1.5 h-9 text-[12.5px] text-ds-slate" title={FUNNEL_CLICK_ID_HINT}>
+            <input
+              type="checkbox"
+              checked={clickIdOnly}
+              onChange={(e) => handleClickIdToggle(e.target.checked)}
+              className="rounded border-ds-line"
+            />
+            Click ID &amp; non-DC only
+          </label>
           <DsButton
             variant="primary"
             disabled={isLoading}

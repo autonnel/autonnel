@@ -1,12 +1,8 @@
 import { defineRoute, ApiError } from '@/lib/api/define-route';
 import { makeSiteConfig } from '@/composition/make-site-config';
-import { DomainConflictError } from '@/modules/site-config/application/manage-domains.service';
-import type { Domain } from '@/modules/site-config/domain/domain';
-import type { DomainDto } from '@/contracts/site-config';
-
-function toDto(d: Domain): DomainDto {
-  return { id: d.id, domain: d.host, isPrimary: d.isPrimary };
-}
+import { DomainConflictError, DomainReservedError } from '@/modules/site-config/application/manage-domains.service';
+import { InvalidDomainError } from '@/modules/site-config/domain/domain';
+import { toDomainDto as toDto } from '@/composition/domain-dto';
 
 export const GET = defineRoute('GET /api/settings/domains', { feature: 'SETTINGS_DOMAINS' }, async () => {
   const { domains } = makeSiteConfig();
@@ -22,6 +18,7 @@ export const POST = defineRoute('POST /api/settings/domains', { feature: 'SETTIN
     return toDto(created);
   } catch (err) {
     if (err instanceof DomainConflictError) throw new ApiError(400, 'Domain already in use');
+    if (err instanceof DomainReservedError || err instanceof InvalidDomainError) throw new ApiError(400, err.message);
     throw err;
   }
 });

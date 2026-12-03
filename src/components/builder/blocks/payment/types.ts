@@ -4,6 +4,7 @@ import type { TextFieldValue } from '../../TextField';
 
 export interface PaymentEntryFormProps {
   sectionTitle?: string | TextFieldValue;
+  titleCheck?: boolean;
   titleIcon?: TitleIconType;
   showPayPalOption?: boolean;
   buttonText?: string;
@@ -30,6 +31,7 @@ export interface PaymentConfig {
     currency?: string;
   };
   providers?: Record<string, Record<string, any>>;
+  previewMode?: boolean;
 }
 
 declare global {

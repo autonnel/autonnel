@@ -8,6 +8,7 @@ vi.mock('@/lib/config/get-config', () => ({
 }));
 
 const emptyDelegate = {} as never;
+const tenantTransaction = vi.hoisted(() => vi.fn(async (ops: unknown[]) => ops));
 vi.mock('@/modules/platform/infra/prisma-tenant-extension', () => ({
   getTenantPrisma: () => ({
     adAccountConnection: emptyDelegate,
@@ -18,11 +19,14 @@ vi.mock('@/modules/platform/infra/prisma-tenant-extension', () => ({
     funnelAdConnection: emptyDelegate,
     adCreative: emptyDelegate,
     adDailyMetric: emptyDelegate,
+    adHourlyMetric: emptyDelegate,
+    adDailyCountryMetric: emptyDelegate,
     adSyncRun: emptyDelegate,
     page: emptyDelegate,
     funnel: emptyDelegate,
     job: emptyDelegate,
     configEntry: emptyDelegate,
+    $transaction: tenantTransaction,
   }),
 }));
 vi.mock('@/lib/db', () => ({ getBasePrisma: () => ({}) }));
@@ -70,5 +74,13 @@ describe('clientIdFor / oauthFor key parity', () => {
 
   it('returns an empty string, not a guessed key, when the platform app is not configured', async () => {
     expect(await clientIdFor('TIKTOK')).toBe('');
+  });
+});
+
+describe('createAdsDepsForRequest breakdown transaction', () => {
+  it('runs breakdown batches on the tenant client so tenant scoping still applies', async () => {
+    const deps = await createAdsDepsForRequest();
+    await deps.transaction!(['delete', 'insert']);
+    expect(tenantTransaction).toHaveBeenCalledWith(['delete', 'insert']);
   });
 });

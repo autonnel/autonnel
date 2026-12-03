@@ -34,6 +34,8 @@ function makeDeps(overrides: Partial<AdsDeps> = {}): { deps: AdsDeps; upsertCall
       funnelAdConnection: {},
       adCreative: {},
       adDailyMetric: {},
+      adHourlyMetric: {},
+      adDailyCountryMetric: {},
       adSyncRun: {},
       page: { findMany: vi.fn(async () => []) },
       funnel: { findMany: vi.fn(async () => []), findFirst: vi.fn(async () => null) },

@@ -3,25 +3,10 @@ import { Loader2 } from 'lucide-react';
 import { Button as DsButton, Card as DsCard, Badge as DsBadge } from '../primitives/ds';
 import { FormInput, AlertBox } from '../primitives';
 import { apiCall, ApiCallError } from '@/lib/api/client';
-import {
-  pollSyncStatus,
-  rateLimitMessage,
-  type SyncRunView,
-  type SyncStatusResponse,
-  type SyncRateLimitError,
-} from '@/lib/dashboard/ads-refresh-client';
-import type { AdsAppPlatformWire, AdsAppConnectionWire } from '@/contracts/settings';
+import type { AdsAppPlatformWire } from '@/contracts/settings';
 
 interface AdsAppsPanelProps {
   initial: { platforms: AdsAppPlatformWire[] };
-}
-
-type RefreshPhase = 'idle' | 'starting' | 'polling' | 'rate-limited';
-
-async function fetchSyncStatus(): Promise<SyncStatusResponse> {
-  const res = await fetch('/api/ads/sync/status');
-  if (!res.ok) throw new Error(`status check failed (${res.status})`);
-  return (await res.json()) as SyncStatusResponse;
 }
 
 function connectHref(platform: string, mode?: 'relay'): string {
@@ -29,52 +14,12 @@ function connectHref(platform: string, mode?: 'relay'): string {
   return mode ? `${base}?mode=relay` : base;
 }
 
-function ConnectionRow({
-  connection,
-  run,
-  onRefresh,
-  disabled,
-  busy,
-}: {
-  connection: AdsAppConnectionWire;
-  run: SyncRunView | undefined;
-  onRefresh: () => void;
-  disabled: boolean;
-  busy: boolean;
-}) {
-  return (
-    <div className="flex flex-col gap-1.5 py-2.5 border-t border-ds-line first:border-t-0">
-      <div className="flex items-center justify-between gap-3">
-        <div className="flex flex-col gap-0.5 min-w-0">
-          <span className="text-[13px] text-ds-ink truncate">{connection.externalAccountId}</span>
-          <span className="text-[11.5px] text-ds-muted">
-            {connection.status}
-            {connection.reportingTimezone ? ` · ${connection.reportingTimezone}` : ''}
-          </span>
-        </div>
-        <DsButton variant="default" size="sm" onClick={onRefresh} disabled={disabled}>
-          {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-          Refresh
-        </DsButton>
-      </div>
-      {run && run.status === 'FAILED' && (
-        <div className="text-[11.5px] text-ds-badText break-all">Last refresh failed: {run.error ?? 'unknown error'}</div>
-      )}
-      {run && run.status === 'OK' && run.truncated && (
-        <div className="text-[11.5px] text-ds-warnText">Last refresh only partially fetched this account's spend.</div>
-      )}
-      {run && run.status === 'OK' && !run.truncated && (
-        <div className="text-[11.5px] text-ds-okText">Last refresh completed.</div>
-      )}
-    </div>
-  );
-}
-
 function PlatformCard({ platform }: { platform: AdsAppPlatformWire }) {
   const [hasConfig, setHasConfig] = useState(platform.hasConfig);
   const [clientIdMasked, setClientIdMasked] = useState(platform.clientIdMasked);
   const [hasDeveloperToken, setHasDeveloperToken] = useState(platform.hasDeveloperToken);
   const [connections, setConnections] = useState(platform.connections);
+  const tokenCount = connections.filter((c) => c.credentialKind === 'TOKEN').length;
   const [editing, setEditing] = useState(false);
   const [clientId, setClientId] = useState('');
   const [clientSecret, setClientSecret] = useState('');
@@ -84,10 +29,6 @@ function PlatformCard({ platform }: { platform: AdsAppPlatformWire }) {
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const [refreshingId, setRefreshingId] = useState<string | null>(null);
-  const [refreshPhase, setRefreshPhase] = useState<RefreshPhase>('idle');
-  const [refreshMessage, setRefreshMessage] = useState<string | null>(null);
-  const [runsByConnection, setRunsByConnection] = useState<Record<string, SyncRunView>>({});
 
   const showForm = !hasConfig || editing;
   const isGoogle = platform.platform === 'GOOGLE';
@@ -151,52 +92,6 @@ function PlatformCard({ platform }: { platform: AdsAppPlatformWire }) {
     }
   };
 
-  const settleAfterSync = async (connectionId: string) => {
-    const status = await pollSyncStatus({ fetchStatus: fetchSyncStatus });
-    const run = status.runs.find((r) => r.connectionId === connectionId);
-    if (run) setRunsByConnection((prev) => ({ ...prev, [connectionId]: run }));
-    setRefreshPhase('idle');
-    setRefreshingId(null);
-  };
-
-  const handleRefresh = async (connectionId: string) => {
-    setRefreshPhase('starting');
-    setRefreshingId(connectionId);
-    setRefreshMessage(null);
-    try {
-      const res = await fetch('/api/ads/sync', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ connectionId }),
-      });
-      if (res.status === 429) {
-        const err = (await res.json()) as SyncRateLimitError;
-        setRefreshPhase('rate-limited');
-        setRefreshMessage(rateLimitMessage(err));
-        const waitMs = Math.max(1, err.retryAfterSeconds) * 1000;
-        setTimeout(() => {
-          setRefreshPhase('idle');
-          setRefreshingId(null);
-          setRefreshMessage(null);
-        }, waitMs);
-        return;
-      }
-      if (!res.ok) {
-        setRefreshPhase('idle');
-        setRefreshingId(null);
-        setRefreshMessage('Could not start a refresh. Try again.');
-        return;
-      }
-      setRefreshPhase('polling');
-      await settleAfterSync(connectionId);
-    } catch {
-      setRefreshPhase('idle');
-      setRefreshingId(null);
-      setRefreshMessage('Could not start a refresh. Try again.');
-    }
-  };
-
-  const refreshBusy = refreshPhase !== 'idle';
   const connectBlockedReason = isBing
     ? 'OAuth connect is not supported for Bing Ads in this UI; Bing connections are token-based.'
     : !hasConfig
@@ -224,13 +119,6 @@ function PlatformCard({ platform }: { platform: AdsAppPlatformWire }) {
 
         {error && <AlertBox type="error">{error}</AlertBox>}
 
-        {platform.platform === 'TIKTOK' && (
-          <AlertBox type="info">
-            Hosted relay authorization is not available for TikTok: the relay's TikTok integration
-            only grants creator-content scopes, not the Ads Marketing API, so its token cannot read
-            ad spend or clicks. Register your own TikTok app below to connect an account.
-          </AlertBox>
-        )}
         {isBing && (
           <AlertBox type="info">
             No hosted relay is available for Bing Ads. Bing Ads supports conversion postbacks only;
@@ -320,20 +208,13 @@ function PlatformCard({ platform }: { platform: AdsAppPlatformWire }) {
             </DsButton>
           </div>
           {connectBlockedReason && <div className="text-[11.5px] text-ds-muted">{connectBlockedReason}</div>}
-          {refreshMessage && <div className="text-[11.5px] text-ds-muted">{refreshMessage}</div>}
-          {connections.length === 0 ? (
-            <div className="text-[12.5px] text-ds-muted py-1">No accounts connected yet.</div>
-          ) : (
-            connections.map((c) => (
-              <ConnectionRow
-                key={c.id}
-                connection={c}
-                run={runsByConnection[c.id]}
-                onRefresh={() => handleRefresh(c.id)}
-                disabled={refreshBusy}
-                busy={refreshingId === c.id && refreshBusy}
-              />
-            ))
+          <div className="text-[12.5px] text-ds-muted py-1">
+            {connections.length === 0
+              ? 'No accounts connected yet.'
+              : `${connections.length} ${connections.length === 1 ? 'account' : 'accounts'} connected.`}
+          </div>
+          {tokenCount > 0 && (
+            <div className="text-[11.5px] text-ds-muted">{tokenCount} of them conversions only (no insights sync).</div>
           )}
         </div>
       </div>

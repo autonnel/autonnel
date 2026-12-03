@@ -7,14 +7,13 @@ import type { PaymentIntent } from '../domain/payment-intent';
 import type {
   PaymentProviderPort, PaymentIntentRepositoryPort, ProviderCaptureResult,
 } from './ports/outbound';
-import type { PspSlug } from '../domain/value-objects';
 import type { DomainEventPublisherPort } from '../../shared-kernel/event-envelope';
 import { createLogger } from '../../../lib/logger';
 
 const logger = createLogger('ConfirmCardPaymentService');
 
 export interface ConfirmCardPaymentDeps {
-  providerFor: (slug: PspSlug) => Promise<PaymentProviderPort>;
+  providerForIntent: (intent: PaymentIntent) => Promise<PaymentProviderPort>;
   intentRepo: PaymentIntentRepositoryPort;
   events: DomainEventPublisherPort;
 }
@@ -47,7 +46,7 @@ export class ConfirmCardPaymentService {
 
     if (intent.status === PaymentIntentStatus.CAPTURED) return { status: 'succeeded' };
 
-    const provider = await this.deps.providerFor(intent.provider);
+    const provider = await this.deps.providerForIntent(intent);
     if (!provider.confirmIntent) return { status: 'failed', error: 'confirm_unsupported', code: 'confirm_unsupported' };
 
     const result = await provider.confirmIntent(intent.providerRef.providerIntentId, input.paymentMethodId, input.returnUrl);
@@ -81,7 +80,7 @@ export class ConfirmCardPaymentService {
 
     if (intent.status === PaymentIntentStatus.CAPTURED) return { status: 'succeeded' };
 
-    const provider = await this.deps.providerFor(intent.provider);
+    const provider = await this.deps.providerForIntent(intent);
     const result = await provider.getIntent(intent.providerRef.providerIntentId);
     if (result.status === 'CAPTURED' && result.capture) {
       await this.applyCapture(intent, result.capture, input.idempotencyKey);

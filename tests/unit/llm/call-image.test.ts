@@ -66,6 +66,7 @@ describe('callImage', () => {
     expect(normalizeToS3UrlMock).toHaveBeenCalledWith(
       { type: 'url', url: 'https://cdn/x.png' },
       'u1',
+      { pageId: undefined },
     );
   });
 

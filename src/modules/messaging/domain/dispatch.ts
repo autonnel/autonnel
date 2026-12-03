@@ -10,6 +10,7 @@ export interface QueueDispatchInput {
   templateVersionId: string;
   senderIdentityId: string;
   correlation: Correlation;
+  senderHost?: string | null;
 }
 
 export interface DispatchSnapshot {
@@ -27,6 +28,7 @@ export interface DispatchSnapshot {
   providerMessageId?: string;
   lastError?: string;
   correlation: Correlation;
+  senderHost?: string | null;
   renderedSubject?: string;
   renderedHtml?: string;
   renderedText?: string;
@@ -51,6 +53,7 @@ export class Dispatch {
     private _providerMessageId?: string,
     private _lastError?: string,
     public id?: string,
+    readonly senderHost: string | null = null,
   ) {}
 
   static queue(input: QueueDispatchInput): Dispatch {
@@ -65,6 +68,13 @@ export class Dispatch {
       input.correlation,
       DispatchStatus.QUEUED,
       0,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      input.senderHost ?? null,
     );
   }
 
@@ -130,6 +140,7 @@ export class Dispatch {
       providerMessageId: this._providerMessageId,
       lastError: this._lastError,
       correlation: this.correlation,
+      senderHost: this.senderHost,
       renderedSubject: this._rendered?.subject,
       renderedHtml: this._rendered?.html,
       renderedText: this._rendered?.text,
@@ -155,6 +166,7 @@ export class Dispatch {
       s.providerMessageId,
       s.lastError,
       s.id,
+      s.senderHost ?? null,
     );
     return d;
   }

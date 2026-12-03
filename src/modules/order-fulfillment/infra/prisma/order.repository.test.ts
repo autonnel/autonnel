@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { runWithTenant } from "@/lib/tenant/context";
 import { Money } from "@/modules/shared-kernel/money";
 import { Order } from "../../domain/order";
@@ -89,5 +89,24 @@ describe("PrismaOrderRepository.save refund guard", () => {
     const refunds = [RefundRecordRef.of({ transactionId: "rf_1", amount: Money.of(10000, "USD") })];
     await runWithTenant("default", () => repo.save(orderInState(OrderLifecycleState.REFUNDED, refunds)));
     expect(f.getRow()!.status).toBe(OrderLifecycleState.REFUNDED);
+  });
+});
+
+describe("PrismaOrderRepository backend order number", () => {
+  it("writes the number only while it is unset, scoped to the tenant, touching nothing else", async () => {
+    const updateMany = vi.fn(async () => ({ count: 1 }));
+    const repo = new PrismaOrderRepository({ order: { updateMany } } as never);
+    await runWithTenant("t1", () => repo.recordBackendOrderNumber("ord_1", "1015"));
+    expect(updateMany).toHaveBeenCalledWith({
+      where: { id: "ord_1", tenantId: "t1", backendOrderNumber: null },
+      data: { backendOrderNumber: "1015" },
+    });
+  });
+
+  it("a full aggregate save never writes the backend order number", async () => {
+    const f = fakeDb({ id: "ord_1", status: OrderLifecycleState.PAID, backendOrderNumber: "1015" } as Row);
+    const repo = new PrismaOrderRepository(f.db);
+    await runWithTenant("default", () => repo.save(orderInState(OrderLifecycleState.SHIPPED)));
+    expect((f.getRow() as Row & { backendOrderNumber?: string }).backendOrderNumber).toBe("1015");
   });
 });

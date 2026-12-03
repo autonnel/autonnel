@@ -3,6 +3,12 @@ import { tiktokCapability } from './capability';
 
 type FetchLike = typeof fetch;
 
+export function advertiserIds(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const ids = value.filter((v) => typeof v === 'string' || typeof v === 'number').map(String).filter(Boolean);
+  return ids.length ? ids : undefined;
+}
+
 export class TikTokOAuthAdapter implements PlatformOAuthPort {
   constructor(
     private readonly creds: { clientId: string; clientSecret: string },
@@ -34,7 +40,9 @@ export class TikTokOAuthAdapter implements PlatformOAuthPort {
       }),
     });
     if (!res.ok) throw new Error(`TIKTOK token exchange ${res.status}`);
-    const json = (await res.json()) as { data?: { access_token: string; refresh_token?: string; access_token_expire_in?: number } };
+    const json = (await res.json()) as {
+      data?: { access_token: string; refresh_token?: string; access_token_expire_in?: number; advertiser_ids?: unknown };
+    };
     const d = json.data;
     if (!d) throw new Error('TIKTOK token exchange: empty data');
     return {
@@ -42,6 +50,7 @@ export class TikTokOAuthAdapter implements PlatformOAuthPort {
       refreshToken: d.refresh_token ?? d.access_token,
       expiresInSec: d.access_token_expire_in ?? 86_400,
       grantedScopes: tiktokCapability.requiredConversionScopes,
+      accountIds: advertiserIds(d.advertiser_ids),
     };
   }
 

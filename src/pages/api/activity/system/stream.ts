@@ -1,5 +1,6 @@
 import type { APIRoute } from 'astro';
 import { checkAuth } from '@/lib/auth/middleware';
+import { userHasFeature, FEATURES } from '@/lib/rbac';
 import { getCurrentTenantId } from '@/lib/tenant/context';
 import { createStandalonePrisma } from '@/lib/db';
 import { querySystemActivity } from '@/lib/dashboard/system-activity';
@@ -16,6 +17,11 @@ function parseSinceTs(raw: string | null): number {
 export const GET: APIRoute = async (context) => {
   const auth = await checkAuth(context);
   if (!auth.authenticated || !auth.user) return new Response('Unauthorized', { status: 401 });
+  const [canOverview, canLogs] = await Promise.all([
+    userHasFeature(auth.user.id, FEATURES.OVERVIEW),
+    userHasFeature(auth.user.id, FEATURES.SETTINGS_LOGS),
+  ]);
+  if (!canOverview && !canLogs) return new Response('Forbidden', { status: 403 });
 
   // Captured inside the request ALS scope; the poll loop below runs after the handler returns.
   const tenantId = getCurrentTenantId();

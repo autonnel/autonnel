@@ -6,7 +6,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import autonnel from './index';
 import type { AutonnelOptions } from './config';
-import { REACT_DEPS, coreAtAlias, fromConsumer, tailwindCoreSource, toDir } from './cloudflare-base';
+import { REACT_DEPS, coreAtAlias, fromConsumer, tailwindCoreSource, tailwindPluginSources, toDir } from './cloudflare-base';
 
 type VitePlugin = NonNullable<NonNullable<AstroUserConfig['vite']>['plugins']>[number];
 
@@ -41,7 +41,7 @@ export async function defineAutonnelNodeConfig(opts: AutonnelNodeOptions): Promi
       optimizeDeps: { include: REACT_DEPS },
       resolve: { alias: { ...aliases }, dedupe: ['react', 'react-dom'] },
       ssr: { noExternal: true, external: NODE_EXTERNALS },
-      plugins: [tailwindCoreSource(), coreAtAlias(), ...(vitePlugins ?? []), tailwindcss()] as any,
+      plugins: [tailwindCoreSource(), tailwindPluginSources((autonnelOptions.plugins ?? []).flatMap((p) => p.tailwindSources ?? [])), coreAtAlias(), ...(vitePlugins ?? []), tailwindcss()] as any,
     },
     trailingSlash: 'never',
     build: { format: 'file', inlineStylesheets: 'auto' },

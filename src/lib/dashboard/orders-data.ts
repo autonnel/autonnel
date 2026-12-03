@@ -4,9 +4,11 @@ import { getCurrentTenantId } from '@/lib/tenant/context';
 import {
   aggregateOrderKpi,
   aggregateEmailKpi,
+  formatShippingAddress,
   type OrderKpi,
   type EmailKpi,
 } from './orders-helpers';
+import type { OrderListFilters } from '@/modules/order-fulfillment/application/order-dashboard-read-model';
 
 function safe<T>(p: Promise<T>, fallback: T): Promise<T> {
   return p.catch(() => fallback);
@@ -20,11 +22,18 @@ export interface OrdersListRow {
   currency: string;
   customerEmail: string;
   customerName: string | null;
+  storefrontHost: string | null;
+  paymentProvider: string | null;
+  tags: string[];
   createdAt: Date;
 }
 
 export interface OrdersListData {
   rows: OrdersListRow[];
+  total: number;
+  page: number;
+  totalPages: number;
+  hasAnyOrders: boolean;
   kpi: OrderKpi;
 }
 
@@ -39,15 +48,27 @@ const EMPTY_ORDER_KPI: OrderKpi = {
   refundedPrev24h: 0,
 };
 
-export async function loadOrdersListData(now: Date = new Date()): Promise<OrdersListData> {
+const KPI_SAMPLE = 500;
+
+export interface OrdersListQuery {
+  filters?: OrderListFilters;
+  page?: number;
+  perPage?: number;
+}
+
+// Filtering and pagination run in the database; the KPI strip stays tenant-wide over the most
+// recent orders, independent of the active filters.
+export async function loadOrdersListData(
+  now: Date = new Date(),
+  input: OrdersListQuery = {},
+): Promise<OrdersListData> {
   const query = makeOrderDashboardQuery();
-  const page = await safe(query.list({}, 1, 500), {
-    items: [],
-    total: 0,
-    page: 1,
-    limit: 500,
-    totalPages: 1,
-  });
+  const perPage = input.perPage ?? 30;
+  const emptyPage = (page: number, limit: number) => ({ items: [], total: 0, page, limit, totalPages: 1 });
+  const [recent, page] = await Promise.all([
+    safe(query.list({}, 1, KPI_SAMPLE), emptyPage(1, KPI_SAMPLE)),
+    safe(query.list(input.filters ?? {}, input.page ?? 1, perPage), emptyPage(input.page ?? 1, perPage)),
+  ]);
 
   const rows: OrdersListRow[] = page.items.map((o) => ({
     id: o.id,
@@ -57,14 +78,37 @@ export async function loadOrdersListData(now: Date = new Date()): Promise<Orders
     currency: o.currencyCode,
     customerEmail: o.customerEmail,
     customerName: o.customerName,
+    storefrontHost: o.storefrontHost ?? null,
+    paymentProvider: o.paymentProvider ?? null,
+    tags: o.tags ?? [],
     createdAt: new Date(o.createdAt),
   }));
 
   const kpi = aggregateOrderKpi({
-    orders: rows.map((r) => ({ status: r.status, createdAt: r.createdAt })),
+    orders: recent.items.map((o) => ({ status: o.status, createdAt: o.createdAt })),
     now,
   });
-  return { rows, kpi };
+  return {
+    rows,
+    total: page.total,
+    page: page.page,
+    totalPages: page.totalPages,
+    hasAnyOrders: recent.total > 0,
+    kpi,
+  };
+}
+
+export async function loadOrderDomainHosts(): Promise<string[]> {
+  try {
+    const rows = await getBasePrisma().domain.findMany({
+      where: { tenantId: getCurrentTenantId() },
+      orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }],
+      select: { host: true },
+    });
+    return rows.map((r) => r.host.toLowerCase());
+  } catch {
+    return [];
+  }
 }
 
 export interface EmailsListRow {
@@ -75,6 +119,7 @@ export interface EmailsListRow {
   status: string;
   attemptCount: number;
   lastError: string | null;
+  senderHost: string | null;
   createdAt: Date;
 }
 
@@ -112,6 +157,7 @@ export async function loadEmailsMonitorData(now: Date = new Date()): Promise<Ema
     status: e.status,
     attemptCount: e.attemptCount,
     lastError: e.lastError,
+    senderHost: e.senderHost ?? null,
     createdAt: new Date(e.createdAt),
   }));
 
@@ -170,6 +216,7 @@ export interface OrderDetailData {
   customerEmail: string;
   customerName: string | null;
   customerPhone: string | null;
+  shippingAddress: string[];
   lines: OrderDetailLine[];
   trackingCarrier: string | null;
   trackingNumber: string | null;
@@ -181,6 +228,9 @@ export interface OrderDetailData {
   attributionVisitorId: string | null;
   attributionFirstSeenUrl: string | null;
   attributionUtm: UtmParam[];
+  storefrontHost: string | null;
+  paymentProvider: string | null;
+  tags: string[];
   createdAt: Date;
   updatedAt: Date;
   refunds: Array<{
@@ -199,6 +249,7 @@ export interface OrderDetailData {
     status: string;
     attemptCount: number;
     lastError: string | null;
+    senderHost: string | null;
     createdAt: Date;
   }>;
   visits: Array<{ url: string; kind: string; occurredAt: Date }>;
@@ -220,6 +271,7 @@ export async function loadOrderDetail(orderId: string): Promise<OrderDetailData 
     customerEmail: order.customerEmail,
     customerName: order.customerName,
     customerPhone: order.customerPhone,
+    shippingAddress: formatShippingAddress(order.address),
     lines: order.lines.map((l) => ({
       title: l.title,
       quantity: l.quantity,
@@ -236,6 +288,9 @@ export async function loadOrderDetail(orderId: string): Promise<OrderDetailData 
     attributionVisitorId: order.attribution?.visitorId ?? null,
     attributionFirstSeenUrl: order.attribution?.firstSeenUrl ?? null,
     attributionUtm: parseUtmParams(order.attribution?.firstSeenUrl ?? null),
+    storefrontHost: order.storefrontHost ?? null,
+    paymentProvider: order.paymentProvider ?? null,
+    tags: order.tags ?? [],
     createdAt: new Date(order.createdAt),
     updatedAt: new Date(order.updatedAt),
     refunds: order.refunds.map((r) => ({
@@ -254,6 +309,7 @@ export async function loadOrderDetail(orderId: string): Promise<OrderDetailData 
       status: e.status,
       attemptCount: e.attemptCount,
       lastError: e.lastError,
+      senderHost: e.senderHost ?? null,
       createdAt: new Date(e.createdAt),
     })),
     visits: bundle.visits.map((v) => ({ url: v.url, kind: v.kind, occurredAt: new Date(v.occurredAt) })),

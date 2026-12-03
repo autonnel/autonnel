@@ -14,6 +14,7 @@ describe("Order & Fulfillment ports", () => {
       findBySaleRef: async () => null,
       findById: async () => null,
       findPaidWithBackendRef: async () => ({ orders: [], nextCursor: null }),
+      recordBackendOrderNumber: async () => {},
       save: async () => {},
     };
     const reader: BackendFulfillmentReaderPort = {

@@ -21,13 +21,18 @@ const h = vi.hoisted(() => ({
   submitIndependentUpsell: vi.fn(async (_args?: unknown) => {}),
   nextIsUpsell: false,
   funnelStepUrl: '/thank-you?x=1' as string | '',
+  funnelNextHosts: ['shop.test'] as string[],
+  accounts: {} as Record<string, { id: string; isActive: boolean } | null>,
+  providerFor: vi.fn(),
+  slugByPage: {} as Record<string, string>,
+  chainEnd: {} as Record<string, string>,
 }));
 
 vi.mock('@/lib/logger', () => ({ createLogger: () => ({ info: vi.fn(), warn: vi.fn(), debug: vi.fn(), error: h.errorLog }) }));
 vi.mock('@/lib/tenant/context', () => ({ getCurrentTenantId: () => 'default' }));
 vi.mock('@/composition/run-checkout-drain', () => ({ runCheckoutDrain: vi.fn(async () => {}) }));
 vi.mock('@/lib/storefront/storefront-data.service', () => ({
-  getFunnelContext: vi.fn(async () => ({ stepUrl: h.funnelStepUrl, funnelId: 'f1', funnelPageType: 'UPSELL', stepIndex: 2 })),
+  getFunnelContext: vi.fn(async (pageId: string) => ({ nextSlug: h.slugByPage[pageId] ?? (h.funnelStepUrl || null), nextHosts: h.funnelNextHosts, funnelId: 'f1', funnelPageType: 'UPSELL', stepIndex: 2 })),
 }));
 vi.mock('@/lib/db', () => ({
   getBasePrisma: () => ({
@@ -47,11 +52,15 @@ vi.mock('@/modules/payments/infra/prisma/payment-intent.repository', () => ({
 }));
 vi.mock('@/composition/make-payments', () => ({
   makeConfirmPayPalOrder: () => ({ captureNow: h.captureNow }),
-  resolvePaymentProvider: async (slug: string) =>
-    slug === 'PAYPAL' ? { patchOrderAmount: h.patchOrderAmount } : { chargeOffSession: h.chargeOffSession, createIntent: h.createIntent, getIntent: h.getIntent },
+  providerForIntent: async (ref: { provider: string }) => {
+    h.providerFor(ref);
+    return ref.provider === 'PAYPAL' ? { patchOrderAmount: h.patchOrderAmount } : { chargeOffSession: h.chargeOffSession, createIntent: h.createIntent, getIntent: h.getIntent };
+  },
 }));
+vi.mock('@/lib/payments/accounts', () => ({ getPaymentAccount: async (id: string) => (id in h.accounts ? h.accounts[id] : { id, isActive: true }) }));
+vi.mock('@/lib/payments/resolve-account', () => ({ intentAccountId: async (i: { accountId: string | null }) => i.accountId ?? 'legacy_acc' }));
 vi.mock('./plugin-runtime', () => ({ dispatchPluginConversion: h.dispatchConversion, hasConversionSubscribers: () => true, loadVisitedUrls: async () => [] }));
-vi.mock('@/lib/funnel-next-step', () => ({ funnelNextStepIsUpsell: async () => h.nextIsUpsell }));
+vi.mock('@/lib/funnel-next-step', () => ({ funnelNextStepIsUpsell: async () => h.nextIsUpsell, lastUpsellInChain: async (pageId: string) => h.chainEnd[pageId] ?? pageId }));
 vi.mock('@/composition/storefront-runtime', () => ({ storefrontCheckoutDepsFromLocals: () => ({ tenantId: 'default', jobQueue: { enqueue: h.enqueueJob } }) }));
 vi.mock('@/composition/handoff-coordinator', () => ({ submitIndependentUpsell: h.submitIndependentUpsell }));
 vi.mock('@/modules/order-fulfillment/infra/prisma/order.repository', () => ({
@@ -81,7 +90,11 @@ beforeEach(() => {
   h.intentRow = { id: 'pi_1', provider: 'STRIPE', status: 'CAPTURED', currencyCode: 'USD', providerIntentId: null, stripeCustomerId: 'cus_1', stripePaymentMethodId: 'pm_1', vaultRef: null, captureDeferred: false, handoffDeferred: false, checkoutSnapshot: { lines: [{ variantExternalId: 'base', title: 'Base', quantity: 1, unitPriceMinor: 2000, currencyCode: 'USD', capturedAt: 'now' }] } };
   h.priorTxn = null;
   h.funnelStepUrl = '/thank-you?x=1';
+  h.funnelNextHosts = ['shop.test'];
   h.nextIsUpsell = false;
+  h.accounts = {};
+  h.slugByPage = {};
+  h.chainEnd = {};
   h.resolvePurchasables.mockResolvedValue([{ variantRef: { toString: () => 'v1' }, title: 'Boost Serum', price: { amountMinor: 1500, currencyCode: 'USD' }, sellability: { verdict: 'available' } }]);
   h.chargeOffSession.mockResolvedValue({ status: 'CAPTURED', capture: { providerChargeId: 'ch_up', capturedAmountMinor: 1500, currencyCode: 'USD', capturedAt: new Date().toISOString() } });
   h.captureNow.mockResolvedValue({ status: 'succeeded' });
@@ -205,7 +218,7 @@ describe('acceptUpsell (Stripe off-session)', () => {
     h.intentRow = { id: 'i1', provider: 'ACME', status: 'CAPTURED', currencyCode: 'USD', providerIntentId: 's1', stripeCustomerId: null, stripePaymentMethodId: null, vaultRef: 'agr_1', captureDeferred: false, handoffDeferred: false, checkoutSnapshot: { lines: [], buyer: { fullName: 'A', hashedIdentity: 'h', address: {}, channel: 'email', normalized: 'a@b.co' } } };
     h.resolvePurchasables.mockResolvedValue([{ title: 'Up', price: { amountMinor: 500, currencyCode: 'USD' } }]);
     h.chargeOffSession.mockResolvedValue({ status: 'CAPTURED', capture: { providerChargeId: 'TR2', capturedAmountMinor: 500, currencyCode: 'USD', capturedAt: new Date().toISOString() } });
-    const out = await acceptUpsell({ parentOrderId: 's1', trackingId: 't', action: 'accept', variantId: 'v9', upsellIndex: 0 } as never, undefined, { origin: 'https://shop.example', clientIp: '1.1.1.1' });
+    const out = await acceptUpsell({ parentOrderId: 's1', trackingId: 't', action: 'accept', variantId: 'v9', upsellIndex: 0 } as never, undefined, { origin: 'https://shop.example', host: 'shop.example', clientIp: '1.1.1.1' });
     expect(out.success).toBe(true);
     const call = h.chargeOffSession.mock.calls.at(-1)![0];
     expect(call.paymentMethodId).toBe('agr_1');
@@ -321,13 +334,110 @@ describe('declineUpsell', () => {
     expect(h.txnCreate).not.toHaveBeenCalled();
     expect(dto.nextStepUrl).toContain('/thank-you');
   });
+
+  it('returns no nextStepUrl when the next page has no domain, so the fallback applies', async () => {
+    h.funnelNextHosts = [];
+    const dto = await declineUpsell({ ...baseInput, action: 'decline' });
+    expect(dto.success).toBe(true);
+    expect(dto.nextStepUrl).toBeUndefined();
+  });
+});
+
+describe('upsells use the parent intent account', () => {
+  const binding = { mid: 'm-1' };
+
+  it('charges on the parent account even when it is no longer bound to the host', async () => {
+    h.intentRow = { ...h.intentRow!, accountId: 'a1', bindingSettings: binding };
+    const dto = await acceptUpsell(baseInput, {});
+    expect(dto).toMatchObject({ success: true, action: 'accepted' });
+    expect(h.providerFor).toHaveBeenCalledWith({ provider: 'STRIPE', accountId: 'a1', bindingSettings: binding });
+    expect(h.chargeOffSession).toHaveBeenCalledOnce();
+  });
+
+  it('skips the upsell without any provider call when the parent account is deactivated', async () => {
+    h.intentRow = { ...h.intentRow!, accountId: 'a1', bindingSettings: binding };
+    h.accounts = { a1: { id: 'a1', isActive: false } };
+    const dto = await acceptUpsell(baseInput, {});
+    expect(dto).toMatchObject({ success: true, action: 'skipped' });
+    expect(dto.nextStepUrl).toContain('/thank-you');
+    expect(h.providerFor).not.toHaveBeenCalled();
+    expect(h.chargeOffSession).not.toHaveBeenCalled();
+    expect(h.txnCreate).not.toHaveBeenCalled();
+  });
+
+  it('skips a PayPal patch on a deactivated account and still captures the held base order', async () => {
+    h.intentRow = { ...paypalIntent(), accountId: 'pp1', bindingSettings: null };
+    h.accounts = { pp1: { id: 'pp1', isActive: false } };
+    const dto = await acceptUpsell(baseInput, {});
+    expect(dto.action).toBe('skipped');
+    expect(h.patchOrderAmount).not.toHaveBeenCalled();
+    expect(h.captureNow).toHaveBeenCalledOnce();
+  });
+
+  it('skips when the account of a legacy intent is missing', async () => {
+    h.intentRow = { ...h.intentRow!, accountId: null, bindingSettings: null };
+    h.accounts = { legacy_acc: null };
+    const dto = await acceptUpsell(baseInput, {});
+    expect(dto.action).toBe('skipped');
+    expect(h.chargeOffSession).not.toHaveBeenCalled();
+  });
+
+  it('skips the rest of the chain: captures the held PayPal order now and returns the thank-you step', async () => {
+    h.intentRow = { ...paypalIntent(), accountId: 'pp1', bindingSettings: null };
+    h.accounts = { pp1: { id: 'pp1', isActive: false } };
+    h.nextIsUpsell = true;
+    h.slugByPage = { page_up: '/upsell-2', page_up_3: '/thank-you' };
+    h.chainEnd = { page_up: 'page_up_3' };
+    const dto = await acceptUpsell(baseInput, {});
+    expect(dto.action).toBe('skipped');
+    expect(dto.nextStepUrl).toMatch(/^\/thank-you\?.*orderId=sale_1/);
+    expect(h.captureNow).toHaveBeenCalledOnce();
+    expect(h.patchOrderAmount).not.toHaveBeenCalled();
+  });
+
+  it('skips the rest of the chain: fires the held Stripe merged handoff now', async () => {
+    h.intentRow = { ...h.intentRow!, handoffDeferred: true, accountId: 'a1', bindingSettings: null };
+    h.accounts = { a1: { id: 'a1', isActive: false } };
+    h.nextIsUpsell = true;
+    h.slugByPage = { page_up: '/upsell-2', page_up_3: '/thank-you' };
+    h.chainEnd = { page_up: 'page_up_3' };
+    const dto = await acceptUpsell(baseInput, {});
+    expect(dto.action).toBe('skipped');
+    expect(dto.nextStepUrl).toMatch(/^\/thank-you\?/);
+    expect(h.enqueueJob).toHaveBeenCalledWith('commerce.handoff', expect.anything(), { saleRef: 'sale_1' });
+    expect(h.piUpdate.mock.calls.some((c) => c[0]!.data.handoffDeferred === false)).toBe(true);
+    expect(h.chargeOffSession).not.toHaveBeenCalled();
+  });
+
+  it('opens the hosted upsell session and confirms it on the parent account and binding', async () => {
+    vi.useFakeTimers();
+    h.intentRow = { id: 'i1', provider: 'ACME', status: 'CAPTURED', currencyCode: 'USD', providerIntentId: 's1', stripeCustomerId: null, stripePaymentMethodId: null, vaultRef: null, captureDeferred: false, handoffDeferred: false, checkoutSnapshot: { lines: [] }, pendingUpsellSince: null, accountId: 'a1', bindingSettings: binding };
+    h.resolvePurchasables.mockResolvedValue([{ title: 'Up', price: { amountMinor: 500, currencyCode: 'USD' } }]);
+    h.createIntent.mockResolvedValue({ providerRef: { provider: 'ACME', providerIntentId: 's1-u0-1' }, clientHandle: { provider: 'ACME', kind: 'redirect_url', value: 'https://pay.example/c/1' } });
+    const pending = acceptUpsell({ ...baseInput, parentOrderId: 's1' }, undefined, { origin: 'https://shop.example', host: 'shop.example' } as never);
+    await vi.advanceTimersByTimeAsync(6000);
+    const dto = await pending;
+    vi.useRealTimers();
+    expect(dto.action).toBe('redirect');
+    expect(h.createIntent).toHaveBeenCalledOnce();
+    expect(h.providerFor.mock.calls.every(([ref]) => ref.accountId === 'a1' && ref.bindingSettings === binding)).toBe(true);
+  });
+
+  it('still confirms a hosted upsell the buyer already paid after the account was deactivated', async () => {
+    const entry = { upsellIndex: 0, sessionRef: 's1-u0-1', sessionRefs: ['s1-u0-1'], status: 'pending', attempt: 1, line: { externalRef: 'v9', title: 'Up', quantity: 1, unitMinor: 500, lineMinor: 500, currency: 'USD' }, nextStepUrl: '/t', createdAt: new Date().toISOString() };
+    h.intentRow = { id: 'i1', provider: 'ACME', status: 'CAPTURED', currencyCode: 'USD', providerIntentId: 's1', stripeCustomerId: null, stripePaymentMethodId: null, vaultRef: null, captureDeferred: false, handoffDeferred: false, checkoutSnapshot: { lines: [], pendingUpsells: { '0': entry } }, pendingUpsellSince: new Date(), accountId: 'a1', bindingSettings: binding };
+    h.accounts = { a1: { id: 'a1', isActive: false } };
+    h.getIntent.mockResolvedValue({ status: 'CAPTURED', capture: { providerChargeId: 'TR9', capturedAmountMinor: 500, currencyCode: 'USD', capturedAt: new Date().toISOString() } });
+    expect(await finalizeHostedUpsell('s1', 0, undefined)).toBe('captured');
+    expect(h.providerFor).toHaveBeenCalledWith({ provider: 'ACME', accountId: 'a1', bindingSettings: binding });
+  });
 });
 
 describe('hosted-page upsell fallback', () => {
   const hostedSnapshot = { lines: [], buyer: { fullName: 'A', hashedIdentity: 'h', address: {}, channel: 'email', normalized: 'a@b.co' }, returnTargets: { next: '/n' } };
   const hostedIntent = (snapshot: unknown = hostedSnapshot) => ({ id: 'i1', provider: 'ACME', status: 'CAPTURED', currencyCode: 'USD', providerIntentId: 's1', stripeCustomerId: null, stripePaymentMethodId: null, vaultRef: null, captureDeferred: false, handoffDeferred: false, checkoutSnapshot: snapshot, pendingUpsellSince: null as Date | null });
   const input = { parentOrderId: 's1', trackingId: 't', action: 'accept', variantId: 'v9', upsellIndex: 0, pageId: 'page_up', funnelId: 'f1', cancelTo: '/upsell-1' } as never;
-  const request = { origin: 'https://shop.example', clientIp: '1.1.1.1', userAgent: 'UA' };
+  const request = { origin: 'https://shop.example', host: 'shop.example', clientIp: '1.1.1.1', userAgent: 'UA' };
 
   beforeEach(() => {
     h.intentRow = hostedIntent();

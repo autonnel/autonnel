@@ -1,10 +1,11 @@
 ---
 import ErrorLayout from '@/components/layout/ErrorLayout.astro';
-import { getBrandingName } from '@/lib/config/keys';
+import { resolveBrand } from '@/lib/branding/store-identity';
+import { requestHost } from '@/lib/branding/domain-identity';
 
 let name: string | null = null;
 try {
-  name = (await getBrandingName()) ?? null;
+  name = (await resolveBrand(requestHost(Astro.request), { unbound: 'neutral' })).storeName || null;
 } catch {
   name = null;
 }

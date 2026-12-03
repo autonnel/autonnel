@@ -60,6 +60,12 @@ describe('TemplateRenderer', () => {
     expect(r.headers['List-Unsubscribe']).toBe('<https://shop.com/u/abc>');
   });
 
+  it('omits List-Unsubscribe headers when no unsubscribe URL is configured', () => {
+    const r = renderer.render(publishedVersion(), { orderNumber: '1001', firstName: 'Ada', total: '$42.00' }, {});
+    expect(r.headers['List-Unsubscribe']).toBeUndefined();
+    expect(r.headers['List-Unsubscribe-Post']).toBeUndefined();
+  });
+
   it('HTML-escapes interpolated values in the html body (XSS-safe) but not the text body', () => {
     const r = renderer.render(publishedVersion(), { orderNumber: '1', firstName: '<script>x</script>', total: '$1' }, {
       unsubscribeUrl: 'https://shop.com/u/abc',

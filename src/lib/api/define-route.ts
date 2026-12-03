@@ -3,6 +3,7 @@ import { requireFeature, ForbiddenError } from '@/modules/identity/application/p
 import { toFeatureKey } from '@/modules/identity/domain/feature-key';
 import type { ApiKey, ApiInput, ApiOutput } from '@/contracts';
 import { createLogger } from '@/lib/logger';
+import { PageLockedError } from '@/lib/pages/page-lock';
 
 const logger = createLogger('api');
 
@@ -23,7 +24,8 @@ export interface RouteOpts {
 }
 
 export class ApiError extends Error {
-  constructor(readonly status: number, message: string) {
+  /** `extra` is merged into the JSON error body next to `error`. */
+  constructor(readonly status: number, message: string, readonly extra?: Record<string, unknown>) {
     super(message);
   }
 }
@@ -50,13 +52,15 @@ export function defineRoute<K extends ApiKey>(
         locals,
         request,
       });
+      if (opts.status === 204) return new Response(null, { status: 204 });
       return new Response(JSON.stringify(output), {
         status: opts.status ?? 200,
         headers: { 'content-type': 'application/json' },
       });
     } catch (err) {
       if (err instanceof ForbiddenError) return errJson(403, 'Forbidden');
-      if (err instanceof ApiError) return errJson(err.status, err.message);
+      if (err instanceof PageLockedError) return errJson(423, err.message, { code: err.code });
+      if (err instanceof ApiError) return errJson(err.status, err.message, err.extra);
       // Unexpected errors: log the detail server-side, return a generic message so
       // internal (e.g. Prisma) error text never leaks to callers. Client-facing
       // validation errors must be raised as ApiError to surface a specific message.
@@ -66,8 +70,8 @@ export function defineRoute<K extends ApiKey>(
   };
 }
 
-function errJson(status: number, error: string): Response {
-  return new Response(JSON.stringify({ error }), {
+function errJson(status: number, error: string, extra?: Record<string, unknown>): Response {
+  return new Response(JSON.stringify({ ...extra, error }), {
     status,
     headers: { 'content-type': 'application/json' },
   });

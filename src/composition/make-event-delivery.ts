@@ -5,7 +5,7 @@ import { getBasePrisma } from "../lib/db";
 import { getTenantPrisma } from "../modules/platform/infra/prisma-tenant-extension";
 import { createLogger } from "../lib/logger";
 import { IdempotencyKey } from "../modules/shared-kernel/idempotency-key";
-import type { CheckoutSnapshot } from "../modules/storefront-checkout/application/checkout-snapshot";
+import { snapshotBuyerPhone, type CheckoutSnapshot } from "../modules/storefront-checkout/application/checkout-snapshot";
 import { isDeferredContactNormalized } from "../modules/storefront-checkout/domain/value-objects/deferred-contact";
 import type { AddressSnapshot } from "../modules/order-fulfillment/domain/value-objects";
 import { handlePaymentCaptured } from "../modules/acquisition-ads/infra/jobs/payment-captured.subscriber";
@@ -27,6 +27,8 @@ import { dispatchRecallEvent } from "../modules/recall/infra/subscribers/recall-
 import { OutboxEventPublisher } from "../modules/platform/infra/outbox-event-publisher";
 import { TenantEventPublisher } from "../modules/platform/infra/tenant-event-publisher";
 import { dispatchPluginConversion, hasConversionSubscribers, loadVisitedUrls } from "./plugin-runtime";
+import { hostFromUrl } from "../lib/branding/domain-identity";
+import { deliverInitiatePayment, deliverRecallCheckoutSubmitted } from "./checkout-submitted-delivery";
 
 const logger = createLogger("EventDelivery");
 
@@ -50,6 +52,7 @@ interface SaleHandedOffPayload {
 }
 
 interface CapturedPayment {
+  provider?: string;
   status: string;
   capturedAmountMinor: number | null;
   currencyCode: string;
@@ -82,6 +85,7 @@ function backfillDeferredBuyer(snapshot: CheckoutSnapshot, payer: PaymentCapture
       channel: "email",
       normalized: email,
       hashedIdentity: sha256Hex(email),
+      ...(snapshot.buyer.phone ? { phone: snapshot.buyer.phone } : {}),
     },
   };
 }
@@ -111,7 +115,7 @@ function snapshotToCustomer(snapshot: CheckoutSnapshot): { email: string; name?:
   return {
     email: buyer.channel === "email" ? buyer.normalized : "",
     name: buyer.fullName || undefined,
-    phone: buyer.channel === "phone" ? buyer.normalized : undefined,
+    phone: snapshotBuyerPhone(buyer),
   };
 }
 
@@ -180,10 +184,13 @@ async function deliverOrderCreation(envelope: DomainEventEnvelope, locals?: unkn
   // The session is server-minted (disjoint from the order's saleRef), so join on the tracking
   // visitorId — the only stable key shared by the analytics session and the checkout snapshot.
   const firstSeenUrl = snapshot.visitorId ? await loadFirstSeenUrl(envelope.tenantId, snapshot.visitorId) : undefined;
-  const attribution: { sessionId?: string; visitorId?: string; funnelId?: string; firstSeenUrl?: string } = { sessionId: snapshot.sessionId };
+  const attribution: { sessionId?: string; visitorId?: string; funnelId?: string; firstSeenUrl?: string; storefrontHost?: string } = { sessionId: snapshot.sessionId };
   if (snapshot.visitorId) attribution.visitorId = snapshot.visitorId;
   if (snapshot.funnelId) attribution.funnelId = snapshot.funnelId;
   if (firstSeenUrl) attribution.firstSeenUrl = firstSeenUrl;
+  // Upsell snapshots carry no host of their own; the visitor's entry URL is the same storefront.
+  const storefrontHost = snapshot.host ?? hostFromUrl(firstSeenUrl);
+  if (storefrontHost) attribution.storefrontHost = storefrontHost;
   const ctx = makeOrderFulfillment(buildOrderFulfillmentDeps(locals as never));
   const created = await ctx.createOrderFromPaidSale.handle({
     saleRef,
@@ -195,6 +202,7 @@ async function deliverOrderCreation(envelope: DomainEventEnvelope, locals?: unkn
     contact: snapshotToContact(snapshot),
     checkoutLanguage: snapshot.locale ?? null,
     attribution,
+    paymentProvider: payment.provider,
   });
 
   // Advance coupon usageCount exactly once per order. Gated on `created` so event redelivery
@@ -340,6 +348,7 @@ async function deliverConversion(envelope: DomainEventEnvelope, locals?: unknown
         currencyCode: payment.currencyCode,
       },
       capturedAtMs: new Date(envelope.occurredAt).getTime(),
+      sourceUrl: snapshot.host ? `https://${snapshot.host}/` : undefined,
       contactHandle,
       consentLevel: "UNKNOWN",
     },
@@ -403,8 +412,8 @@ async function deliverRefundIssued(envelope: DomainEventEnvelope, locals?: unkno
 
 // Recall reacts to capture only to STOP an in-flight campaign (suppress + attribute recovery). Both
 // recall handlers are non-critical feed paths: they swallow their own errors so a recall failure
-// never blocks the money-critical capture handlers (order creation / conversion). Enrollment itself
-// is order-driven (see /api/order/[orderId]/send-recall), not event-driven.
+// never blocks the money-critical capture handlers (order creation / conversion). Enrollment happens
+// on CheckoutSubmitted (see checkout-submitted-delivery.ts).
 async function deliverRecallPaymentCaptured(envelope: DomainEventEnvelope, locals?: unknown): Promise<void> {
   const saleRef = envelope.correlation?.saleRef;
   if (!saleRef) return;
@@ -449,8 +458,19 @@ const ROUTES: Record<string, EventHandler[]> = {
   "payment.captured": [deliverPaymentCaptured, deliverOrderCreation, deliverConversion, deliverPluginConversions, deliverRecallPaymentCaptured],
   "payment.refund_issued": [deliverRefundIssued],
   SaleHandedOff: [deliverSaleHandedOff],
+  CheckoutSubmitted: [deliverInitiatePayment, deliverRecallCheckoutSubmitted],
   "messaging.RecipientSuppressed": [deliverRecallRecipientSuppressed],
 };
+
+// The part of payment.captured a buyer waits for: bookkeeping and the Order row. Both handlers are
+// idempotent, so the full delivery of the same event later (conversions, postbacks, notifications)
+// re-runs them harmlessly.
+export async function materializeOrder(envelope: DomainEventEnvelope, locals?: unknown): Promise<void> {
+  await runWithTenant(envelope.tenantId, async () => {
+    await deliverPaymentCaptured(envelope, locals);
+    await deliverOrderCreation(envelope, locals);
+  });
+}
 
 // At-least-once: a failing routed consumer leaves the outbox row unpublished so the drain retries it
 // (idempotent consumers re-run safely), instead of swallowing the loss. See deliverEnvelope.

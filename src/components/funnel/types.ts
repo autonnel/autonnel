@@ -11,6 +11,7 @@ export interface Page {
   slug: string;
   type: string;
   status: string;
+  lockedAt?: string | null;
 }
 
 export interface FunnelPage {

@@ -6,7 +6,7 @@ import {
   uploadFromUrl,
   uploadToS3,
 } from '@/lib/s3';
-import { getStorageContext } from '@/lib/config/storage';
+import { resolveOutputStorage } from './output-storage';
 import type { VideoJob } from './types';
 
 const FOLDER_ROOT = 'ai-generated';
@@ -25,8 +25,10 @@ function folderFor(userId: string | undefined): string {
 export async function normalizeVideoToS3Url(
   job: VideoJob,
   userId: string | undefined,
+  opts: { pageId?: string } = {},
 ): Promise<string> {
-  const { s3Config, staticDomain, primaryDomain } = await getStorageContext();
+  const ctx = await resolveOutputStorage(opts.pageId);
+  const { s3Config, staticBase } = ctx;
   if (!s3Config) throw new StorageNotConfiguredError();
 
   const folder = folderFor(userId);
@@ -42,7 +44,7 @@ export async function normalizeVideoToS3Url(
     throw new Error('Video job has no output');
   }
 
-  return buildStaticUrl(key, staticDomain, primaryDomain);
+  return buildStaticUrl(key, staticBase);
 }
 
 export async function ensureImageUrl(
@@ -55,9 +57,9 @@ export async function ensureImageUrl(
   if (!/^data:(image\/[a-z+\-.]+);base64,/i.test(image)) {
     throw new Error('Unsupported image format: must be URL or data URL');
   }
-  const { s3Config, staticDomain, primaryDomain } = await getStorageContext();
+  const { s3Config, staticBase } = await resolveOutputStorage(undefined);
   if (!s3Config) throw new StorageNotConfiguredError();
   const folder = folderFor(userId);
   const key = await uploadBase64Image(image, folder, s3Config);
-  return buildStaticUrl(key, staticDomain, primaryDomain);
+  return buildStaticUrl(key, staticBase);
 }

@@ -22,6 +22,7 @@ function repoWith(order: Order | null) {
     findBySaleRef: async () => order,
     findById: async () => null,
     findPaidWithBackendRef: async () => ({ orders: [], nextCursor: null }),
+    recordBackendOrderNumber: async () => {},
     save: async (o) => { saved.push(o); },
   };
   return { repo, saved };

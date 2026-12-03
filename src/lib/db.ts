@@ -15,6 +15,7 @@ interface HyperdriveBinding {
 export interface RequestDb {
   base?: PrismaClient;
   tenant?: unknown;
+  memo?: Map<string, Promise<unknown>>;
 }
 
 // Pin both singletons to globalThis so Vite's dev HMR reusing this module does not mint a fresh
@@ -106,6 +107,24 @@ export function createStandalonePrisma(): PrismaClient {
 
 export function getRequestDb(): RequestDb | undefined {
   return requestDbStore.getStore();
+}
+
+// Read-only storefront requests opt in so lookups repeated across middleware, loaders and the page
+// hit the database once. Never enabled where the request writes the rows it reads back.
+export function enableRequestMemo(): void {
+  const store = requestDbStore.getStore();
+  if (store) store.memo ??= new Map();
+}
+
+export function requestMemo<T>(key: string, load: () => Promise<T>): Promise<T> {
+  const memo = requestDbStore.getStore()?.memo;
+  if (!memo) return load();
+  const hit = memo.get(key) as Promise<T> | undefined;
+  if (hit) return hit;
+  const pending = load();
+  memo.set(key, pending);
+  pending.catch(() => memo.delete(key));
+  return pending;
 }
 
 export function runWithRequestDb<T>(fn: () => T): T {

@@ -29,6 +29,7 @@ export interface CreateOrderProps {
   backendOrderRef?: BackendOrderRef;
   attribution?: AttributionSnapshot;
   checkoutLanguage?: string | null;
+  paymentProvider?: string | null;
 }
 
 export interface RehydrateOrderProps extends CreateOrderProps {
@@ -36,6 +37,7 @@ export interface RehydrateOrderProps extends CreateOrderProps {
   tracking?: TrackingInfo;
   refunds: RefundRecordRef[];
   note?: string | null;
+  backendOrderNumber?: string | null;
 }
 
 export interface FulfillmentInput {
@@ -61,6 +63,8 @@ export class Order {
     readonly attribution: AttributionSnapshot | undefined,
     private _note: string | null,
     readonly checkoutLanguage: string | null,
+    readonly paymentProvider: string | null,
+    private readonly _backendOrderNumber: string | null = null,
   ) {}
 
   static createFromPaidSale(p: CreateOrderProps): Order {
@@ -79,6 +83,7 @@ export class Order {
       p.attribution,
       null,
       p.checkoutLanguage ?? null,
+      p.paymentProvider ?? null,
     );
     order.emit("OrderCreated");
     return order;
@@ -100,6 +105,8 @@ export class Order {
       p.attribution,
       p.note ?? null,
       p.checkoutLanguage ?? null,
+      p.paymentProvider ?? null,
+      p.backendOrderNumber ?? null,
     );
   }
 
@@ -120,6 +127,11 @@ export class Order {
   }
   get note(): string | null {
     return this._note;
+  }
+  // Written only by OrderRepositoryPort.recordBackendOrderNumber, never by a full save: null is
+  // unknown, "" means the backend answered without one.
+  get backendOrderNumber(): string | null {
+    return this._backendOrderNumber;
   }
 
   setNote(note: string | null): void {

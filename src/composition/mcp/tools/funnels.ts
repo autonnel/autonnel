@@ -3,6 +3,8 @@ import { makeFunnelDashboard } from "@/composition/make-funnel-dashboard";
 import { createFunnelWithDefaults } from "@/composition/create-funnel-with-defaults";
 import { authoringDepsFromLocals } from "@/composition/authoring-runtime";
 import { FunnelNotFoundError } from "@/modules/funnel-dashboard/application/manage-funnels.service";
+import { MAX_TAG_LENGTH, MAX_TAGS_PER_FUNNEL, normalizeTags } from "@/lib/funnels/tags";
+import { McpNotFoundError } from "../tool-errors";
 import type { AnyMcpToolDefinition, McpToolContext } from "../tool-definition";
 
 // A step is exactly { stepSlug, pageId } (src/modules/authoring/domain/funnel.ts). Order is
@@ -24,16 +26,29 @@ async function readSteps(ctx: McpToolContext, funnelId: string): Promise<RawStep
 }
 
 function toSummary(f: {
-  id: string; name: string; description: string | null; createdAt: Date; updatedAt: Date;
+  id: string; name: string; description: string | null; tags: string[]; createdAt: Date; updatedAt: Date;
 }) {
   return {
     id: f.id,
     name: f.name,
     description: f.description,
+    tags: f.tags,
     createdAt: f.createdAt,
     updatedAt: f.updatedAt,
   };
 }
+
+async function previewTarget(ctx: McpToolContext, funnelId: string) {
+  try {
+    const funnel = await makeFunnelDashboard().funnels.get(funnelId);
+    return { funnel, steps: await readSteps(ctx, funnelId) };
+  } catch (err) {
+    if (err instanceof FunnelNotFoundError) throw new McpNotFoundError(err.message);
+    throw err;
+  }
+}
+
+const TAGS_RULE = `Tags are trimmed and deduped case-insensitively; each is at most ${MAX_TAG_LENGTH} characters, at most ${MAX_TAGS_PER_FUNNEL} per funnel.`;
 
 export function funnelTools(): AnyMcpToolDefinition[] {
   return [
@@ -111,19 +126,21 @@ export function funnelTools(): AnyMcpToolDefinition[] {
       name: "create_funnel",
       title: "Create funnel",
       description:
-        "Create a funnel. Steps for the tenant's thank-you and error pages are added automatically, creating those pages from templates if none exist. Attach landing, checkout and upsell pages with add_funnel_page.",
+        `Create a funnel. Steps for the tenant's thank-you and error pages are added automatically, creating those pages from templates if none exist. Attach landing, checkout and upsell pages with add_funnel_page. Fails while the tenant has no domain. ${TAGS_RULE}`,
       requiredFeature: "FUNNELS",
       writeAccess: true,
       inputSchema: z
         .object({
           name: z.string().min(1),
           description: z.string().optional(),
+          tags: z.array(z.string()).optional(),
         })
         .strict(),
       async handler(input, ctx) {
         const funnel = await createFunnelWithDefaults({
           name: input.name,
           description: input.description,
+          tags: input.tags,
           locals: ctx.locals,
         });
         return toSummary(funnel);
@@ -132,7 +149,7 @@ export function funnelTools(): AnyMcpToolDefinition[] {
     {
       name: "update_funnel",
       title: "Update funnel",
-      description: "Rename a funnel or change its description.",
+      description: `Rename a funnel, change its description or replace its tags (tags replaces the whole list). ${TAGS_RULE}`,
       requiredFeature: "FUNNELS",
       writeAccess: true,
       inputSchema: z
@@ -140,13 +157,26 @@ export function funnelTools(): AnyMcpToolDefinition[] {
           funnelId: z.string().min(1),
           name: z.string().min(1).optional(),
           description: z.string().nullable().optional(),
+          tags: z.array(z.string()).optional(),
         })
         .strict(),
       async handler(input) {
-        const patch: { name?: string; description?: string | null } = {};
+        const patch: { name?: string; description?: string | null; tags?: string[] } = {};
         if (input.name !== undefined) patch.name = input.name;
         if (input.description !== undefined) patch.description = input.description;
+        if (input.tags !== undefined) patch.tags = input.tags;
         return toSummary(await makeFunnelDashboard().funnels.update(input.funnelId, patch));
+      },
+      async preview(input, ctx) {
+        const { funnel } = await previewTarget(ctx, input.funnelId);
+        const changes: Array<{ field: string; before: string | null; after: string | null }> = [];
+        const add = (field: string, before: string | null, after: string | null) => {
+          if (before !== after) changes.push({ field, before, after });
+        };
+        if (input.name !== undefined) add("name", funnel.name, input.name.trim());
+        if (input.description !== undefined) add("description", funnel.description, input.description?.trim() || null);
+        if (input.tags !== undefined) add("tags", funnel.tags.join(", "), normalizeTags(input.tags).join(", "));
+        return { changes };
       },
     },
     {
@@ -160,6 +190,10 @@ export function funnelTools(): AnyMcpToolDefinition[] {
       async handler(input) {
         await makeFunnelDashboard().funnels.remove(input.funnelId);
         return { deleted: true, funnelId: input.funnelId };
+      },
+      async preview(input, ctx) {
+        const { funnel, steps } = await previewTarget(ctx, input.funnelId);
+        return { changes: [], note: `Deletes funnel "${funnel.name}" with ${steps.length} steps. Pages are kept.` };
       },
     },
   ];

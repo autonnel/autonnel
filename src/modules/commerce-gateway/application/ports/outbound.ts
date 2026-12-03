@@ -19,6 +19,12 @@ export interface BackendCurrencyRates {
   currencies?: string[];
 }
 
+// A currency the backend sells in and a country whose contextual price comes back in it.
+export interface SellingMarket {
+  currencyCode: string;
+  countryCode: string;
+}
+
 export interface BackendCatalogPort {
   listProducts(cursor: SyncCursor, pageSize: number): Promise<CatalogPage>;
   getProduct(productRef: ExternalRef): Promise<CatalogProductView | null>;
@@ -28,6 +34,8 @@ export interface BackendCatalogPort {
   describeCapabilities(): CapabilityProfile;
   // Fixed rates (units of each currency per 1 base unit); null when the backend has none.
   currencyRates?(): Promise<BackendCurrencyRates | null>;
+  // null when the backend cannot report its markets; callers then sell only the default market.
+  sellingMarkets?(): Promise<SellingMarket[] | null>;
 }
 
 export interface BackendOrderCreateResult {
@@ -40,6 +48,7 @@ export interface BackendOrderPort {
 
 export interface BackendFulfillmentReaderPort {
   readFulfillment(backendOrderRef: ExternalRef): Promise<BackendFulfillmentReadResult>;
+  readOrderNumber?(backendOrderRef: ExternalRef): Promise<string | null>;
 }
 
 export interface ProjectionUpsert {

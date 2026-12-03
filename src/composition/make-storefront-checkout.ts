@@ -16,9 +16,12 @@ import { RenderFunnelStepService } from '@/modules/storefront-checkout/applicati
 import { AddToCartService } from '@/modules/storefront-checkout/application/add-to-cart-service';
 import { ApplyCouponService, type ApplyCouponDeps, type CouponDefinitionReader } from '@/modules/storefront-checkout/application/apply-coupon-service';
 import { SubmitCheckoutService } from '@/modules/storefront-checkout/application/submit-checkout-service';
+import { refreshStaleCartPrices } from '@/modules/storefront-checkout/application/refresh-cart-prices';
+import type { FunnelSession } from '@/modules/storefront-checkout/domain/funnel-session';
 import { AdvanceStepService } from '@/modules/storefront-checkout/application/advance-step-service';
 import { ProcessOneClickUpsellService } from '@/modules/storefront-checkout/application/process-one-click-upsell-service';
 import type { AttributionReaderPort, DomainEventPublisherPort, JobQueuePort, PaymentSnapshotReaderPort } from '@/modules/storefront-checkout/application/ports/outbound';
+import { createLogger } from '@/lib/logger';
 
 interface KvLike {
   get(k: string): Promise<string | null>;
@@ -43,10 +46,13 @@ export interface StorefrontCheckoutDeps {
   couponGuard: CouponRedemptionGuardPort;
   couponRates: ApplyCouponDeps['rates'];
   market: { countryCode: string; currencyCode: string };
-  resolveMarket: (currency: string | null) => { countryCode: string; currencyCode: string };
+  resolveMarket: (currency: string | null) => Promise<{ countryCode: string; currencyCode: string }>;
   sessionTtlSeconds: number;
   maxPriceAgeMs: number;
   hasher?: WebCryptoHashIdentityAdapter;
+  // Runs work past the response (Workers waitUntil). Only for KV/network writes: the request's
+  // DB connection is disposed once the response is sent.
+  defer?: (task: Promise<unknown>) => void;
 }
 
 interface BuyerBody {
@@ -83,7 +89,8 @@ async function buildBuyerContact(
   const address = Address.create(
     body.address ?? { line1: '', city: '', countryCode: fallbackCountry, postalCode: '' },
   );
-  return BuyerContact.create({ fullName: body.fullName ?? '', handle, address });
+  const phone = body.phone?.trim() || undefined;
+  return BuyerContact.create({ fullName: body.fullName ?? '', handle, address, ...(phone ? { phone } : {}) });
 }
 
 // Pricing ignores the buyer; this synchronous placeholder lets the authoritative-total
@@ -93,6 +100,8 @@ function deferredBuyerForQuote(fallbackCountry: string): BuyerContact {
   const address = Address.create(deferredAddress(fallbackCountry));
   return BuyerContact.create({ fullName: '', handle, address });
 }
+
+const logger = createLogger('StorefrontCheckout');
 
 export function makeStorefrontCheckout(d: StorefrontCheckoutDeps) {
   const sessions = new EdgeKvSessionAdapter({ kv: d.kv, tenantId: d.tenantId, cookieSecret: d.cookieSecret, fallbackMarket: d.market });
@@ -104,16 +113,27 @@ export function makeStorefrontCheckout(d: StorefrontCheckoutDeps) {
   const hasher = d.hasher ?? new WebCryptoHashIdentityAdapter();
 
   const assembly = new CheckoutAssemblyService();
+
+  const refreshPricesOrThrow = async (session: FunnelSession) => {
+    const { refreshed, priceChanged } = await refreshStaleCartPrices(session, catalog, clock(), d.maxPriceAgeMs);
+    if (!refreshed) return;
+    await sessions.store(session, d.sessionTtlSeconds);
+    if (priceChanged) throw new Error('PriceSnapshot is stale; re-resolve before capture');
+  };
   const submitService = new SubmitCheckoutService({ assembly, payments, publisher: d.eventPublisher, couponGuard: d.couponGuard, newSaleId: newId, clock, maxPriceAgeMs: d.maxPriceAgeMs });
 
   const submitCheckout = {
-    async execute(input: { sessionId: string; buyer: BuyerBody; captureMethod: CaptureMethod; visitorId?: string | null; provider?: PaymentProviderChoice; locale?: string | null }): Promise<SubmitCheckoutResult> {
+    async execute(input: { sessionId: string; buyer: BuyerBody; captureMethod: CaptureMethod; visitorId?: string | null; provider?: PaymentProviderChoice; locale?: string | null; host?: string | null }): Promise<SubmitCheckoutResult> {
       const session = await sessions.load(input.sessionId);
       if (!session) throw new Error('FunnelSession not found');
+      await refreshPricesOrThrow(session);
       const buyer = await buildBuyerContact(input.buyer ?? {}, hasher, session.market.countryCode);
-      const result = await submitService.execute({ session, buyer, coupon: session.cart.coupon, captureMethod: input.captureMethod, visitorId: input.visitorId ?? null, provider: input.provider, locale: input.locale ?? null });
+      const result = await submitService.execute({ session, buyer, coupon: session.cart.coupon, captureMethod: input.captureMethod, visitorId: input.visitorId ?? null, provider: input.provider, locale: input.locale ?? null, host: input.host ?? null });
       // Persist the session so the attached buyer + linked sale survive for the one-click upsell.
-      await sessions.store(session, d.sessionTtlSeconds);
+      // The upsell runs only after the buyer pays, so on Workers the KV write finishes after the response.
+      const persisted = sessions.store(session, d.sessionTtlSeconds);
+      if (d.defer) d.defer(persisted.catch((err) => logger.error('Session persist after submit failed', { sessionId: input.sessionId, error: err })));
+      else await persisted;
       return result;
     },
   };
@@ -125,6 +145,7 @@ export function makeStorefrontCheckout(d: StorefrontCheckoutDeps) {
     async execute(sessionId: string): Promise<{ amountMinor: number; currencyCode: string }> {
       const session = await sessions.load(sessionId);
       if (!session) throw new Error('FunnelSession not found');
+      await refreshPricesOrThrow(session);
       const { capturedTotal } = assembly.assemble({
         session,
         buyer: deferredBuyerForQuote(session.market.countryCode),

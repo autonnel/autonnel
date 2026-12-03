@@ -17,4 +17,8 @@ export const DEFAULT_POLICY_HOOKS: Required<PolicyHooks> = {
   bypassStorefrontDomainCheck: isAdminHost,
   storageBannerEnabled: () => true,
   getGlobalBanners: () => [],
+  publishNotice: () => null,
+  visibleFunnels: () => ({ all: true }),
+  agentModel: () => null,
+  agentBudget: () => ({}),
 };

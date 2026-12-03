@@ -120,6 +120,17 @@ describe('POST /api/ads/oauth/relay/callback', () => {
     expect(res.headers.get('location')).not.toContain('secret-token-value');
   });
 
+  it('returns to /marketing when the callback_url carries return=marketing, and ignores other values', async () => {
+    const ok = await POST(ctx({ state: 's', return: 'marketing' }, { platform: 'facebook', data: '{"access_token":"t"}' }));
+    expect(ok.headers.get('location')).toBe('/marketing?connected=META');
+
+    const failed = await POST(ctx({ state: 's', return: 'marketing' }, { platform: 'facebook', error: 'denied' }));
+    expect(failed.headers.get('location')).toBe('/marketing?error=provider_error');
+
+    const other = await POST(ctx({ state: 's', return: '//evil.example' }, { platform: 'facebook', data: '{"access_token":"t"}' }));
+    expect(other.headers.get('location')).toBe('/settings/ads?connected=META');
+  });
+
   it('triggers the first-connect backfill for every discovered connection id, inside the state-carried tenant', async () => {
     const context = ctx({ state: 's' }, { platform: 'facebook', data: '{"access_token":"secret-token-value"}' });
     await POST(context);
@@ -145,9 +156,9 @@ describe('POST /api/ads/oauth/relay/callback', () => {
     expect(location).not.toContain('leaked');
   });
 
-  it('rejects a state for a relay-disabled platform (TIKTOK) before any token parsing, never persisting a connection', async () => {
-    consumeRelayState.mockResolvedValueOnce({ platform: 'TIKTOK', tenantId: 'tenant-1', userId: 'user-1' });
-    const res = await POST(ctx({ state: 's' }, { platform: 'tiktok', data: '{"access_token":"attacker-chosen-token"}' }));
+  it('rejects a state for a relay-disabled platform (BING_ADS) before any token parsing, never persisting a connection', async () => {
+    consumeRelayState.mockResolvedValueOnce({ platform: 'BING_ADS', tenantId: 'tenant-1', userId: 'user-1' });
+    const res = await POST(ctx({ state: 's' }, { platform: 'bing', data: '{"access_token":"attacker-chosen-token"}' }));
 
     expect(res.status).toBe(302);
     expect(res.headers.get('location')).toBe('/settings/ads?error=relay_disabled');
@@ -156,15 +167,15 @@ describe('POST /api/ads/oauth/relay/callback', () => {
     expect(completeFromGrant).not.toHaveBeenCalled();
   });
 
-  it('rejects a state genuinely minted for TIKTOK the same way the byo authorize path mints it (issueOAuthState), proving the check holds against a real state, not just a mocked platform value', async () => {
+  it('rejects a state genuinely minted for a relay-disabled platform (BING_ADS) through issueOAuthState, proving the check holds against a real state, not just a mocked platform value', async () => {
     // A validly-signed, unconsumed state doesn't record which flow issued it -- issueOAuthState is
-    // shared between byo authorize and the relay authorize branch -- so this reproduces a user
-    // harvesting their own byo TikTok authorize state and posting it straight to this endpoint.
+    // shared between byo authorize and the relay authorize branch -- so a state minted for a
+    // platform the relay does not serve must still be refused here.
     const real = await vi.importActual<typeof import('@/lib/auth/oauth-state')>('@/lib/auth/oauth-state');
-    const state = await real.issueOAuthState({ platform: 'TIKTOK', tenantId: 'tenant-1', userId: 'user-1' });
+    const state = await real.issueOAuthState({ platform: 'BING_ADS', tenantId: 'tenant-1', userId: 'user-1' });
     consumeRelayState.mockImplementationOnce(real.consumeRelayState);
 
-    const res = await POST(ctx({ state }, { platform: 'tiktok', data: '{"access_token":"attacker-chosen-token"}' }));
+    const res = await POST(ctx({ state }, { platform: 'bing', data: '{"access_token":"attacker-chosen-token"}' }));
 
     expect(res.status).toBe(302);
     expect(res.headers.get('location')).toBe('/settings/ads?error=relay_disabled');

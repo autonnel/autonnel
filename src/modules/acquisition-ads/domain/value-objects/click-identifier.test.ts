@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { ClickIdentifier } from './click-identifier';
+import { ClickIdentifier, canonicalAdPlatform } from './click-identifier';
 
 describe('ClickIdentifier', () => {
   it('normalizes fbclid into an fbc cookie value and routes to META', () => {
@@ -14,14 +14,20 @@ describe('ClickIdentifier', () => {
     expect(ids[0].rawParam).toBe('fbclid');
   });
 
-  it('maps gclid/gbraid/wbraid to GOOGLE, ttclid to TIKTOK, msclkid is ignored (unsupported platform)', () => {
+  it('maps gclid/gbraid/wbraid to GOOGLE, ttclid to TIKTOK, msclkid to BING', () => {
     const ids = ClickIdentifier.fromQuery(
       { gclid: 'g1', wbraid: 'w1', ttclid: 't1', msclkid: 'm1' },
       { landingUrlTimestampMs: 1 },
     );
     const byPlatform = Object.fromEntries(ids.map((i) => [i.rawParam, i.platform]));
-    expect(byPlatform).toEqual({ gclid: 'GOOGLE', wbraid: 'GOOGLE', ttclid: 'TIKTOK' });
-    expect(ids.find((i) => i.rawParam === 'msclkid')).toBeUndefined();
+    expect(byPlatform).toEqual({ gclid: 'GOOGLE', wbraid: 'GOOGLE', ttclid: 'TIKTOK', msclkid: 'BING' });
+    expect(ids.find((i) => i.rawParam === 'msclkid')?.field).toBe('msclkid');
+  });
+
+  it('canonicalizes the BING_ADS connection alias so Bing never falls through to TikTok', () => {
+    expect(canonicalAdPlatform('BING_ADS')).toBe('BING');
+    expect(canonicalAdPlatform('bing')).toBe('BING');
+    expect(canonicalAdPlatform('TIKTOK')).toBe('TIKTOK');
   });
 
   it('returns an empty list when no click ids are present', () => {

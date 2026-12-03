@@ -37,6 +37,8 @@ dist-ssr
 **/*.gz
 public/**/*.png
 *.md
+!public/SKILL.md
+!src/lib/agent/guides/*.md
 
 .playwright-mcp
 .wrangler

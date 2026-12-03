@@ -55,6 +55,35 @@ describe('handleCheckoutRequest', () => {
     expect(surface.addToCart.execute).toHaveBeenNthCalledWith(2, 'sess_1', { variantExternalId: 'v', quantity: 1, replace: false });
   });
 
+  it('maps a domain with no bound payment account to 409', async () => {
+    const surface = fakeSurface();
+    surface.submitCheckout.execute = vi.fn(async () => {
+      throw Object.assign(new Error('no payment account bound to this domain'), { name: 'NoPaymentAccountError' });
+    });
+    const res = await handleCheckoutRequest('submit', { buyer: {}, captureMethod: 'automatic' }, 'sess_1.sig', surface);
+    expect(res.status).toBe(409);
+    expect(res.body).toEqual({ error: 'no payment account bound to this domain', message: 'no payment account bound to this domain' });
+  });
+
+  it('maps a checkout block to 409 with the buyer message and previous order url', async () => {
+    const surface = fakeSurface();
+    surface.submitCheckout.execute = vi.fn(async () => {
+      throw Object.assign(new Error('ORDER_LIMIT'), { name: 'CheckoutBlockedError', code: 'ORDER_LIMIT', buyerMessage: 'Limit reached', previousOrderUrl: 'https://x/o' });
+    });
+    const res = await handleCheckoutRequest('submit', { buyer: {}, captureMethod: 'automatic' }, 'sess_1.sig', surface);
+    expect(res.status).toBe(409);
+    expect(res.body).toEqual({ error: 'ORDER_LIMIT', message: 'Limit reached', previousOrderUrl: 'https://x/o' });
+  });
+
+  it('falls back to the code when a checkout block has no buyer message', async () => {
+    const surface = fakeSurface();
+    surface.submitCheckout.execute = vi.fn(async () => {
+      throw Object.assign(new Error('ORDER_LIMIT'), { name: 'CheckoutBlockedError', code: 'ORDER_LIMIT', buyerMessage: null, previousOrderUrl: null });
+    });
+    const res = await handleCheckoutRequest('submit', { buyer: {}, captureMethod: 'automatic' }, 'sess_1.sig', surface);
+    expect(res.body).toEqual({ error: 'ORDER_LIMIT', message: 'ORDER_LIMIT', previousOrderUrl: null });
+  });
+
   it('maps a thrown domain error to a safe 422 without leaking internals', async () => {
     const surface = fakeSurface();
     surface.applyCoupon.execute = vi.fn(async () => { throw new Error('Subtotal below coupon minimum'); });

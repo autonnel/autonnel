@@ -3,6 +3,7 @@ import { createEmptyStats } from '@/lib/adapters/payment/stats-config.client';
 import { getBasePrisma } from '@/lib/db';
 import { getCurrentTenantId } from '@/lib/tenant/context';
 import { buildRevenueMetrics } from '@/lib/stats/diagnostics';
+import { clickIdArrivalClause } from '@/lib/dashboard/funnel-stats-queries';
 import type { RevenueMetricsDto } from '@/lib/stats/diagnostics';
 import type { StatsDataItemDto, FunnelStatsBag } from '@/contracts/stats';
 
@@ -10,6 +11,7 @@ export interface StatsQuery {
   funnelId?: string;
   fromBucketKey: string;
   toBucketKey: string;
+  clickIdOnly?: boolean;
 }
 
 const PAID_ORDER_STATUSES = ['PAID', 'PARTIALLY_REFUNDED', 'REFUNDED', 'SHIPPED', 'DELIVERED'];
@@ -23,12 +25,13 @@ const PROVIDER_COLUMNS: Record<string, { click: string; success: string; error: 
 interface TimeWindow {
   from?: Date;
   to?: Date;
+  clickIdOnly?: boolean;
 }
 
 function parseWindow(query: StatsQuery): TimeWindow {
   const from = parseBoundary(query.fromBucketKey);
   const to = parseBoundary(query.toBucketKey);
-  return { from, to };
+  return { from, to, clickIdOnly: query.clickIdOnly ?? false };
 }
 
 function parseBoundary(value: string | undefined): Date | undefined {
@@ -69,6 +72,13 @@ function toNumber(value: unknown): number {
   return 0;
 }
 
+function arrivalClause(window: TimeWindow, params: unknown[], visitorColumn: string, funnelColumn: string): string {
+  if (!window.clickIdOnly) return '';
+  const fromParam = window.from ? `$${params.push(window.from)}` : null;
+  const toParam = window.to ? `$${params.push(window.to)}` : null;
+  return clickIdArrivalClause(true, visitorColumn, funnelColumn, fromParam, toParam);
+}
+
 function windowClause(window: TimeWindow, params: unknown[], column: string): string {
   const parts: string[] = [];
   if (window.from) {
@@ -82,44 +92,123 @@ function windowClause(window: TimeWindow, params: unknown[], column: string): st
   return parts.length ? ` AND ${parts.join(' AND ')}` : '';
 }
 
-// Distinct funnel-stage visitors per funnel + stage kind. Page/checkout stages come from
-// user_activity_events (page_view -> 'page_view', checkout_view -> 'checkout_started'); the
-// conversion stage ('payment_captured') is the distinct converting visitor count from paid
-// orders attributed to the funnel. Downstream buildBag keys off these exact kind strings.
-async function loadFunnelStageCounts(funnelIds: string[], window: TimeWindow): Promise<CountRow[]> {
+export interface LandingLayout {
+  funnelId: string;
+  landingSteps: number;
+  // Step pages that are not the first landing step. Views of any other funnel page (the first
+  // step, or an entry-experiment variant that is not in the step list) count as the first step.
+  notFirstPageIds: string[];
+  lastPageId: string | null;
+}
+
+interface FunnelStepJson {
+  pageId?: unknown;
+}
+
+const LANDING_PAGE_TYPE = 'CUSTOM';
+
+const EVENT_VISITOR = '"user_activity_events"."visitorId"';
+const ORDER_VISITOR = `o."attribution"->>'visitorId'`;
+const EVENT_FUNNEL = '"user_activity_events"."funnelId"';
+const ORDER_FUNNEL = `o."attribution"->>'funnelId'`;
+
+export async function loadLandingLayouts(funnelIds: string[]): Promise<LandingLayout[]> {
   if (funnelIds.length === 0) return [];
-  const activityParams: unknown[] = [getCurrentTenantId(), funnelIds];
-  const activityTime = windowClause(window, activityParams, '"occurredAt"');
+  const base = getBasePrisma();
+  const funnels = await base.$queryRawUnsafe<Array<{ id: string; steps: unknown }>>(
+    `SELECT id, steps FROM "funnels" WHERE "tenantId" = $1 AND id = ANY($2)`,
+    getCurrentTenantId(),
+    funnelIds,
+  );
+  const stepPages = new Map<string, string[]>();
+  for (const f of funnels) {
+    const steps = Array.isArray(f.steps) ? (f.steps as FunnelStepJson[]) : [];
+    stepPages.set(f.id, steps.map((s) => s?.pageId).filter((id): id is string => typeof id === 'string' && id.length > 0));
+  }
+  const pageIds = [...new Set([...stepPages.values()].flat())];
+  const pages = pageIds.length
+    ? await base.$queryRawUnsafe<Array<{ id: string; type: string }>>(
+        `SELECT id, type FROM "pages" WHERE "tenantId" = $1 AND id = ANY($2)`,
+        getCurrentTenantId(),
+        pageIds,
+      )
+    : [];
+  const typeById = new Map(pages.map((p) => [p.id, p.type]));
+  return funnelIds.map((funnelId) => landingLayoutOf(funnelId, stepPages.get(funnelId) ?? [], typeById));
+}
+
+// Landing steps are the leading run of landing-type pages, up to the first checkout/upsell/etc.
+export function landingLayoutOf(funnelId: string, stepPageIds: string[], typeById: Map<string, string>): LandingLayout {
+  let landingSteps = 0;
+  while (landingSteps < stepPageIds.length && typeById.get(stepPageIds[landingSteps]) === LANDING_PAGE_TYPE) landingSteps++;
+  if (landingSteps === 0) return { funnelId, landingSteps, notFirstPageIds: [], lastPageId: null };
+  return {
+    funnelId,
+    landingSteps,
+    notFirstPageIds: stepPageIds.filter((id) => id !== stepPageIds[0]),
+    lastPageId: landingSteps >= 2 ? stepPageIds[landingSteps - 1] : null,
+  };
+}
+
+// Distinct funnel-stage visitors per funnel + stage kind: 'lp_first' / 'lp_last' (page_view on the
+// first / last landing step), 'checkout_started' (checkout_view) and 'payment_captured' (distinct
+// converting visitors from paid orders attributed to the funnel). buildBag keys off these strings.
+async function loadFunnelStageCounts(layouts: LandingLayout[], window: TimeWindow): Promise<CountRow[]> {
+  if (layouts.length === 0) return [];
+  const funnelIds = layouts.map((l) => l.funnelId);
+  const notFirst = layouts.flatMap((l) => l.notFirstPageIds.map((pageId) => [l.funnelId, pageId] as const));
+  const last = layouts.flatMap((l) => (l.lastPageId ? [[l.funnelId, l.lastPageId] as const] : []));
+  const activityParams: unknown[] = [
+    getCurrentTenantId(),
+    funnelIds,
+    notFirst.map(([f]) => f),
+    notFirst.map(([, p]) => p),
+    last.map(([f]) => f),
+    last.map(([, p]) => p),
+  ];
+  const activityTime = windowClause(window, activityParams, 'e."occurredAt"');
   const activitySql = `
-    SELECT "funnelId" AS "funnelId",
-           CASE "kind" WHEN 'checkout_view' THEN 'checkout_started' ELSE "kind" END AS "kind",
-           COUNT(DISTINCT "visitorId")::int AS "visitors"
-    FROM "user_activity_events"
-    WHERE "tenantId" = $1
-      AND "funnelId" = ANY($2)
-      AND "kind" IN ('page_view', 'checkout_view')${activityTime}
-    GROUP BY "funnelId", "kind"`;
+    WITH not_first AS (SELECT * FROM unnest($3::text[], $4::text[]) AS t("funnelId", "pageId")),
+         last_lp AS (SELECT * FROM unnest($5::text[], $6::text[]) AS t("funnelId", "pageId"))
+    SELECT e."funnelId" AS "funnelId",
+           COUNT(DISTINCT e."visitorId") FILTER (
+             WHERE e."kind" = 'page_view' AND NOT EXISTS (
+               SELECT 1 FROM not_first n WHERE n."funnelId" = e."funnelId" AND n."pageId" = e."pageId"))::int AS "lpFirst",
+           COUNT(DISTINCT e."visitorId") FILTER (
+             WHERE e."kind" = 'page_view' AND EXISTS (
+               SELECT 1 FROM last_lp l WHERE l."funnelId" = e."funnelId" AND l."pageId" = e."pageId"))::int AS "lpLast",
+           COUNT(DISTINCT e."visitorId") FILTER (WHERE e."kind" = 'checkout_view')::int AS "checkout"
+    FROM "user_activity_events" e
+    WHERE e."tenantId" = $1
+      AND e."funnelId" = ANY($2)
+      AND e."kind" IN ('page_view', 'checkout_view')${activityTime}${arrivalClause(window, activityParams, 'e."visitorId"', 'e."funnelId"')}
+    GROUP BY e."funnelId"`;
   const orderParams: unknown[] = [getCurrentTenantId(), funnelIds, PAID_ORDER_STATUSES];
   const orderTime = windowClause(window, orderParams, 'o."createdAt"');
   const orderSql = `
     SELECT o."attribution"->>'funnelId' AS "funnelId",
-           'payment_captured' AS "kind",
            COUNT(DISTINCT o."attribution"->>'visitorId')::int AS "visitors"
     FROM "orders" o
     WHERE o."tenantId" = $1
       AND o."attribution"->>'funnelId' = ANY($2)
-      AND o."status"::text = ANY($3)${orderTime}
+      AND o."status"::text = ANY($3)${orderTime}${arrivalClause(window, orderParams, ORDER_VISITOR, ORDER_FUNNEL)}
     GROUP BY o."attribution"->>'funnelId'`;
   const base = getBasePrisma();
   const [activityRows, orderRows] = await Promise.all([
     base.$queryRawUnsafe<Array<Record<string, unknown>>>(activitySql, ...activityParams),
     base.$queryRawUnsafe<Array<Record<string, unknown>>>(orderSql, ...orderParams),
   ]);
-  return [...activityRows, ...orderRows].map((r) => ({
-    funnelId: String(r.funnelId),
-    kind: String(r.kind),
-    visitors: toNumber(r.visitors),
-  }));
+  const rows: CountRow[] = [];
+  for (const r of activityRows) {
+    const funnelId = String(r.funnelId);
+    rows.push({ funnelId, kind: 'lp_first', visitors: toNumber(r.lpFirst) });
+    rows.push({ funnelId, kind: 'lp_last', visitors: toNumber(r.lpLast) });
+    rows.push({ funnelId, kind: 'checkout_started', visitors: toNumber(r.checkout) });
+  }
+  for (const r of orderRows) {
+    rows.push({ funnelId: String(r.funnelId), kind: 'payment_captured', visitors: toNumber(r.visitors) });
+  }
+  return rows;
 }
 
 // Distinct behaviour visitors from user_activity_events grouped per funnel + kind.
@@ -132,7 +221,7 @@ async function loadActivityCounts(funnelIds: string[], window: TimeWindow): Prom
            COUNT(DISTINCT "visitorId")::int AS "visitors"
     FROM "user_activity_events"
     WHERE "tenantId" = $1
-      AND "funnelId" = ANY($2)${time}
+      AND "funnelId" = ANY($2)${time}${arrivalClause(window, params, EVENT_VISITOR, EVENT_FUNNEL)}
     GROUP BY "funnelId", "kind"`;
   const rows = await getBasePrisma().$queryRawUnsafe<Array<Record<string, unknown>>>(sql, ...params);
   return rows.map((r) => ({ funnelId: String(r.funnelId), kind: String(r.kind), visitors: toNumber(r.visitors) }));
@@ -150,7 +239,7 @@ async function loadPaymentProviderCounts(funnelIds: string[], window: TimeWindow
     FROM "user_activity_events"
     WHERE "tenantId" = $1
       AND "funnelId" = ANY($2)
-      AND "kind" IN ('payment_button_click', 'payment_submit', 'payment_success', 'payment_error')${time}
+      AND "kind" IN ('payment_button_click', 'payment_submit', 'payment_success', 'payment_error')${time}${arrivalClause(window, params, EVENT_VISITOR, EVENT_FUNNEL)}
     GROUP BY "funnelId", "kind", "metadata"->>'provider'`;
   const rows = await getBasePrisma().$queryRawUnsafe<Array<Record<string, unknown>>>(sql, ...params);
   return rows.map((r) => ({
@@ -175,7 +264,7 @@ async function loadRevenue(funnelIds: string[], window: TimeWindow): Promise<Rev
     LEFT JOIN "orders" o
       ON o."tenantId" = $1
      AND o."status"::text = ANY($3)
-     AND o."attribution"->>'funnelId' = f."funnelId"${time}
+     AND o."attribution"->>'funnelId' = f."funnelId"${time}${arrivalClause(window, params, ORDER_VISITOR, 'f."funnelId"')}
     GROUP BY f."funnelId"`;
   const rows = await getBasePrisma().$queryRawUnsafe<Array<Record<string, unknown>>>(sql, ...params);
   return rows.map((r) => ({
@@ -197,7 +286,7 @@ async function loadVisitorCounts(funnelIds: string[], window: TimeWindow): Promi
     FROM "user_activity_events"
     WHERE "tenantId" = $1
       AND "kind" = 'page_view'
-      AND "funnelId" = ANY($2)${enterTime}
+      AND "funnelId" = ANY($2)${enterTime}${arrivalClause(window, enterParams, EVENT_VISITOR, EVENT_FUNNEL)}
     GROUP BY "funnelId"`;
   const convertParams: unknown[] = [getCurrentTenantId(), funnelIds, PAID_ORDER_STATUSES];
   const convertTime = windowClause(window, convertParams, 'o."createdAt"');
@@ -207,7 +296,7 @@ async function loadVisitorCounts(funnelIds: string[], window: TimeWindow): Promi
     FROM "orders" o
     WHERE o."tenantId" = $1
       AND o."attribution"->>'funnelId' = ANY($2)
-      AND o."status"::text = ANY($3)${convertTime}
+      AND o."status"::text = ANY($3)${convertTime}${arrivalClause(window, convertParams, ORDER_VISITOR, ORDER_FUNNEL)}
     GROUP BY o."attribution"->>'funnelId'`;
   const base = getBasePrisma();
   const [enterRows, convertRows] = await Promise.all([
@@ -244,6 +333,7 @@ function buildBag(
   providerRows: ProviderCountRow[],
   revenue: RevenueRow | undefined,
   visitors: VisitorRow | undefined,
+  landingSteps: number,
 ): FunnelStatsBag {
   const bag = createEmptyStats();
 
@@ -253,7 +343,9 @@ function buildBag(
   bag.convertingVisitors = visitors?.convertingVisitors ?? 0;
 
   const stage = new Map(stageRows.map((r) => [r.kind, r.visitors]));
-  bag.lp1 = stage.get('page_view') || stage.get('step_view') || 0;
+  bag.landingSteps = landingSteps;
+  bag.lp1 = stage.get('lp_first') || 0;
+  bag.lp2 = stage.get('lp_last') || 0;
   bag.checkout = stage.get('checkout_started') || 0;
   bag.thankyou = stage.get('payment_captured') || 0;
 
@@ -296,8 +388,11 @@ export async function loadStatsData(query: StatsQuery): Promise<StatsDataItemDto
   const funnelIds = targets.map((f) => f.id);
   const window = parseWindow(query);
 
+  const layouts = await loadLandingLayouts(funnelIds).catch(() => funnelIds.map((id) => landingLayoutOf(id, [], new Map())));
+  const layoutByFunnel = new Map(layouts.map((l) => [l.funnelId, l]));
+
   const [stageCounts, activityCounts, providerCounts, revenueRows, visitorRows] = await Promise.all([
-    loadFunnelStageCounts(funnelIds, window).catch(() => [] as CountRow[]),
+    loadFunnelStageCounts(layouts, window).catch(() => [] as CountRow[]),
     loadActivityCounts(funnelIds, window).catch(() => [] as CountRow[]),
     loadPaymentProviderCounts(funnelIds, window).catch(() => [] as ProviderCountRow[]),
     loadRevenue(funnelIds, window).catch(() => [] as RevenueRow[]),
@@ -317,6 +412,7 @@ export async function loadStatsData(query: StatsQuery): Promise<StatsDataItemDto
       providerByFunnel.get(f.id) ?? [],
       revenueByFunnel.get(f.id),
       visitorByFunnel.get(f.id),
+      layoutByFunnel.get(f.id)?.landingSteps ?? 0,
     );
     return {
       funnelId: f.id,

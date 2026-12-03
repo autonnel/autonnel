@@ -72,3 +72,52 @@ describe('AuthenticationService.login', () => {
     expect(await svc.authenticateSession('signed.jwt')).toBeNull();
   });
 });
+
+describe('AuthenticationService.principalForUser', () => {
+  const build = (d: ReturnType<typeof makeDeps>) => new AuthenticationService(
+    d.users as any, d.memberships as any, d.roles as any, d.sessions as any,
+    d.hasher as any, d.signer as any, d.clock as any,
+  );
+  const user = (status: UserStatus) => UserAccount.rehydrate({
+    id: 'u1', email: Email.of('a@b.com'), credentialHash: CredentialHash.fromStored('h'),
+    status, emailVerifiedAt: null, verificationToken: null, verificationTokenExpiresAt: null,
+  });
+
+  it('resolves an active member with their permissions in the tenant', async () => {
+    const d = makeDeps(true);
+    d.users.findById = vi.fn().mockResolvedValue(user(UserStatus.Active));
+    const p = await build(d).principalForUser('u1', 't1');
+    expect(p?.kind).toBe('user');
+    expect(p?.tenantId).toBe('t1');
+    expect(p?.permissions.has(toFeatureKey('ORDERS'))).toBe(true);
+    expect(d.memberships.findByUserAndTenant).toHaveBeenCalledWith('u1', 't1');
+  });
+
+  it('is null for a deactivated user', async () => {
+    const d = makeDeps(true);
+    d.users.findById = vi.fn().mockResolvedValue(user(UserStatus.Deactivated));
+    expect(await build(d).principalForUser('u1', 't1')).toBeNull();
+  });
+
+  it('is null for an unknown user', async () => {
+    const d = makeDeps(true);
+    d.users.findById = vi.fn().mockResolvedValue(null);
+    expect(await build(d).principalForUser('u1', 't1')).toBeNull();
+  });
+
+  it('is null without a membership', async () => {
+    const d = makeDeps(true);
+    d.users.findById = vi.fn().mockResolvedValue(user(UserStatus.Active));
+    d.memberships.findByUserAndTenant = vi.fn().mockResolvedValue(null);
+    expect(await build(d).principalForUser('u1', 't1')).toBeNull();
+  });
+
+  it('is null for a suspended membership', async () => {
+    const d = makeDeps(true);
+    d.users.findById = vi.fn().mockResolvedValue(user(UserStatus.Active));
+    d.memberships.findByUserAndTenant = vi.fn().mockResolvedValue(
+      TenantMembership.rehydrate({ id: 'm1', userId: 'u1', roleIds: ['r1'], status: MembershipStatus.Suspended }),
+    );
+    expect(await build(d).principalForUser('u1', 't1')).toBeNull();
+  });
+});

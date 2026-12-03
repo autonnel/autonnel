@@ -12,6 +12,7 @@ import { FunnelNotFoundError } from "@/modules/funnel-dashboard/application/mana
 import { FunnelStepError } from "@/modules/authoring/domain/funnel";
 import { CommerceNotConfiguredError } from "@/composition/make-commerce-gateway";
 import { UnsafeUrlError, ResponseTooLargeError } from "@/lib/utils/safe-url";
+import { PageLockedError, PAGE_LOCKED_MESSAGE } from "@/lib/pages/page-lock";
 import { toMcpError, McpRequestError } from "./errors";
 
 // `InvalidParamsError` / `InvalidRequestError` / `MethodNotFoundError` / `InternalError` exported
@@ -53,6 +54,13 @@ describe("toMcpError", () => {
     expect(mapped).toBeInstanceOf(ProtocolError);
     expect((mapped as ProtocolError).code).toBe(ProtocolErrorCode.InvalidRequest);
     expect(mapped.message).toBe("Page not found");
+  });
+
+  it("maps a locked page to InvalidRequest with the lock message", () => {
+    const mapped = toMcpError(new PageLockedError(["p1"]));
+    expect(mapped).toBeInstanceOf(ProtocolError);
+    expect((mapped as ProtocolError).code).toBe(ProtocolErrorCode.InvalidRequest);
+    expect(mapped.message).toBe(`PAGE_LOCKED: ${PAGE_LOCKED_MESSAGE}`);
   });
 
   it("maps a missing funnel to InvalidRequest", () => {

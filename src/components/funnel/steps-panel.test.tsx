@@ -49,3 +49,11 @@ describe('FunnelSteps landing guidance', () => {
     expect(screen.queryByTestId('create-page-modal')).toBeNull();
   });
 });
+
+describe('FunnelSteps locked pages', () => {
+  it('marks a step whose page is locked', () => {
+    const locked: FunnelPage = { ...landingStep, page: { ...landingStep.page!, lockedAt: '2026-12-01T00:00:00.000Z' } };
+    render(<FunnelSteps funnel={funnelWith([locked, thankYouStep])} allPages={[]} />);
+    expect(screen.getAllByText('Locked')).toHaveLength(1);
+  });
+});

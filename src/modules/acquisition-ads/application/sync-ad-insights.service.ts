@@ -1,12 +1,18 @@
 import { buildPageIndex, matchPath } from '../domain/services/url-attribution';
+import { localDayStartUtc, localHourToUtc } from '../domain/local-time';
 import type {
+  AdCountryMetricRepositoryPort,
   AdCreativeRepositoryPort,
   AdDailyMetricRepositoryPort,
+  AdHourlyMetricRepositoryPort,
   AdInsightRow,
+  AdInsightsFetchInput,
   AdInsightsPort,
   AdSyncRunRepositoryPort,
+  CountryMetricInsert,
   CreativeUpsert,
   DailyMetricUpsert,
+  HourlyMetricInsert,
 } from './ports/outbound';
 
 // Platforms keep revising the current day's numbers for a while, so every run re-pulls the last
@@ -14,6 +20,11 @@ import type {
 export const SYNC_WINDOW_DAYS = 3;
 export const BACKFILL_DAYS = 30;
 export const ACCOUNT_CONCURRENCY = 3;
+// The per-run breakdown window of syncConnection. Older history comes from the breakdown
+// backfill CLI through syncBreakdowns, which walks any window in BREAKDOWN_CHUNK_DAYS chunks.
+export const BREAKDOWN_SYNC_MAX_DAYS = 7;
+// Keeps one breakdown request under the platforms' page caps (Meta 40x500, TikTok 40x200 rows).
+export const BREAKDOWN_CHUNK_DAYS = 7;
 
 export interface SyncableConnection {
   id: string;
@@ -31,12 +42,17 @@ interface LoggerLike {
 export interface SyncDeps {
   creativeRepo: AdCreativeRepositoryPort;
   metricRepo: AdDailyMetricRepositoryPort;
+  hourlyRepo: AdHourlyMetricRepositoryPort;
+  countryRepo: AdCountryMetricRepositoryPort;
   syncRunRepo: AdSyncRunRepositoryPort;
   insightsFor(platform: string): AdInsightsPort | null;
   listConnections(): Promise<SyncableConnection[]>;
   accessTokenFor(connectionId: string): Promise<{ accessToken: string; developerToken?: string; loginCustomerId?: string }>;
-  loadPages(): Promise<Array<{ id: string; slug: string }>>;
+  loadPages(): Promise<Array<{ id: string; slug: string; hosts?: string[] }>>;
   loadFunnels(): Promise<Array<{ id: string; steps: unknown }>>;
+  // externalAdId -> the funnel most of its visitors actually landed on, read from the ad_id in
+  // their landing URLs. Wins over the destination URL, which platforms often omit or keep stale.
+  loadLandingFunnels?(): Promise<Map<string, string>>;
   saveAccountTimezone(connectionId: string, timezone: string): Promise<void>;
   // Stamps AdAccountConnection.lastInsightsSyncAt so the UI can say how fresh a number is.
   markSynced(connectionId: string, at: Date): Promise<void>;
@@ -54,6 +70,62 @@ export interface ConnectionSyncResult {
   error?: string;
 }
 
+export type BreakdownStatus = 'OK' | 'FAILED' | 'SKIPPED';
+
+export interface BreakdownChunkError {
+  start: string;
+  end: string;
+  error: string;
+}
+
+export interface BreakdownSyncResult {
+  connectionId: string;
+  hourly: BreakdownStatus;
+  country: BreakdownStatus;
+  error?: string;
+  chunkErrors?: BreakdownChunkError[];
+}
+
+function mergeStatus(a: BreakdownStatus, b: BreakdownStatus): BreakdownStatus {
+  if (a === 'FAILED' || b === 'FAILED') return 'FAILED';
+  if (a === 'OK' || b === 'OK') return 'OK';
+  return 'SKIPPED';
+}
+
+type Credentials = { accessToken: string; developerToken?: string; loginCustomerId?: string };
+
+interface BreakdownMetrics {
+  currency: string;
+  spendMinor: number;
+  impressions: number;
+  clicks: number;
+  linkClicks: number | null;
+}
+
+class BreakdownIncomplete extends Error {}
+
+// Rows sharing a unique key (e.g. several unknown countries normalized to ZZ) are summed so the
+// insert cannot violate the unique index. Different currencies are never summed.
+function aggregateByKey<T extends BreakdownMetrics>(rows: T[], keyOf: (row: T) => string): T[] {
+  const byKey = new Map<string, T>();
+  for (const row of rows) {
+    const key = keyOf(row);
+    const prev = byKey.get(key);
+    if (!prev) {
+      byKey.set(key, { ...row });
+      continue;
+    }
+    if (prev.currency !== row.currency) {
+      throw new BreakdownIncomplete(`rows for one key reported in different currencies (${prev.currency}, ${row.currency})`);
+    }
+    prev.spendMinor += row.spendMinor;
+    prev.impressions += row.impressions;
+    prev.clicks += row.clicks;
+    prev.linkClicks = prev.linkClicks === null && row.linkClicks === null ? null : (prev.linkClicks ?? 0) + (row.linkClicks ?? 0);
+  }
+  return [...byKey.values()];
+}
+
 export interface SyncSummary {
   connections: number;
   ok: number;
@@ -65,6 +137,10 @@ function shiftDate(isoDate: string, deltaDays: number): string {
   const [y, m, d] = isoDate.split('-').map(Number);
   const base = Date.UTC(y, m - 1, d);
   return new Date(base + deltaDays * 86_400_000).toISOString().slice(0, 10);
+}
+
+function maxDate(a: string, b: string): string {
+  return a > b ? a : b;
 }
 
 export class SyncAdInsightsService {
@@ -90,7 +166,7 @@ export class SyncAdInsightsService {
       // allSettled, not all: syncResolved already carries its own error boundary, but this is a
       // second, independent guard so a future edit to that boundary cannot take the whole sweep
       // down with one rejecting account.
-      const settled = await Promise.allSettled(slice.map((c) => this.syncResolved(c, windowDays)));
+      const settled = await Promise.allSettled(slice.map((c) => this.syncResolved(c, windowDays, true)));
       for (let idx = 0; idx < settled.length; idx += 1) {
         const outcome = settled[idx];
         const result: ConnectionSyncResult =
@@ -107,7 +183,9 @@ export class SyncAdInsightsService {
     return summary;
   }
 
-  async syncConnection(input: { connectionId: string; windowDays: number }): Promise<ConnectionSyncResult> {
+  // breakdowns: false syncs daily metrics only (first-connect backfill); the hourly sweep and the
+  // breakdown CLI fill the hourly and country rows.
+  async syncConnection(input: { connectionId: string; windowDays: number; breakdowns?: boolean }): Promise<ConnectionSyncResult> {
     let connections: SyncableConnection[];
     try {
       connections = await this.deps.listConnections();
@@ -125,14 +203,14 @@ export class SyncAdInsightsService {
       return { connectionId: input.connectionId, status: 'SKIPPED', adsFetched: 0, daysUpserted: 0, truncated: false };
     }
 
-    return this.syncResolved(connection, input.windowDays);
+    return this.syncResolved(connection, input.windowDays, input.breakdowns ?? true);
   }
 
   // Everything that can reject for a single already-resolved account lives inside this one
   // boundary, including the run-row creation, so one account's transient failure (e.g. the DB
   // rejecting syncRunRepo.start) turns into a FAILED result instead of an unhandled rejection
   // that would abort the whole batch in syncAll's Promise.allSettled.
-  private async syncResolved(connection: SyncableConnection, windowDays: number): Promise<ConnectionSyncResult> {
+  private async syncResolved(connection: SyncableConnection, windowDays: number, breakdowns: boolean): Promise<ConnectionSyncResult> {
     const port = this.deps.insightsFor(connection.platform);
     if (!port) {
       // Bing has OAuth and conversions but no insights adapter; skipping is expected, not an error,
@@ -152,13 +230,14 @@ export class SyncAdInsightsService {
 
       const creds = await this.deps.accessTokenFor(connection.id);
 
-      if (!connection.reportingTimezone) {
-        const tz = await port.fetchAccountTimezone({
+      let reportingTimezone = connection.reportingTimezone;
+      if (!reportingTimezone) {
+        reportingTimezone = await port.fetchAccountTimezone({
           accessToken: creds.accessToken,
           externalAccountId: connection.externalAccountId,
           developerToken: creds.developerToken,
         });
-        if (tz) await this.deps.saveAccountTimezone(connection.id, tz);
+        if (reportingTimezone) await this.deps.saveAccountTimezone(connection.id, reportingTimezone);
       }
 
       const { rows, truncated: fetchTruncated } = await port.fetchAdInsights({
@@ -180,15 +259,20 @@ export class SyncAdInsightsService {
         });
       }
 
-      const [pages, funnels] = await Promise.all([this.deps.loadPages(), this.deps.loadFunnels()]);
+      const [pages, funnels, landing] = await Promise.all([
+        this.deps.loadPages(),
+        this.deps.loadFunnels(),
+        this.deps.loadLandingFunnels?.() ?? Promise.resolve(new Map<string, string>()),
+      ]);
       const index = buildPageIndex(pages, funnels);
 
-      const creatives = this.toCreativeUpserts(rows, index);
+      const creatives = this.toCreativeUpserts(rows, index, landing);
       const idByExternalId = await this.deps.creativeRepo.upsertMany(
         connection.id,
         connection.platform,
         creatives,
       );
+      await this.applyLandingToIdleCreatives(connection.id, idByExternalId, landing);
 
       const metrics: DailyMetricUpsert[] = [];
       let droppedMetrics = 0;
@@ -225,12 +309,24 @@ export class SyncAdInsightsService {
 
       await this.deps.markSynced(connection.id, new Date());
 
+      const breakdownResult = breakdowns
+        ? await this.runBreakdowns(
+            { ...connection, reportingTimezone },
+            port,
+            creds,
+            maxDate(start, shiftDate(end, -(BREAKDOWN_SYNC_MAX_DAYS - 1))),
+            end,
+            idByExternalId,
+          )
+        : null;
+
       await this.deps.syncRunRepo.finish({
         runId,
         status: 'OK',
         adsFetched: creatives.length,
         daysUpserted,
         truncated,
+        ...(breakdownResult?.error ? { breakdownError: breakdownResult.error } : {}),
       });
 
       return {
@@ -276,6 +372,200 @@ export class SyncAdInsightsService {
     }
   }
 
+  // Runs only the hourly and country breakdowns for one connection, mapping ads through the
+  // creatives already persisted for it. Used by the breakdown backfill. The window is walked in
+  // BREAKDOWN_CHUNK_DAYS chunks, newest first; each chunk is all or nothing on its own, so a
+  // failing chunk clears only its own days.
+  // Rows for ads with no persisted creative are dropped (logged) instead of failing the chunk. skipRecentDays leaves the newest days to the sweep.
+  async syncBreakdowns(input: { connectionId: string; windowDays: number; skipRecentDays?: number }): Promise<BreakdownSyncResult> {
+    const skipped: BreakdownSyncResult = { connectionId: input.connectionId, hourly: 'SKIPPED', country: 'SKIPPED' };
+    try {
+      const connection = (await this.deps.listConnections()).find((c) => c.id === input.connectionId);
+      if (!connection) return skipped;
+      const port = this.deps.insightsFor(connection.platform);
+      if (!port || (!port.fetchHourlyInsights && !port.fetchCountryInsights)) return skipped;
+
+      const today = this.deps.today(connection.reportingTimezone);
+      const start = shiftDate(today, -(input.windowDays - 1));
+      const end = shiftDate(today, -(input.skipRecentDays ?? 0));
+      if (end < start) return skipped;
+      const creds = await this.deps.accessTokenFor(connection.id);
+      const creatives = await this.deps.creativeRepo.listByConnection(connection.id);
+      const idByExternalId = new Map(creatives.map((c) => [c.externalAdId, c.id]));
+
+      const total: BreakdownSyncResult = { ...skipped };
+      const chunkErrors: BreakdownChunkError[] = [];
+      for (let chunkEnd = end; chunkEnd >= start; chunkEnd = shiftDate(chunkEnd, -BREAKDOWN_CHUNK_DAYS)) {
+        const chunkStart = maxDate(start, shiftDate(chunkEnd, -(BREAKDOWN_CHUNK_DAYS - 1)));
+        const chunk = await this.runBreakdowns(connection, port, creds, chunkStart, chunkEnd, idByExternalId, 'drop');
+        total.hourly = mergeStatus(total.hourly, chunk.hourly);
+        total.country = mergeStatus(total.country, chunk.country);
+        if (chunk.error) {
+          total.error ??= chunk.error;
+          chunkErrors.push({ start: chunkStart, end: chunkEnd, error: chunk.error });
+        }
+      }
+      return chunkErrors.length > 0 ? { ...total, chunkErrors } : total;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.deps.logger.error('ads.insights breakdown sync failed for one account', {
+        connectionId: input.connectionId,
+        error: err,
+      });
+      return { connectionId: input.connectionId, hourly: 'FAILED', country: 'FAILED', error: message };
+    }
+  }
+
+  // Each breakdown is all or nothing: a failed, capped or incomplete fetch clears that
+  // breakdown's window for the connection instead of leaving a partial or stale set.
+  // Never throws, so the daily sync it follows always stands.
+  private async runBreakdowns(
+    connection: SyncableConnection,
+    port: AdInsightsPort,
+    creds: Credentials,
+    start: string,
+    end: string,
+    idByExternalId: Map<string, string>,
+    onMissingCreative: 'fail' | 'drop' = 'fail',
+  ): Promise<BreakdownSyncResult> {
+    const fetchInput: AdInsightsFetchInput = {
+      accessToken: creds.accessToken,
+      externalAccountId: connection.externalAccountId,
+      start,
+      end,
+      developerToken: creds.developerToken,
+      loginCustomerId: creds.loginCustomerId,
+    };
+    const creativeIds = new Map(idByExternalId);
+    let creativesLoaded = false;
+    const resolveCreatives = async (externalAdIds: string[]): Promise<void> => {
+      if (creativesLoaded || externalAdIds.every((id) => creativeIds.has(id))) return;
+      creativesLoaded = true;
+      for (const c of await this.deps.creativeRepo.listByConnection(connection.id)) {
+        if (!creativeIds.has(c.externalAdId)) creativeIds.set(c.externalAdId, c.id);
+      }
+    };
+    const withCreatives = <T extends { externalAdId: string }>(kind: string, rows: T[]): { rows: T[]; ids: string[] } => {
+      const kept = rows.filter((r) => creativeIds.has(r.externalAdId));
+      const missing = rows.length - kept.length;
+      if (missing > 0) {
+        if (onMissingCreative === 'fail') throw new BreakdownIncomplete(`${kind} has ${missing} rows with no persisted creative`);
+        this.deps.logger.warn('ads.insights dropped breakdown rows with no persisted creative', {
+          connectionId: connection.id,
+          breakdown: kind,
+          dropped: missing,
+        });
+      }
+      return { rows: kept, ids: kept.map((r) => creativeIds.get(r.externalAdId)!) };
+    };
+
+    const dropOutsideWindow = <T>(kind: string, rows: T[], inside: (row: T) => boolean): T[] => {
+      const kept = rows.filter(inside);
+      if (kept.length < rows.length) {
+        this.deps.logger.warn('ads.insights dropped breakdown rows outside the window', {
+          connectionId: connection.id,
+          breakdown: kind,
+          dropped: rows.length - kept.length,
+        });
+      }
+      return kept;
+    };
+
+    const result: BreakdownSyncResult = { connectionId: connection.id, hourly: 'SKIPPED', country: 'SKIPPED' };
+    const fail = (kind: 'hourly' | 'country', err: unknown) => {
+      const message = `${kind}: ${err instanceof Error ? err.message : String(err)}`;
+      result[kind] = 'FAILED';
+      result.error ??= message;
+      this.deps.logger.warn('ads.insights breakdown failed; its window is cleared', {
+        connectionId: connection.id,
+        platform: connection.platform,
+        breakdown: kind,
+        error: message,
+      });
+    };
+
+    const tz = connection.reportingTimezone;
+    if (port.fetchHourlyInsights && !tz) {
+      this.deps.logger.warn('ads.insights skipped the hourly breakdown: account timezone unknown', {
+        connectionId: connection.id,
+        platform: connection.platform,
+      });
+    } else if (port.fetchHourlyInsights && tz) {
+      // Computed inside the guard: an invalid IANA zone throws here and must stay a breakdown failure.
+      let window: { connectionId: string; from: Date; to: Date } | null = null;
+      try {
+        const from = localDayStartUtc(start, tz);
+        const to = localDayStartUtc(shiftDate(end, 1), tz);
+        window = { connectionId: connection.id, from, to };
+        const { rows: fetched, truncated } = await port.fetchHourlyInsights(fetchInput);
+        if (truncated) throw new BreakdownIncomplete('hit the page cap');
+        const located = fetched.map((r) => ({ ...r, hourStart: localHourToUtc(r.date, r.hour, tz) }));
+        const inWindow = dropOutsideWindow('hourly', located, (r) => r.hourStart >= from && r.hourStart < to);
+        await resolveCreatives(inWindow.map((r) => r.externalAdId));
+        const { rows, ids } = withCreatives('hourly', inWindow);
+        const inserts: HourlyMetricInsert[] = rows.map((r, i) => ({
+          creativeId: ids[i],
+          hourStart: r.hourStart,
+          currency: r.currency,
+          spendMinor: r.spendMinor,
+          impressions: r.impressions,
+          clicks: r.clicks,
+          linkClicks: r.linkClicks,
+        }));
+        await this.deps.hourlyRepo.replaceWindow({
+          ...window,
+          rows: aggregateByKey(inserts, (r) => `${r.creativeId}|${r.hourStart.toISOString()}`),
+        });
+        result.hourly = 'OK';
+      } catch (err) {
+        fail('hourly', err);
+        const cleared = window;
+        if (cleared) {
+          await this.clearWindow(connection.id, 'hourly', () => this.deps.hourlyRepo.replaceWindow({ ...cleared, rows: [] }));
+        }
+      }
+    }
+
+    if (port.fetchCountryInsights) {
+      const window = { connectionId: connection.id, start, end };
+      try {
+        const { rows: fetched, truncated } = await port.fetchCountryInsights(fetchInput);
+        if (truncated) throw new BreakdownIncomplete('hit the page cap');
+        const inWindow = dropOutsideWindow('country', fetched, (r) => r.date >= start && r.date <= end);
+        await resolveCreatives(inWindow.map((r) => r.externalAdId));
+        const { rows, ids } = withCreatives('country', inWindow);
+        const inserts: CountryMetricInsert[] = rows.map((r, i) => ({
+          creativeId: ids[i],
+          date: r.date,
+          country: r.country,
+          currency: r.currency,
+          spendMinor: r.spendMinor,
+          impressions: r.impressions,
+          clicks: r.clicks,
+          linkClicks: r.linkClicks,
+        }));
+        await this.deps.countryRepo.replaceWindow({
+          ...window,
+          rows: aggregateByKey(inserts, (r) => `${r.creativeId}|${r.date}|${r.country}`),
+        });
+        result.country = 'OK';
+      } catch (err) {
+        fail('country', err);
+        await this.clearWindow(connection.id, 'country', () => this.deps.countryRepo.replaceWindow({ ...window, rows: [] }));
+      }
+    }
+
+    return result;
+  }
+
+  private async clearWindow(connectionId: string, kind: string, clear: () => Promise<number>): Promise<void> {
+    try {
+      await clear();
+    } catch (err) {
+      this.deps.logger.error('ads.insights failed to clear a failed breakdown window', { connectionId, breakdown: kind, error: err });
+    }
+  }
+
   private toEscapedFailure(connection: SyncableConnection, reason: unknown): ConnectionSyncResult {
     const message = reason instanceof Error ? reason.message : String(reason);
     this.deps.logger.error('ads.insights sync rejected past its own error boundary', {
@@ -286,12 +576,32 @@ export class SyncAdInsightsService {
     return { connectionId: connection.id, status: 'FAILED', adsFetched: 0, daysUpserted: 0, truncated: false, error: message };
   }
 
-  private toCreativeUpserts(rows: AdInsightRow[], index: ReturnType<typeof buildPageIndex>): CreativeUpsert[] {
+  // Creatives outside this sync window are not re-upserted, so their landing funnel is applied
+  // here; otherwise older date ranges would keep reporting the URL-based guess.
+  private async applyLandingToIdleCreatives(
+    connectionId: string,
+    synced: Map<string, string>,
+    landing: Map<string, string>,
+  ): Promise<void> {
+    if (landing.size === 0) return;
+    for (const c of await this.deps.creativeRepo.listByConnection(connectionId)) {
+      if (synced.has(c.externalAdId)) continue;
+      const funnelId = landing.get(c.externalAdId);
+      if (funnelId && funnelId !== c.autoFunnelId) await this.deps.creativeRepo.setAutoFunnel(c.id, funnelId);
+    }
+  }
+
+  private toCreativeUpserts(
+    rows: AdInsightRow[],
+    index: ReturnType<typeof buildPageIndex>,
+    landing: Map<string, string> = new Map(),
+  ): CreativeUpsert[] {
     const byAdId = new Map<string, CreativeUpsert>();
     const now = new Date();
     for (const r of rows) {
       if (byAdId.has(r.externalAdId)) continue;
       const m = matchPath(r.destinationUrl, index);
+      const landedFunnelId = landing.get(r.externalAdId) ?? null;
       byAdId.set(r.externalAdId, {
         externalAdId: r.externalAdId,
         name: r.name,
@@ -302,8 +612,8 @@ export class SyncAdInsightsService {
         adsetName: r.adsetName,
         destinationUrl: r.destinationUrl,
         normalizedPath: m.normalizedPath,
-        autoFunnelId: m.funnelId,
-        matchState: m.state,
+        autoFunnelId: landedFunnelId ?? m.funnelId,
+        matchState: landedFunnelId ? 'MATCHED' : m.state,
         lastSeenAt: now,
       });
     }

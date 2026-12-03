@@ -6,6 +6,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const captured: { sql?: string; params?: unknown[] } = {};
 
 let nextRows: unknown[] = [{ funnelId: 'funnel-a', count: 3 }];
+let nextPages: unknown[] = [];
+let nextFunnels: unknown[] = [];
 
 vi.mock('@/lib/db', () => ({
   getBasePrisma: () => ({
@@ -14,12 +16,14 @@ vi.mock('@/lib/db', () => ({
       captured.params = params;
       return nextRows;
     },
+    page: { findMany: async () => nextPages },
+    funnel: { findMany: async () => nextFunnels },
   }),
 }));
 
 vi.mock('@/lib/tenant/context', () => ({ getCurrentTenantId: () => 'tenant-1' }));
 
-import { queryFailedPostbackCounts, queryCreativeDetailsByFunnel } from './ads-reconciliation-queries';
+import { queryFailedPostbackCounts, queryCreativeDetailsByFunnel, queryUnassignedCreatives } from './ads-reconciliation-queries';
 
 describe('queryFailedPostbackCounts', () => {
   beforeEach(() => {
@@ -98,5 +102,26 @@ describe('queryCreativeDetailsByFunnel', () => {
   it('renders a missing linkClicks as null, never as zero', async () => {
     const rows = await queryCreativeDetailsByFunnel('funnel-a', 'conn-1', 'USD', '2026-01-01', '2026-01-31');
     expect(rows[0].linkClicks).toBeNull();
+  });
+});
+
+describe('queryUnassignedCreatives', () => {
+  it('resolves candidates by the destination host when two domains share a path', async () => {
+    nextPages = [
+      { id: 'lp-a', slug: 'lp', domains: [{ domain: { host: 'a.com' } }] },
+      { id: 'lp-b', slug: 'lp', domains: [{ domain: { host: 'b.com' } }] },
+    ];
+    nextFunnels = [
+      { id: 'funnel-a', steps: [{ pageId: 'lp-a' }] },
+      { id: 'funnel-b', steps: [{ pageId: 'lp-b' }] },
+    ];
+    const creative = { platform: 'META', name: 'Ad', normalizedPath: '/lp', matchState: 'UNMATCHED', currency: 'USD', spendMinor: 1 };
+    nextRows = [
+      { ...creative, creativeId: 'c-b', destinationUrl: 'https://b.com/lp' },
+      { ...creative, creativeId: 'c-x', destinationUrl: 'https://tracker.example/lp' },
+    ];
+    const rows = await queryUnassignedCreatives('2026-01-01', '2026-01-31');
+    expect(rows.find((r) => r.creativeId === 'c-b')!.candidateFunnelIds).toEqual(['funnel-b']);
+    expect(rows.find((r) => r.creativeId === 'c-x')!.candidateFunnelIds).toEqual([]);
   });
 });

@@ -22,6 +22,7 @@ export async function buildOrderFulfillmentCronDeps(): Promise<OrderFulfillmentD
         trackingUrl: r.trackingUrl,
       };
     },
+    readOrderNumber: (backendOrderRef: string) => readFulfillment.readOrderNumber(backendOrderRef),
   };
   const ecommerce = await getConfig<{ credentials?: { disableNotifications?: boolean } }>(
     "ecommerce.config",

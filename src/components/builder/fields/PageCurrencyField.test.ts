@@ -2,7 +2,16 @@ import { describe, it, expect } from 'vitest';
 import { currencyOptions } from './PageCurrencyField';
 
 describe('currencyOptions', () => {
-  it('never offers zero-decimal currencies', () => {
-    expect(currencyOptions(['USD', 'JPY', 'EUR']).map((o) => o.value)).toEqual(['', 'USD', 'EUR']);
+  it('offers the store default plus every region currency', () => {
+    expect(currencyOptions(['USD', 'eur', 'RON']).map((o) => o.value)).toEqual(['', 'USD', 'EUR', 'RON']);
+  });
+
+  it('keeps a saved currency the backend no longer sells and flags it', () => {
+    const options = currencyOptions(['USD', 'EUR'], 'RON');
+    expect(options.at(-1)).toEqual({ label: 'RON (not enabled in the commerce backend)', value: 'RON' });
+  });
+
+  it('does not flag the saved currency while regions are loading', () => {
+    expect(currencyOptions(null, 'RON').at(-1)).toEqual({ label: 'RON', value: 'RON' });
   });
 });

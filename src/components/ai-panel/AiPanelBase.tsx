@@ -166,7 +166,7 @@ export function AiPanelBase({ pageId, adapter }: AiPanelBaseProps) {
       const res = await fetch('/api/page/ai-upload', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ images: base64s }),
+        body: JSON.stringify({ images: base64s, pageId }),
       });
 
       if (!res.ok) {

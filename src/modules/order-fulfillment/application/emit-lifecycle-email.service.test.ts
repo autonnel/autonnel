@@ -158,6 +158,35 @@ describe("EmitLifecycleEmailService", () => {
     expect(send.mock.calls[0][0].locale).toBe("en");
   });
 
+  it("uses the storefront host of the sale for branding and the sender", async () => {
+    const send = vi.fn().mockResolvedValue(undefined);
+    const load = vi.fn(async (host?: string | null) => ({
+      storeName: host === "shop-b.test" ? "Shop B" : "Acme",
+      storeUrl: `https://${host}`,
+      storeEmail: "",
+      storeLogo: "",
+      timeZone: "UTC",
+    }));
+    const svc = new EmitLifecycleEmailService({ send }, async () => true, { load });
+    const base = order();
+    const o = Order.rehydrate({
+      ...base,
+      saleRef: base.saleRef,
+      capturedTotal: base.capturedTotal,
+      lines: [...base.lines],
+      state: base.state,
+      refunds: [],
+      attribution: { storefrontHost: "shop-b.test" },
+    } as never);
+
+    await svc.emit(o, "order.receipt");
+
+    expect(load).toHaveBeenCalledWith("shop-b.test");
+    expect(send.mock.calls[0][0].senderHost).toBe("shop-b.test");
+    expect(send.mock.calls[0][0].mergeVariables.storeName).toBe("Shop B");
+    expect(send.mock.calls[0][0].mergeVariables.storeUrl).toBe("https://shop-b.test");
+  });
+
   it("skips when disableNotifications is off (backend owns emails)", async () => {
     const send = vi.fn();
     const messaging: MessagingPort = { send };

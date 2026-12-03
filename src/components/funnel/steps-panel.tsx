@@ -11,6 +11,7 @@ import {
 } from './index';
 import { FUNNEL_TO_DB_PAGE_TYPE } from './types';
 import type { Funnel, FunnelPage, Page, FunnelValidationError } from './types';
+import { apiErrorMessage, type ApiErrorBody } from './api-error';
 
 export interface FunnelStepsProps {
   funnel: Funnel;
@@ -78,8 +79,8 @@ function FunnelStepsContent({
       if (response.ok) {
         window.location.reload();
       } else {
-        const error = (await response.json().catch(() => ({}))) as { error?: string };
-        alert(error.error || 'Failed to delete page');
+        const error = (await response.json().catch(() => ({}))) as ApiErrorBody;
+        alert(apiErrorMessage(error, 'Failed to delete page'));
       }
     } catch (err) {
       console.error(err);
@@ -121,8 +122,8 @@ function FunnelStepsContent({
       if (response.ok) {
         window.location.reload();
       } else {
-        const error = (await response.json().catch(() => ({}))) as { error?: string };
-        alert(error.error || 'Failed to reorder pages');
+        const error = (await response.json().catch(() => ({}))) as ApiErrorBody;
+        alert(apiErrorMessage(error, 'Failed to reorder pages'));
       }
     } catch (err) {
       console.error(err);
@@ -193,8 +194,8 @@ function FunnelStepsContent({
           body: JSON.stringify({ funnelPageId: selectedFunnelPage.id, pageId: page.id }),
         });
         if (!r.ok) {
-          const e = (await r.json().catch(() => ({}))) as { error?: string };
-          alert(e.error || 'Failed to replace page');
+          const e = (await r.json().catch(() => ({}))) as ApiErrorBody;
+          alert(apiErrorMessage(e, 'Failed to replace page'));
         }
       } else if (createPageMode === 'add') {
         const r = await fetch(`/api/funnel/${funnel.id}/page`, {
@@ -203,8 +204,8 @@ function FunnelStepsContent({
           body: JSON.stringify({ stepSlug: page.slug, pageId: page.id }),
         });
         if (!r.ok) {
-          const e = (await r.json().catch(() => ({}))) as { error?: string };
-          alert(e.error || 'Failed to add page to funnel');
+          const e = (await r.json().catch(() => ({}))) as ApiErrorBody;
+          alert(apiErrorMessage(e, 'Failed to add page to funnel'));
         }
       }
     } catch (err) {

@@ -1,4 +1,5 @@
 ---
+import CopyAdLinkMenu from '@/components/funnel/copy-ad-link-menu';
 import DashboardLayout from '@/layouts/DashboardLayout.astro';
 import { checkAuth } from '@/lib/auth/middleware';
 import { userHasFeature, FEATURES } from '@/lib/rbac';
@@ -12,10 +13,14 @@ import {
 } from '@/lib/dashboard/funnels-helpers';
 import { computeDelta, formatNumber } from '@/lib/dashboard/overview-helpers';
 import { cn } from '@/lib/utils';
+import { SearchableSelect } from '@/components/primitives/SearchableSelect';
 import { dsFieldClass } from '@/components/primitives/field-styles';
 import Stat from '@/components/primitives/ds/Stat';
 import SparkLine from '@/components/primitives/ds/SparkLine';
 import NewFunnelModal from '@/components/funnels/NewFunnelModal';
+import TagFilter from '@/components/funnels/TagFilter';
+import { countTags } from '@/pages/api/funnel/tags';
+import { funnelIdsWithAnyTag, parseTagsParam } from '@/lib/funnels/tags';
 
 const auth = await checkAuth(Astro);
 if (!auth.authenticated || !auth.user) {
@@ -46,9 +51,21 @@ try {
   };
 }
 
-const filtered = search
-  ? data.rows.filter((r) => r.name.toLowerCase().includes(search) || r.id.toLowerCase().includes(search))
-  : data.rows;
+const landingHostOptions = [...new Set(data.rows.flatMap((r) => r.landingHosts ?? []))].sort();
+const checkoutHostOptions = [...new Set(data.rows.flatMap((r) => r.checkoutHosts ?? []))].sort();
+const lpHost = (url.searchParams.get('lp') || '').trim().toLowerCase();
+const checkoutHost = (url.searchParams.get('checkout') || '').trim().toLowerCase();
+const selectedTags = parseTagsParam(url.searchParams.get('tags'));
+const tagOptions = countTags(data.rows.map((r) => ({ tags: r.tags ?? [] })));
+const taggedIds = selectedTags.length ? funnelIdsWithAnyTag(data.rows.map((r) => ({ id: r.id, tags: r.tags ?? [] })), selectedTags) : null;
+
+const filtered = data.rows.filter(
+  (r) =>
+    (!search || r.name.toLowerCase().includes(search) || r.id.toLowerCase().includes(search)) &&
+    (!lpHost || (r.landingHosts ?? []).includes(lpHost)) &&
+    (!checkoutHost || (r.checkoutHosts ?? []).includes(checkoutHost)) &&
+    (!taggedIds || taggedIds.has(r.id)),
+);
 const sorted = sortFunnelList(filtered, sortKey, sortOrder);
 const paged = paginate(sorted, page, perPage);
 
@@ -157,7 +174,7 @@ function sortIndicator(key: FunnelListSortKey): string {
               <span class="font-ds-mono tabular"> {paged.items.length}</span>
             </div>
           </div>
-          <form method="get" action="/funnels" class="flex items-center gap-2 shrink-0">
+          <form method="get" action="/funnels" class="flex items-center gap-2 min-w-0 flex-wrap">
             <input type="hidden" name="sort" value={sortKey} />
             <input type="hidden" name="order" value={sortOrder} />
             <input
@@ -165,13 +182,34 @@ function sortIndicator(key: FunnelListSortKey): string {
               name="q"
               value={search}
               placeholder="Search by name or slug…"
-              class={cn(dsFieldClass, "h-8 w-[260px]")}
+              class={cn(dsFieldClass, "h-8 w-[220px]")}
             />
+            <SearchableSelect
+              client:load
+              name="lp"
+              aria-label="Landing page domain"
+              size="sm"
+              className="w-[200px]"
+              clearable={false}
+              defaultValue={lpHost ?? ''}
+              options={[{ value: '', label: 'All LP domains' }, ...landingHostOptions.map((h) => ({ value: h, label: `LP: ${h}` }))]}
+            />
+            <SearchableSelect
+              client:load
+              name="checkout"
+              aria-label="Checkout domain"
+              size="sm"
+              className="w-[200px]"
+              clearable={false}
+              defaultValue={checkoutHost ?? ''}
+              options={[{ value: '', label: 'All checkout domains' }, ...checkoutHostOptions.map((h) => ({ value: h, label: `Checkout: ${h}` }))]}
+            />
+            <TagFilter client:load name="tags" options={tagOptions} value={selectedTags} />
             <button
               type="submit"
               class="inline-flex items-center justify-center font-medium rounded-[7px] h-8 px-3 text-[13px] gap-2 bg-ds-card border border-ds-line text-ds-ink hover:bg-[#F9FAFB]"
             >
-              Search
+              Filter
             </button>
           </form>
         </div>
@@ -202,6 +240,11 @@ function sortIndicator(key: FunnelListSortKey): string {
               </tr>
             </thead>
             <tbody>
+              {paged.items.length === 0 && (
+                <tr>
+                  <td colspan="9" class="px-6 py-16 text-center text-[13px] text-ds-muted">No funnels match these filters.</td>
+                </tr>
+              )}
               {paged.items.map((row) => (
                 <tr
                   class="hover:bg-ds-surface2 transition-colors cursor-pointer"
@@ -231,22 +274,33 @@ function sortIndicator(key: FunnelListSortKey): string {
                         )}
                       </div>
                       <div class="text-[11.5px] text-ds-muted font-ds-mono tabular truncate">{row.id}</div>
+                      {(row.tags ?? []).length > 0 && (
+                        <div class="mt-1 flex flex-wrap gap-1">
+                          {(row.tags ?? []).map((tag) => (
+                            <span class="inline-flex items-center rounded-[4px] border border-ds-line bg-ds-surface2 px-1.5 text-[11px] leading-[16px] text-ds-slate">{tag}</span>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   </td>
                   <td class="px-4 py-3 border-b border-[#F3F4F6]">
                     {row.publicUrl ? (
-                      <a
-                        href={row.publicUrl}
-                        target="_blank"
-                        rel="noopener"
-                        onclick="event.stopPropagation();"
-                        class="block max-w-[280px] truncate text-[12.5px] text-ds-accent hover:underline font-ds-mono tabular"
-                        title={row.publicUrl}
-                      >
-                        {row.publicUrl}
-                      </a>
+                      <div class="flex items-center gap-1 max-w-[300px]" onclick="event.stopPropagation();">
+                        <a
+                          href={row.publicUrl}
+                          target="_blank"
+                          rel="noopener"
+                          class="block min-w-0 truncate text-[12.5px] text-ds-accent hover:underline font-ds-mono tabular"
+                          title={row.publicUrl}
+                        >
+                          {row.publicUrl}
+                        </a>
+                        <CopyAdLinkMenu client:visible url={row.publicUrl} compact />
+                      </div>
+                    ) : row.hasEntryPage ? (
+                      <a href="/pages?tab=domains" onclick="event.stopPropagation();" class="text-[12px] text-ds-faint hover:text-ds-ink">Bind a domain</a>
                     ) : (
-                      <span class="text-[11.5px] text-ds-faint font-ds-mono">—</span>
+                      <span class="text-[12px] text-ds-faint">No entry page</span>
                     )}
                   </td>
                   <td class="px-4 py-3 text-[13.5px] text-ds-ink border-b border-[#F3F4F6] text-right font-ds-mono tabular">

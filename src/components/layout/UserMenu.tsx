@@ -10,6 +10,7 @@ interface UserShape {
 
 interface Props {
   user: UserShape | null;
+  assistant?: boolean;
 }
 
 function initialOf(user: UserShape | null): string {
@@ -17,7 +18,7 @@ function initialOf(user: UserShape | null): string {
   return source.trim().charAt(0).toUpperCase();
 }
 
-export default function UserMenu({ user }: Props) {
+export default function UserMenu({ user, assistant = false }: Props) {
   const [open, setOpen] = React.useState(false);
   const [changePasswordOpen, setChangePasswordOpen] = React.useState(false);
   const rootRef = React.useRef<HTMLDivElement | null>(null);
@@ -81,6 +82,29 @@ export default function UserMenu({ user }: Props) {
             >
               Change password
             </button>
+            <a
+              role="menuitem"
+              href="/account/security"
+              className="block px-3 py-1.5 text-[13px] text-ds-slate hover:bg-ds-surface2 hover:text-ds-ink no-underline"
+            >
+              Security
+            </a>
+            <a
+              role="menuitem"
+              href="/account/notifications"
+              className="block px-3 py-1.5 text-[13px] text-ds-slate hover:bg-ds-surface2 hover:text-ds-ink no-underline"
+            >
+              Notifications
+            </a>
+            {assistant && (
+              <a
+                role="menuitem"
+                href="/account/assistant"
+                className="block px-3 py-1.5 text-[13px] text-ds-slate hover:bg-ds-surface2 hover:text-ds-ink no-underline"
+              >
+                Assistant memory
+              </a>
+            )}
             <a
               role="menuitem"
               href="/logout"

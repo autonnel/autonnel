@@ -62,3 +62,23 @@ describe('CreatePageModal — Step 1 chooser', () => {
     }
   });
 });
+
+describe('ComponentPagePanel two-step flow', () => {
+  it('requires a template before continuing to the details step', () => {
+    render(<CreatePageModal onClose={() => {}} onCreated={() => {}} />);
+    fireEvent.click(screen.getByTestId('editor-card-PUCK'));
+    const cont = screen.getByTestId('template-continue') as HTMLButtonElement;
+    expect(cont.disabled).toBe(true);
+    expect(screen.queryByLabelText('Page Name')).toBeNull();
+
+    const first = getTemplatesBySection('funnel')[0];
+    fireEvent.click(screen.getAllByTestId('template-card-funnel')[0]);
+    expect(screen.getByTestId('selected-template').textContent).toContain(first.label);
+    fireEvent.click(cont);
+
+    expect((screen.getByLabelText('Page Name') as HTMLInputElement).value).toBe(first.label);
+    fireEvent.click(screen.getByTestId('panel-back'));
+    expect(screen.getByTestId('template-continue')).toBeTruthy();
+    expect(screen.getByTestId('selected-template').textContent).toContain(first.label);
+  });
+});

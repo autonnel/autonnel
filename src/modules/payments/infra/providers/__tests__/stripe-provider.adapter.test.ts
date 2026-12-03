@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { StripeProviderAdapter } from '../stripe-provider.adapter';
+import { StripeProviderAdapter, statementDescriptorSuffix } from '../stripe-provider.adapter';
 
 async function stripeSignature(secret: string, timestamp: number, body: string): Promise<string> {
   const enc = new TextEncoder();
@@ -10,6 +10,26 @@ async function stripeSignature(secret: string, timestamp: number, body: string):
 }
 
 describe('StripeProviderAdapter', () => {
+  it('puts the sale domain\'s store name on the card statement suffix and metadata', async () => {
+    const fetchFn = vi.fn(async () => new Response(JSON.stringify({ id: 'pi_1', client_secret: 's' }), { status: 200 }));
+    const adapter = new StripeProviderAdapter({ apiKey: 'sk_test', fetchFn });
+    await adapter.createIntent({
+      amountMinor: 100, currencyCode: 'USD', captureMethod: 'automatic', idempotencyKey: 'k', saleRef: 's', vaultForReuse: false,
+      context: { buyer: {}, lines: [], brandName: 'Rovina Wellness' },
+    });
+    const body = new URLSearchParams(String(((fetchFn.mock.calls[0] as unknown[])[1] as { body: string }).body));
+    expect(body.get('statement_descriptor_suffix')).toBe('ROVINA WEL');
+    expect(body.get('metadata[brand]')).toBe('Rovina Wellness');
+  });
+
+  it('statementDescriptorSuffix keeps Stripe\'s rules or omits the suffix', () => {
+    expect(statementDescriptorSuffix('Shop "B" <Store>')).toBe('SHOP B STO');
+    expect(statementDescriptorSuffix('Café')).toBe('CAFE');
+    expect(statementDescriptorSuffix('商店')).toBeUndefined();
+    expect(statementDescriptorSuffix('2024')).toBeUndefined();
+    expect(statementDescriptorSuffix(undefined)).toBeUndefined();
+  });
+
   it('createIntent (no vault) posts to /v1/payment_intents and returns a client_secret ClientHandle', async () => {
     const fetchFn = vi.fn(async () => new Response(JSON.stringify({ id: 'pi_1', client_secret: 'pi_1_secret_x' }), { status: 200 }));
     const adapter = new StripeProviderAdapter({ apiKey: 'sk_test', fetchFn });

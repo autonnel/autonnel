@@ -8,8 +8,14 @@ import type {
   PluginConversion,
   PluginJobHandler,
   PluginRuntime,
+  PluginAuditActionDef,
   PluginSettingsPanel,
+  PluginAgentTool,
+  PluginAgentGuide,
   PluginCron,
+  OrderFact,
+  StorefrontGuard,
+  CheckoutGuard,
 } from './types';
 
 export interface ConversionSubscriber {
@@ -27,12 +33,33 @@ export interface PluginCronEntry {
   cron: PluginCron;
 }
 
+export interface OrderFactsEntry {
+  pluginName: string;
+  orderFacts: (runtime: PluginRuntime, order: { saleRef: string; paymentProvider: string | null }) => Promise<OrderFact[]>;
+}
+
+export interface StorefrontGuardEntry {
+  pluginName: string;
+  handle: StorefrontGuard;
+}
+
+export interface CheckoutGuardEntry {
+  pluginName: string;
+  handle: CheckoutGuard;
+}
+
 export interface PluginRuntimeParts {
+  checkoutGuards: CheckoutGuardEntry[];
+  storefrontGuards: StorefrontGuardEntry[];
   conversionSubscribers: ConversionSubscriber[];
   jobHandlers: Record<string, PluginJobHandlerEntry>;
   settingsPanels: PluginSettingsPanel[];
   crons: PluginCronEntry[];
+  orderFacts: OrderFactsEntry[];
+  agentTools: Array<{ pluginName: string; tool: PluginAgentTool }>;
+  agentGuides: Array<{ pluginName: string; guide: PluginAgentGuide }>;
   models: Record<string, string[]>;
+  auditActions: Record<string, Record<string, PluginAuditActionDef>>;
 }
 import { DEFAULT_POLICY_HOOKS } from '@/lib/hooks/policy/defaults';
 
@@ -43,11 +70,15 @@ interface PluginRegistryState {
   activeSingleSlots: Partial<Record<SingleValueSlotId, ComponentRef>>;
   activeMenuAppend: MenuItem[];
   activeSidebarSystemAppend: MenuItem[];
+  activeSidebarWorkspaceAppend: MenuItem[];
+  activeAnalyticsTabsAppend: MenuItem[];
   activeNavHidden: string[];
   runtimeParts: PluginRuntimeParts;
+  publicPluginPrefixes: string[];
+  publicPluginPaths: string[];
 }
 
-const EMPTY_RUNTIME_PARTS: PluginRuntimeParts = { conversionSubscribers: [], jobHandlers: {}, settingsPanels: [], crons: [], models: {} };
+const EMPTY_RUNTIME_PARTS: PluginRuntimeParts = { checkoutGuards: [], storefrontGuards: [], conversionSubscribers: [], jobHandlers: {}, settingsPanels: [], crons: [], orderFacts: [], agentTools: [], agentGuides: [], models: {}, auditActions: {} };
 
 const STATE_KEY = Symbol.for('autonnel.plugins.registry.state');
 
@@ -62,8 +93,12 @@ function getState(): PluginRegistryState {
       activeSingleSlots: {},
       activeMenuAppend: [],
       activeSidebarSystemAppend: [],
+      activeSidebarWorkspaceAppend: [],
+      activeAnalyticsTabsAppend: [],
       activeNavHidden: [],
       runtimeParts: EMPTY_RUNTIME_PARTS,
+      publicPluginPrefixes: [],
+      publicPluginPaths: [],
     };
     g[STATE_KEY] = state;
   }
@@ -109,6 +144,8 @@ export interface ActiveUiSlots {
   single: Partial<Record<SingleValueSlotId, ComponentRef>>;
   menuAppend: MenuItem[];
   sidebarSystemAppend: MenuItem[];
+  sidebarWorkspaceAppend: MenuItem[];
+  analyticsTabsAppend: MenuItem[];
   navHidden: string[];
 }
 
@@ -117,6 +154,8 @@ export function setActiveUiSlots(parts: ActiveUiSlots): void {
   state.activeSingleSlots = parts.single;
   state.activeMenuAppend = parts.menuAppend;
   state.activeSidebarSystemAppend = parts.sidebarSystemAppend;
+  state.activeSidebarWorkspaceAppend = parts.sidebarWorkspaceAppend;
+  state.activeAnalyticsTabsAppend = parts.analyticsTabsAppend;
   state.activeNavHidden = parts.navHidden;
 }
 
@@ -127,11 +166,29 @@ export function getUiSlot(id: SingleValueSlotId): ComponentRef | undefined {
 export function getUiSlotList(id: ListSlotId): MenuItem[] {
   if (id === 'settings.menu.append') return getState().activeMenuAppend;
   if (id === 'sidebar.system.append') return getState().activeSidebarSystemAppend;
+  if (id === 'sidebar.workspace.append') return getState().activeSidebarWorkspaceAppend;
+  if (id === 'analytics.tabs.append') return getState().activeAnalyticsTabsAppend;
   return [];
 }
 
 export function getSidebarSystemAppend(): MenuItem[] {
   return getState().activeSidebarSystemAppend;
+}
+
+export function getSidebarWorkspaceAppend(): MenuItem[] {
+  return getState().activeSidebarWorkspaceAppend;
+}
+
+export function getAnalyticsTabsAppend(): MenuItem[] {
+  return getState().activeAnalyticsTabsAppend;
+}
+
+export function getCheckoutGuards(): CheckoutGuardEntry[] {
+  return getState().runtimeParts.checkoutGuards;
+}
+
+export function getStorefrontGuards(): StorefrontGuardEntry[] {
+  return getState().runtimeParts.storefrontGuards;
 }
 
 export function getNavHidden(): string[] {
@@ -154,8 +211,30 @@ export function getPluginCrons(): PluginCronEntry[] {
   return getState().runtimeParts.crons;
 }
 
+export function getPluginOrderFacts(): OrderFactsEntry[] {
+  return getState().runtimeParts.orderFacts;
+}
+
+export function getPluginAgentTools(): Array<{ pluginName: string; tool: PluginAgentTool }> {
+  return getState().runtimeParts.agentTools;
+}
+
+export function getPluginAgentGuides(): Array<{ pluginName: string; guide: PluginAgentGuide }> {
+  return getState().runtimeParts.agentGuides;
+}
+
 export function getPluginModels(pluginName: string): string[] {
   return getState().runtimeParts.models[pluginName] ?? [];
+}
+
+export function getPluginAuditActions(pluginName: string): Record<string, PluginAuditActionDef> {
+  return getState().runtimeParts.auditActions[pluginName] ?? {};
+}
+
+export function listPluginAuditActions(): Array<PluginAuditActionDef & { action: string; pluginName: string; event: string }> {
+  return Object.entries(getState().runtimeParts.auditActions).flatMap(([pluginName, actions]) =>
+    Object.entries(actions).map(([event, def]) => ({ action: `plugin.${pluginName}.${event}`, pluginName, event, ...def })),
+  );
 }
 
 export function getPluginSettingsPanels(): PluginSettingsPanel[] {
@@ -172,6 +251,26 @@ export function resetUiAndPolicyRegistry(): void {
   state.activeSingleSlots = {};
   state.activeMenuAppend = [];
   state.activeSidebarSystemAppend = [];
+  state.activeSidebarWorkspaceAppend = [];
+  state.activeAnalyticsTabsAppend = [];
   state.activeNavHidden = [];
   state.runtimeParts = EMPTY_RUNTIME_PARTS;
+  state.publicPluginPrefixes = [];
+  state.publicPluginPaths = [];
+}
+
+export function setPublicPluginPrefixes(prefixes: string[]): void {
+  getState().publicPluginPrefixes = prefixes;
+}
+
+export function setPublicPluginPaths(paths: string[]): void {
+  getState().publicPluginPaths = paths;
+}
+
+export function getPublicPluginPaths(): string[] {
+  return getState().publicPluginPaths;
+}
+
+export function getPublicPluginPrefixes(): string[] {
+  return getState().publicPluginPrefixes;
 }

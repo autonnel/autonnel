@@ -29,13 +29,23 @@ export function makeSafeFunnelPublisher(db: PrismaClient) {
 
 // Funnels saved before snapshots existed (or edited outside the composing service) have no
 // publication; checkout publishes the live funnel that owns the step the first time it is hit.
-export async function publishFunnelForStep(db: PrismaClient, slug: string): Promise<boolean> {
-  const page = await db.page.findFirst({ where: { slug }, select: { id: true } });
+// Only steps whose page is attached to the request host's domain count, since slugs are per domain.
+export async function publishFunnelForStep(db: PrismaClient, slug: string, domainId: string): Promise<boolean> {
+  const page = await db.pageDomain.findFirst({ where: { domainId, slug }, select: { pageId: true } });
   const funnels = await db.funnel.findMany({ select: { id: true, steps: true }, orderBy: { updatedAt: 'desc' } });
-  const owner = funnels.find((f) => {
+  const candidates = funnels.flatMap((f) => {
     const steps = Array.isArray(f.steps) ? (f.steps as Steps) : [];
-    return steps.some((s) => s?.stepSlug === slug || (page && s?.pageId === page.id));
+    return steps
+      .filter((s) => s?.pageId && (s.stepSlug === slug || s.pageId === page?.pageId))
+      .map((s) => ({ funnel: f, pageId: s.pageId }));
   });
+  if (candidates.length === 0) return false;
+  const attached = await db.pageDomain.findMany({
+    where: { domainId, pageId: { in: [...new Set(candidates.map((c) => c.pageId))] } },
+    select: { pageId: true },
+  });
+  const onDomain = new Set(attached.map((a) => a.pageId));
+  const owner = candidates.find((c) => onDomain.has(c.pageId))?.funnel;
   if (!owner) return false;
   return (await makeService(db).publish({ id: owner.id, steps: owner.steps as Steps })) !== null;
 }

@@ -1,0 +1,19 @@
+---
+import { payPalSdkBaseParams, payPalSdkCurrency, payPalSdkUrl, type PayPalSdkSettings } from './paypal-sdk-url';
+
+interface Props {
+  pageType: string;
+  paypal: PayPalSdkSettings | null;
+}
+
+const { pageType, paypal } = Astro.props;
+const shouldRender = (pageType === 'CHECKOUT' || pageType === 'UPSELL') && !!paypal?.clientId;
+const sdkUrl = shouldRender && paypal ? payPalSdkUrl(payPalSdkBaseParams(paypal), payPalSdkCurrency(paypal)) : '';
+---
+
+{shouldRender && (
+  <>
+    <link rel="preconnect" href="https://www.paypal.com" />
+    <link rel="preload" as="script" href={sdkUrl} crossorigin="anonymous" />
+  </>
+)}

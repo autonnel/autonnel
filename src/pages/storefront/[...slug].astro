@@ -1,17 +1,19 @@
 ---
 import { PreviewRenderer } from '@/components/builder/PreviewRenderer';
+import { requestHost } from '@/lib/branding/domain-identity';
 import { IslandHydrator } from '@/components/builder/IslandHydrator';
 import StorefrontHead from '@/components/storefront/StorefrontHead.astro';
 import PaymentSDKLoader from '@/components/storefront/PaymentSDKLoader.astro';
+import PaymentSDKPreload from '@/components/storefront/PaymentSDKPreload.astro';
 import { resolvePageLanguage } from '@/lib/i18n/format-money';
 import { renderPuckToHtml, renderPuckToHtmlWithIslands } from '@/lib/puck-ssr';
 import {
   getStorefrontPageData,
   getTenantInfo,
   getOrderDataForThankYou,
+  countPublishedPagesOnHost,
 } from '@/lib/storefront/storefront-data.service';
 import { ownsSale } from '@/lib/storefront/sale-ownership';
-import { getTenantPrisma } from '@/modules/platform/infra/prisma-tenant-extension';
 import { appendQueryParamsToPuckCtaLinks } from '@/lib/puck/resolve-funnel-cta-links';
 import { resolveEntryExperiment } from '@/lib/storefront/experiment-routing';
 import { createLogger } from '@/lib/logger';
@@ -19,15 +21,19 @@ import HtmlEditorPageLayout from '@/layouts/HtmlEditorPageLayout.astro';
 import Tracking from '@/components/storefront/Tracking.astro';
 import DepthMarkerScroll from '@/components/storefront/DepthMarkerScroll.astro';
 import { makeAcquisitionAds } from '@/composition/make-acquisition-ads';
+import { recordStorefrontStepConversion, storefrontStepTriggers } from '@/composition/funnel-step-conversions';
 import { createAdsDepsForRequest } from '@/composition/make-ads-deps';
 import { resolvePreselectedItems } from '@/composition/storefront-preselection';
+import { resolveLiveProductsSeed } from '@/composition/shop-product-lookup';
 import { resolveStorefrontCheckoutCurrency } from '@/composition/storefront-checkout-currency';
 import { CHECKOUT_SESSION_COOKIE } from '@/composition/storefront-runtime';
 import { VARIANT_QUERY_PARAM } from '@/lib/storefront/variant-params';
+import { runStorefrontGuards } from '@/lib/storefront/run-storefront-guards';
+import { readStorefrontProbe } from '@/lib/agent/probe/storefront';
+import { AD_CLICK_ID_PARAMS, countStorefrontNotFound } from '@/lib/storefront/not-found-counter';
+import { ServerTiming } from '@/lib/storefront/server-timing';
 
 const logger = createLogger('StorefrontSSR');
-
-const AD_CLICK_PARAMS = ['fbclid', 'gclid', 'gbraid', 'wbraid', 'ttclid', 'msclkid'];
 
 const { slug } = Astro.params;
 const pageSlug = slug || '';
@@ -42,19 +48,24 @@ const depthMarker = depthMarkerRaw !== null && /^\d{1,3}$/.test(depthMarkerRaw)
   ? Math.min(100, Number(depthMarkerRaw))
   : null;
 
-const pageData = await getStorefrontPageData(pageSlug, funnelIdFromQuery);
+const timing = new ServerTiming();
+// A verified agent probe sees exactly what one side of the guards sees, and leaves no trace:
+// no visitor cookie, attribution, experiment assignment, step postbacks or behaviour tracking.
+const probe = await readStorefrontProbe(Astro.request, url);
+const noTrack = depthMarker !== null || probe !== null;
+const storefrontHost = requestHost(Astro.request);
+let pageData = await getStorefrontPageData(storefrontHost, pageSlug, funnelIdFromQuery);
+timing.mark('data');
 
 if (!pageData) {
-  const tenant = await getTenantInfo();
+  const tenant = await getTenantInfo(storefrontHost);
   if (!tenant) {
     return Astro.rewrite(`/_errors/storefront-not-found?slug=${encodeURIComponent(pageSlug)}`);
   }
-  const publishedCount = await getTenantPrisma().page.count({
-    where: { status: 'PUBLISHED' },
-  });
-  if (publishedCount === 0) {
+  if ((await countPublishedPagesOnHost(storefrontHost)) === 0) {
     return Astro.rewrite('/_errors/coming-soon');
   }
+  countStorefrontNotFound(Astro.locals, { request: Astro.request, url, host: storefrontHost, untracked: noTrack });
   return Astro.rewrite(`/_errors/storefront-not-found?slug=${encodeURIComponent(pageSlug)}`);
 }
 
@@ -82,7 +93,7 @@ const effectiveTrackingId = anidFromUrl || anidFromCookie || serverGeneratedAnid
 // Skipped on a ?_ad= deep link: that view is an operator inspecting their own
 // page, and looking must not mint an identity that then follows them into
 // real storefront traffic.
-if (effectiveTrackingId && depthMarker === null) {
+if (effectiveTrackingId && !noTrack) {
   Astro.cookies.set('anid', effectiveTrackingId, {
     path: '/',
     httpOnly: false,
@@ -90,6 +101,24 @@ if (effectiveTrackingId && depthMarker === null) {
     maxAge: 60 * 60 * 24 * 365,
   });
 }
+
+const isPreviewRequest =
+  depthMarker !== null || url.searchParams.get('check') === '1' || url.searchParams.get('draft') === 'true';
+const guardOutcome = await runStorefrontGuards({
+  request: Astro.request,
+  url,
+  pageData,
+  pageSlug,
+  funnelIdFromQuery,
+  trackingId: effectiveTrackingId,
+  isPreview: isPreviewRequest,
+  probe,
+  locals: Astro.locals,
+});
+timing.mark('guard');
+if (guardOutcome.kind === 'response') return guardOutcome.response;
+const guardSwapped = guardOutcome.kind === 'page';
+if (guardOutcome.kind === 'page') pageData = guardOutcome.pageData;
 
 // First-touch ad attribution: store click identifiers + cookies keyed by the visitor anid so a
 // later checkout can bridge them onto the sale and the server-side CAPI postback carries them.
@@ -99,8 +128,8 @@ if (effectiveTrackingId && depthMarker === null) {
 const fbpCookie = Astro.cookies.get('_fbp')?.value;
 const gaCookie = Astro.cookies.get('_ga')?.value;
 const hasClickSignal =
-  AD_CLICK_PARAMS.some((p) => url.searchParams.has(p)) || !!fbpCookie || !!gaCookie;
-if (effectiveTrackingId && hasClickSignal && depthMarker === null) {
+  AD_CLICK_ID_PARAMS.some((p) => url.searchParams.has(p)) || !!fbpCookie || !!gaCookie;
+if (effectiveTrackingId && hasClickSignal && !noTrack) {
   try {
     const ads = await makeAcquisitionAds(await createAdsDepsForRequest(Astro.locals));
     const existing = await ads.attributionStore.get(`attr:${effectiveTrackingId}`);
@@ -120,14 +149,17 @@ if (effectiveTrackingId && hasClickSignal && depthMarker === null) {
   }
 }
 
+timing.mark('attr');
+
 // Experiment entry-split: only on the funnel entry page (stepIndex 0). `_ab` is the loop guard
 // so the redirected request renders normally instead of redirecting again.
 // Same ?_ad= exemption as the two blocks above, for two reasons: the split would
 // persist an assignment against a throwaway trackingId, and its redirect would
 // open a variant instead of the page whose depth the operator clicked.
-if (pageData.funnelId && pageData.stepIndex === 0 && !url.searchParams.has('_ab') && depthMarker === null) {
+if (pageData.funnelId && pageData.stepIndex === 0 && !url.searchParams.has('_ab') && !noTrack && !guardSwapped) {
   const assignment = await resolveEntryExperiment({
     funnelId: pageData.funnelId,
+    host: storefrontHost,
     currentPageId: pageData.page.id,
     currentPageSlug: pageSlug,
     trackingId: effectiveTrackingId,
@@ -179,6 +211,7 @@ if (pageData.funnelId && pageData.stepIndex === 0 && !url.searchParams.has('_ab'
   }
 }
 
+timing.mark('exp');
 Astro.response.headers.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
 
 const isHtmlEditor = pageData.page.editorType === 'HTML';
@@ -220,7 +253,24 @@ const {
   googleMapsApiKey,
 } = pageData;
 
-const faviconData = tenant.favicon || null;
+// Opt-in PageView / CheckoutView postbacks, once per visitor per page (the event id pins it).
+// Never throws; awaited together with the commerce lookups below.
+const stepConversions = effectiveTrackingId && !isPreviewRequest && probe === null
+  ? Promise.all(storefrontStepTriggers(page.type).map((trigger) =>
+      recordStorefrontStepConversion(Astro.locals, {
+        trigger,
+        sessionId: effectiveTrackingId,
+        funnelId: funnelId ?? '',
+        eventTimeMs: Date.now(),
+        sourceUrl: `https://${storefrontHost}/${pageSlug}`,
+        consentLevel: 'UNKNOWN',
+        eventIdOverride: `${trigger}:${effectiveTrackingId}:${page.id}`,
+      }),
+    ))
+  : Promise.resolve();
+
+const faviconUrl = tenant.faviconUrl;
+const siblingHosts = pageData.siblingHosts;
 
 const orderId = page.type === 'THANKYOU' ? url.searchParams.get('orderId') : null;
 // The order itself still renders for anyone holding the link, but buyer contact requires the
@@ -233,22 +283,32 @@ const ssrOrderData = orderId
 const needsClientJs = page.type === 'CHECKOUT' || page.type === 'UPSELL';
 
 // Never throws; the response is no-store, so a buyer's preselection cannot be served to another URL.
-const preselectedItems = page.type === 'CHECKOUT' && !isHtmlEditor
-  ? await resolvePreselectedItems(
+const preselectedItemsPromise = page.type === 'CHECKOUT' && !isHtmlEditor
+  ? resolvePreselectedItems(
       url.searchParams.get(VARIANT_QUERY_PARAM),
       undefined,
       resolvedPuckData?.root?.props?.currency,
     )
-  : null;
+  : Promise.resolve(null);
 
-const checkoutCurrency = needsClientJs && !isHtmlEditor
-  ? await resolveStorefrontCheckoutCurrency({
+const checkoutCurrencyPromise = needsClientJs && !isHtmlEditor
+  ? resolveStorefrontCheckoutCurrency({
       pageType: page.type,
       pageCurrency: resolvedPuckData?.root?.props?.currency,
       sessionCookie: Astro.cookies.get(CHECKOUT_SESSION_COOKIE)?.value ?? null,
       locals: Astro.locals,
     })
-  : null;
+  : Promise.resolve(null);
+
+// Same no-store reasoning: live prices are looked up per request, never cached into the HTML.
+const [preselectedItems, checkoutCurrency, liveProducts] = await Promise.all([
+  preselectedItemsPromise,
+  checkoutCurrencyPromise,
+  checkoutCurrencyPromise.then((currency) => resolveLiveProductsSeed(resolvedPuckData, currency)),
+  stepConversions,
+]);
+
+timing.mark('commerce');
 
 const ctaQueryParams: Record<string, string> = {};
 if (funnelId) ctaQueryParams.funnelId = funnelId;
@@ -266,12 +326,15 @@ let staticPuckHtml = '';
 if (!isHtmlEditor && ssrPuckData) {
   try {
     staticPuckHtml = needsClientJs
-      ? renderPuckToHtmlWithIslands(ssrPuckData, ssrOrderData || undefined)
-      : renderPuckToHtml(ssrPuckData, ssrOrderData || undefined);
+      ? renderPuckToHtmlWithIslands(ssrPuckData, ssrOrderData || undefined, { liveProducts, metadata: { pageId: page.id } })
+      : renderPuckToHtml(ssrPuckData, ssrOrderData || undefined, { pageId: page.id });
   } catch (err) {
     logger.error('SSR puck render failed, falling back to client render', { error: err });
   }
 }
+
+timing.mark('render');
+Astro.response.headers.set('Server-Timing', timing.header());
 
 const tenantName = tenant.name ?? '';
 
@@ -295,7 +358,7 @@ const bodyEndScriptsHtml = isHtmlEditor
     pageTitle={pageTitle}
     pageDescription={pageDescription}
     ogImage={meta?.ogImage}
-    favicon={faviconData}
+    faviconUrl={faviconUrl}
     rawHtmlContent={page.htmlContent || ''}
     pageCssContent={pageData.pageCssContent}
     pageHeadContent={pageHeadContent}
@@ -308,8 +371,9 @@ const bodyEndScriptsHtml = isHtmlEditor
     stepIndex={stepIndex}
     funnelCtaUrl={funnelCtaUrl}
     ssrUrlParams={htmlUrlParams}
+    siblingHosts={siblingHosts}
     serverGeneratedAnid={serverGeneratedAnid}
-    noTrack={depthMarker !== null}
+    noTrack={noTrack}
     depthMarker={depthMarker}
   />
 ) : (
@@ -321,8 +385,9 @@ const bodyEndScriptsHtml = isHtmlEditor
       meta={meta}
       pageHeadContent={pageHeadContent}
       headScripts={[...headScripts, ...funnelHeadScripts]}
-      favicon={faviconData}
+      faviconUrl={faviconUrl}
     />
+    <PaymentSDKPreload pageType={page.type} paypal={paymentConfig.paypal} />
   </head>
   <body>
     {bodyStartScripts.map(script => <Fragment set:html={script.content} />)}
@@ -336,7 +401,8 @@ const bodyEndScriptsHtml = isHtmlEditor
       stepIndexValue: stepIndex,
       tenantNameValue: tenantName,
       serverAnid: serverGeneratedAnid,
-      noTrackValue: depthMarker !== null,
+      noTrackValue: noTrack,
+      siblingHostsValue: siblingHosts,
     }}>
       window.__AUTONNEL_TENANT_ID__ = tenantId;
       window.__AUTONNEL_API_BASE__ = '';
@@ -346,6 +412,7 @@ const bodyEndScriptsHtml = isHtmlEditor
       window.__AUTONNEL_STEP_INDEX__ = stepIndexValue || 0;
       window.__AUTONNEL_TENANT_NAME__ = tenantNameValue;
       window.__AUTONNEL_NO_TRACK__ = noTrackValue;
+      window.__AUTONNEL_SIBLING_HOSTS__ = siblingHostsValue;
       if (serverAnid) {
         window.__AUTONNEL_SERVER_ANID__ = serverAnid;
       }
@@ -368,10 +435,12 @@ const bodyEndScriptsHtml = isHtmlEditor
       stepIndexValue: stepIndex,
       preselectedItemsValue: preselectedItems,
       checkoutCurrencyValue: checkoutCurrency,
+      liveProductsValue: liveProducts,
     }}>
       window.__AUTONNEL_PRODUCTS__ = [];
       window.__AUTONNEL_PRESELECTED_ITEMS__ = preselectedItemsValue;
       if (checkoutCurrencyValue) window.__AUTONNEL_CHECKOUT_CURRENCY__ = checkoutCurrencyValue;
+      window.__AUTONNEL_LIVE_PRODUCTS__ = liveProductsValue;
       window.__AUTONNEL_PAGE_TYPE__ = pageType;
       window.__AUTONNEL_PAGE_SLUG__ = pageSlugValue;
       window.__CHECKOUT_STATE__ = { customerInfo: null, shippingAddress: null, currentOrderId: null };
@@ -409,7 +478,7 @@ const bodyEndScriptsHtml = isHtmlEditor
       <IslandHydrator client:only="react" />
     )}
     {!staticPuckHtml && resolvedPuckData && (
-      <PreviewRenderer client:only="react" data={resolvedPuckData} />
+      <PreviewRenderer client:only="react" data={resolvedPuckData} pageId={page.id} />
     )}
     {!staticPuckHtml && !resolvedPuckData && (
       <div style="padding: 40px; text-align: center;">

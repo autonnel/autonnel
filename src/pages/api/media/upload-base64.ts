@@ -1,5 +1,5 @@
 import type { APIRoute } from 'astro';
-import { requireFeature } from '@/modules/identity/published/principal';
+import { featureDenial } from '@/lib/api/feature-denial';
 import { makeAiMediaUpload } from '@/composition/make-ai-media-deps';
 import { StorageNotConfiguredError } from '@/lib/s3';
 import { createLogger } from '@/lib/logger';
@@ -17,7 +17,8 @@ function decode(dataUrl: string): { bytes: Uint8Array; contentType: string } | n
 }
 
 export const POST: APIRoute = async (ctx) => {
-  requireFeature('SETTINGS_LLM');
+  const denied = featureDenial('SETTINGS_LLM');
+  if (denied) return denied;
   const body = (await ctx.request.json()) as UploadBody;
   if (!body.images?.length) return new Response(JSON.stringify({ error: 'images required' }), { status: 400 });
   if (body.images.length > 10) return new Response(JSON.stringify({ error: 'too_many' }), { status: 400 });

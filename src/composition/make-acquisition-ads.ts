@@ -1,7 +1,10 @@
 import { createLogger } from '@/lib/logger';
+import { getBasePrisma } from '@/lib/db';
+import { getCurrentTenantId } from '@/lib/tenant/context';
 import { registerJobHandler } from './make-platform';
 import { getAdsOAuthApp, canonicalAdsPlatform, type AdsAppPlatform } from '@/lib/config/ads-apps';
 import { WorkersTokenCipher } from '@/modules/acquisition-ads/infra/crypto/workers-token-cipher';
+import { tokenCipherKeyBytes } from '@/modules/acquisition-ads/infra/crypto/token-cipher-key';
 import { RecordConversionService } from '@/modules/acquisition-ads/application/record-conversion.service';
 import { DispatchPostbackService } from '@/modules/acquisition-ads/application/dispatch-postback.service';
 import { CaptureAttributionService } from '@/modules/acquisition-ads/application/capture-attribution.service';
@@ -11,6 +14,7 @@ import { CreateTokenConnectionService } from '@/modules/acquisition-ads/applicat
 import { UpdateTokenConnectionService } from '@/modules/acquisition-ads/application/update-token-connection.service';
 import { RetrySweepService } from '@/modules/acquisition-ads/application/retry-sweep.service';
 import { ConfigureEventMappingService } from '@/modules/acquisition-ads/application/configure-event-mapping.service';
+import { RediscoverAdAccountsService } from '@/modules/acquisition-ads/application/rediscover-ad-accounts.service';
 import { RefreshConnectionTokensService } from '@/modules/acquisition-ads/application/refresh-connection-tokens.service';
 import { SyncAdInsightsService, type SyncableConnection } from '@/modules/acquisition-ads/application/sync-ad-insights.service';
 import { AssignAdFunnelService } from '@/modules/acquisition-ads/application/assign-ad-funnel.service';
@@ -22,12 +26,18 @@ import { PrismaFunnelBindingRepo } from '@/modules/acquisition-ads/infra/prisma/
 import { PrismaAdCreativeRepository } from '@/modules/acquisition-ads/infra/prisma/creative.repository';
 import { PrismaAdDailyMetricRepository } from '@/modules/acquisition-ads/infra/prisma/daily-metric.repository';
 import { PrismaAdSyncRunRepository } from '@/modules/acquisition-ads/infra/prisma/sync-run.repository';
+import {
+  PrismaAdCountryMetricRepository,
+  PrismaAdHourlyMetricRepository,
+  type BatchTransaction,
+} from '@/modules/acquisition-ads/infra/prisma/breakdown-metric.repository';
 import { MetaOAuthAdapter } from '@/modules/acquisition-ads/infra/platforms/meta/oauth.adapter';
 import { GoogleOAuthAdapter } from '@/modules/acquisition-ads/infra/platforms/google/oauth.adapter';
 import { TikTokOAuthAdapter } from '@/modules/acquisition-ads/infra/platforms/tiktok/oauth.adapter';
 import { MetaConversionApiAdapter } from '@/modules/acquisition-ads/infra/platforms/meta/conversion-api.adapter';
 import { GoogleConversionApiAdapter } from '@/modules/acquisition-ads/infra/platforms/google/conversion-api.adapter';
 import { TikTokConversionApiAdapter } from '@/modules/acquisition-ads/infra/platforms/tiktok/conversion-api.adapter';
+import { BingConversionApiAdapter } from '@/modules/acquisition-ads/infra/platforms/bing/conversion-api.adapter';
 import { MetaInsightsAdapter } from '@/modules/acquisition-ads/infra/platforms/meta/insights.adapter';
 import { GoogleAdsInsightsAdapter } from '@/modules/acquisition-ads/infra/platforms/google/insights.adapter';
 import { TikTokInsightsAdapter } from '@/modules/acquisition-ads/infra/platforms/tiktok/insights.adapter';
@@ -35,17 +45,24 @@ import { MetaAccountDiscoveryAdapter } from '@/modules/acquisition-ads/infra/pla
 import { GoogleAccountDiscoveryAdapter } from '@/modules/acquisition-ads/infra/platforms/google/discovery.adapter';
 import { TikTokAccountDiscoveryAdapter } from '@/modules/acquisition-ads/infra/platforms/tiktok/discovery.adapter';
 import type { AdInsightsPort, AdInsightsFetchInput, AdAccountDiscoveryPort } from '@/modules/acquisition-ads/application/ports/outbound';
+import { loadAttributionPages } from '@/modules/acquisition-ads/infra/prisma/attribution-pages';
+import type { PageRef } from '@/modules/acquisition-ads/domain/services/url-attribution';
 
 const logger = createLogger('AcquisitionAds');
 
-// Connections/UI store provider aliases ('FACEBOOK', 'GOOGLE_ADS') while the platform adapters key
-// on 'META'/'GOOGLE'/'TIKTOK'; normalize so a Facebook/Google connection reaches the right adapter
-// instead of silently falling through to TikTok.
-function canonicalPlatform(platform: string): 'META' | 'GOOGLE' | 'TIKTOK' {
+// Connections/UI store provider aliases ('FACEBOOK', 'GOOGLE_ADS', 'BING_ADS') while the platform
+// adapters key on 'META'/'GOOGLE'/'TIKTOK'/'BING'; normalize so each connection reaches its own
+// adapter instead of silently falling through to TikTok.
+function canonicalPlatform(platform: string): 'META' | 'GOOGLE' | 'TIKTOK' | 'BING' {
   const p = platform.toUpperCase();
   if (p === 'META' || p === 'FACEBOOK') return 'META';
   if (p === 'GOOGLE' || p === 'GOOGLE_ADS') return 'GOOGLE';
+  if (p === 'BING' || p === 'BING_ADS') return 'BING';
   return 'TIKTOK';
+}
+
+function bingHasNoOAuth(): never {
+  throw new Error('Bing Ads supports token-mode conversions only; there is no OAuth flow');
 }
 
 // YYYY-MM-DD "today" in the given IANA zone. Only place in Node allowed to do timezone math:
@@ -69,6 +86,8 @@ export interface AdsDeps {
     funnelAdConnection: any;
     adCreative: any;
     adDailyMetric: any;
+    adHourlyMetric: any;
+    adDailyCountryMetric: any;
     adSyncRun: any;
     page: any;
     funnel: any;
@@ -77,6 +96,8 @@ export interface AdsDeps {
   jobQueue: { enqueue(job: { kind: string; idempotencyKey: string; payload: unknown; coalesce?: boolean }): Promise<void> };
   events: { publish(e: { type: string; payload: unknown }): Promise<void> };
   newId: () => string;
+  // Batch transaction on the tenant client, so a breakdown's delete and insert commit together.
+  transaction?: BatchTransaction;
   // Async because the state is HMAC-signed (Web Crypto) and its single-use nonce is stored in
   // and consumed from the cache.
   decodeState: (state: string) => Promise<{ platform: string; externalAccountId: string }>;
@@ -84,13 +105,33 @@ export interface AdsDeps {
   clientIdFor: (platform: string) => Promise<string>;
 }
 
+const LANDING_LOOKBACK_DAYS = 90;
+
+// For each ad_id seen in landing URLs, the funnel holding the most distinct visitors; ties go to
+// the lowest funnel id so repeated syncs agree.
+async function queryLandingFunnelsByAdId(tenantId: string): Promise<Map<string, string>> {
+  const rows = await getBasePrisma().$queryRawUnsafe<Array<{ adId: string; funnelId: string }>>(
+    `SELECT DISTINCT ON (l."adId") l."adId", l."funnelId"
+       FROM (
+         SELECT substring(e."url" from '[?&]ad_id=([^&#]+)') AS "adId", e."funnelId",
+                COUNT(DISTINCT e."visitorId") AS "visitors"
+           FROM "user_activity_events" e
+           JOIN "funnels" f ON f."id" = e."funnelId" AND f."tenantId" = e."tenantId"
+          WHERE e."tenantId" = $1 AND e."kind" = 'page_view'
+            AND e."occurredAt" >= now() - make_interval(days => $2)
+            AND e."url" ~ '[?&]ad_id=[^&#{]'
+          GROUP BY 1, 2
+       ) l
+      ORDER BY l."adId", l."visitors" DESC, l."funnelId"`,
+    tenantId,
+    LANDING_LOOKBACK_DAYS,
+  );
+  return new Map(rows.map((r) => [String(r.adId), String(r.funnelId)]));
+}
+
 export async function makeAcquisitionAds(deps: AdsDeps) {
   const rawKeyHex = (await deps.config.getConfig('ads.token_cipher.key', process.env.ADS_TOKEN_CIPHER_KEY)) ?? '';
-  const rawKeyHexStripped = rawKeyHex.replace(/\s/g, '');
-  const bytes = rawKeyHexStripped.length >= 64
-    ? Uint8Array.from(rawKeyHexStripped.match(/.{1,2}/g)?.map((h) => parseInt(h, 16)) ?? new Array(32).fill(0))
-    : new Uint8Array(32);
-  const tokenCipher = await WorkersTokenCipher.fromRawKey(bytes);
+  const tokenCipher = await WorkersTokenCipher.fromRawKey(tokenCipherKeyBytes(rawKeyHex));
 
   const connectionRepo = new PrismaConnectionRepository(
     deps.prisma.adAccountConnection,
@@ -103,6 +144,8 @@ export async function makeAcquisitionAds(deps: AdsDeps) {
   const creativeRepo = new PrismaAdCreativeRepository(deps.prisma.adCreative, deps.newId);
   const metricRepo = new PrismaAdDailyMetricRepository(deps.prisma.adDailyMetric, deps.newId);
   const syncRunRepo = new PrismaAdSyncRunRepository(deps.prisma.adSyncRun, deps.newId);
+  const hourlyRepo = new PrismaAdHourlyMetricRepository(deps.prisma.adHourlyMetric, deps.newId, deps.transaction);
+  const countryRepo = new PrismaAdCountryMetricRepository(deps.prisma.adDailyCountryMetric, deps.newId, deps.transaction);
 
   // Prefetched once per composition: StartAdConnectionService/CompleteAdConnectionService/
   // RefreshConnectionTokensService all call oauthFor(platform) synchronously, so credentials
@@ -118,6 +161,7 @@ export async function makeAcquisitionAds(deps: AdsDeps) {
     const p = canonicalPlatform(platform);
     if (p === 'META') return new MetaOAuthAdapter(creds);
     if (p === 'GOOGLE') return new GoogleOAuthAdapter(creds);
+    if (p === 'BING') return bingHasNoOAuth();
     return new TikTokOAuthAdapter(creds);
   };
 
@@ -147,6 +191,8 @@ export async function makeAcquisitionAds(deps: AdsDeps) {
         }
         return result;
       },
+      fetchHourlyInsights: (input: AdInsightsFetchInput) => resolve(input.externalAccountId).fetchHourlyInsights(input),
+      fetchCountryInsights: (input: AdInsightsFetchInput) => resolve(input.externalAccountId).fetchCountryInsights(input),
     };
   }
 
@@ -155,12 +201,12 @@ export async function makeAcquisitionAds(deps: AdsDeps) {
     if (p === 'META') return new MetaInsightsAdapter();
     if (p === 'GOOGLE') return new GoogleAdsInsightsAdapter();
     if (p === 'TIKTOK') return makeTikTokInsightsPort();
-    // Bing has OAuth and conversions but no insights adapter.
+    // Bing is token-mode conversions only: no insights adapter.
     return null;
   };
 
   const listConnections = async (): Promise<SyncableConnection[]> => {
-    const rows = await deps.prisma.adAccountConnection.findMany();
+    const rows = await deps.prisma.adAccountConnection.findMany({ where: { credentialKind: 'OAUTH' } });
     for (const r of rows) {
       if (r.platform === 'TIKTOK') tiktokCurrencyByAccount.set(r.externalAccountId, r.reportingCurrency ?? null);
     }
@@ -182,11 +228,15 @@ export async function makeAcquisitionAds(deps: AdsDeps) {
     return { accessToken };
   };
 
-  const loadPages = async (): Promise<Array<{ id: string; slug: string }>> =>
-    deps.prisma.page.findMany({ select: { id: true, slug: true } });
+  const loadPages = (): Promise<PageRef[]> => loadAttributionPages(deps.prisma as never);
 
   const loadFunnels = async (): Promise<Array<{ id: string; steps: unknown }>> =>
     deps.prisma.funnel.findMany({ select: { id: true, steps: true } });
+
+  // Built once per composition (one sync sweep) and shared by every connection in it.
+  let landingFunnels: Promise<Map<string, string>> | null = null;
+  const loadLandingFunnels = (): Promise<Map<string, string>> =>
+    (landingFunnels ??= queryLandingFunnelsByAdId(getCurrentTenantId()));
 
   const saveAccountTimezone = async (connectionId: string, timezone: string): Promise<void> => {
     await deps.prisma.adAccountConnection.update({ where: { id: connectionId }, data: { reportingTimezone: timezone } });
@@ -199,12 +249,15 @@ export async function makeAcquisitionAds(deps: AdsDeps) {
   const syncInsights = new SyncAdInsightsService({
     creativeRepo,
     metricRepo,
+    hourlyRepo,
+    countryRepo,
     syncRunRepo,
     insightsFor,
     listConnections,
     accessTokenFor,
     loadPages,
     loadFunnels,
+    loadLandingFunnels,
     saveAccountTimezone,
     markSynced,
     today: todayInZone,
@@ -227,6 +280,7 @@ export async function makeAcquisitionAds(deps: AdsDeps) {
     const p = canonicalPlatform(platform);
     if (p === 'META') return new MetaAccountDiscoveryAdapter();
     if (p === 'GOOGLE') return new GoogleAccountDiscoveryAdapter(apps.get('GOOGLE')?.developerToken);
+    if (p === 'BING') return bingHasNoOAuth();
     return new TikTokAccountDiscoveryAdapter(apps.get('TIKTOK'));
   };
 
@@ -234,12 +288,14 @@ export async function makeAcquisitionAds(deps: AdsDeps) {
     const p = canonicalPlatform(platform);
     return p === 'META' ? new MetaConversionApiAdapter()
       : p === 'GOOGLE' ? new GoogleConversionApiAdapter()
+      : p === 'BING' ? new BingConversionApiAdapter()
       : new TikTokConversionApiAdapter();
   };
 
   const recordConversion = new RecordConversionService({
     mappingRepo, attributionStore, postbackRepo,
     jobQueue: deps.jobQueue, events: deps.events, newId: deps.newId,
+    funnelBindings: funnelBindingRepo, connectionRepo,
   });
 
   const captureAttribution = new CaptureAttributionService({ attributionStore });
@@ -300,10 +356,19 @@ export async function makeAcquisitionAds(deps: AdsDeps) {
     connectionRepo,
   });
 
+  const rediscoverAccounts = new RediscoverAdAccountsService({
+    accountDiscoveryFor,
+    discoveryFor,
+    tokenCipher,
+    connectionRepo,
+    newId: deps.newId,
+    logger: logger.child('rediscover'),
+  });
+
   logger.debug('acquisition-ads composition root constructed');
   return {
     recordConversion, captureAttribution, retrySweep, dispatchPostback,
-    startConnection, completeConnection, createTokenConnection, updateTokenConnection, configureMapping, refreshTokens,
+    startConnection, completeConnection, createTokenConnection, updateTokenConnection, configureMapping, refreshTokens, rediscoverAccounts,
     connectionRepo, postbackRepo, mappingRepo, attributionStore, oauthFor, funnelBindingRepo,
     syncInsights, assignAdFunnel, creativeRepo,
     // Exposed alongside oauthFor (already public for the same reason): SyncAdInsightsService

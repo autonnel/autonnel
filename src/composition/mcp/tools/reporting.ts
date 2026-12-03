@@ -4,8 +4,12 @@ import { makeOrderDashboardQuery, buildOrderFulfillmentDeps } from "@/compositio
 import { makeOrderFulfillment } from "@/composition/make-order-fulfillment";
 import { loadStatsData } from "@/composition/analytics/make-stats";
 import { convertDateRangeToUtc } from "@/lib/utils";
-import { McpRequestError } from "../tool-errors";
-import type { OrderListFilters, OrderStatusKey } from "@/modules/order-fulfillment/application/order-dashboard-read-model";
+import { McpConflictError, McpNotFoundError, McpRequestError } from "../tool-errors";
+import {
+  normalizeDomainFilter,
+  type OrderListFilters,
+  type OrderStatusKey,
+} from "@/modules/order-fulfillment/application/order-dashboard-read-model";
 import type { AnyMcpToolDefinition, McpToolContext } from "../tool-definition";
 
 const ORDER_STATUSES = [
@@ -49,7 +53,7 @@ export function reportingTools(): AnyMcpToolDefinition[] {
       name: "list_orders",
       title: "List orders",
       description:
-        "List orders including unpaid ones, with pagination. Filter by status, free-text search (order number or customer email) and a created-at date range. Amounts are converted from minor units assuming a 2-decimal currency.",
+        "List orders including unpaid ones, with pagination. Filter by status, free-text search (order number or customer email), a created-at date range and domain (the storefront host the checkout was submitted on, e.g. \"shop.example.com\"; exact, case-insensitive match) and tags (an order matches when it has any of the given tags, case-insensitive; over REST repeat ?tags= or comma-join them). Each order carries storefrontHost: the brand domain it was placed on, null when unknown (older orders fall back to the host of their entry URL for display, but only orders that recorded a host match the domain filter). Amounts are converted from minor units assuming a 2-decimal currency.",
       requiredFeature: "ORDERS",
       writeAccess: false,
       // .strict() because the read model has no funnelId filter; a silently dropped
@@ -60,6 +64,8 @@ export function reportingTools(): AnyMcpToolDefinition[] {
           search: z.string().optional(),
           startDate: z.string().optional(),
           endDate: z.string().optional(),
+          domain: z.string().optional(),
+          tags: z.array(z.string()).optional(),
           page: z.number().int().min(1).optional(),
           limit: z.number().int().min(1).optional(),
         })
@@ -70,6 +76,10 @@ export function reportingTools(): AnyMcpToolDefinition[] {
         if (input.search) filters.search = input.search;
         if (input.startDate) filters.dateFrom = input.startDate;
         if (input.endDate) filters.dateTo = input.endDate;
+        const domain = normalizeDomainFilter(input.domain);
+        if (domain) filters.domain = domain;
+        const tags = (input.tags ?? []).flatMap((t: string) => t.split(",")).map((t: string) => t.trim()).filter(Boolean);
+        if (tags.length) filters.tags = tags;
 
         const result = await makeOrderDashboardQuery(ctx.locals as Locals).list(
           filters,
@@ -87,6 +97,8 @@ export function reportingTools(): AnyMcpToolDefinition[] {
             customerEmail: o.customerEmail,
             customerName: o.customerName,
             trackingNumber: o.trackingNumber,
+            storefrontHost: o.storefrontHost,
+            tags: o.tags,
             createdAt: o.createdAt,
           })),
           pagination: {
@@ -114,14 +126,35 @@ export function reportingTools(): AnyMcpToolDefinition[] {
         // there), and PARTIALLY_REFUNDED/REFUNDED (a refund state blocks further fulfillment
         // transitions). All of those must surface as errors, not as a successful "delivered".
         if (out.state === "NOT_FOUND") {
-          throw new McpRequestError(`Order not found: ${input.orderId}`);
+          throw new McpNotFoundError(`Order not found: ${input.orderId}`);
         }
         if (!out.changed) {
-          throw new McpRequestError(
+          throw new McpConflictError(
             `Order ${input.orderId} was not marked delivered - its state is ${out.state}.`,
           );
         }
         return out;
+      },
+    },
+    {
+      name: "set_order_tags",
+      title: "Set order tags",
+      description:
+        "Replace an order's tags with the given list (send [] to clear). Tags are trimmed and deduped case-insensitively; at most 20 per order, 32 characters each, no commas. A tag that matches one already used on any order, ignoring case, is stored with that existing spelling. Returns the stored tags.",
+      requiredFeature: "ORDERS",
+      writeAccess: true,
+      inputSchema: z.object({ orderId: z.string().min(1), tags: z.array(z.string()) }).strict(),
+      async handler(input, ctx: McpToolContext) {
+        const { orderTags } = makeOrderFulfillment(buildOrderFulfillmentDeps(ctx.locals as Locals));
+        const out = await orderTags.set(input.orderId, input.tags);
+        if (out.state === "NOT_FOUND") throw new McpNotFoundError(`Order not found: ${input.orderId}`);
+        return { orderId: input.orderId, tags: out.tags };
+      },
+      async preview(input, ctx: McpToolContext) {
+        const { orderTags } = makeOrderFulfillment(buildOrderFulfillmentDeps(ctx.locals as Locals));
+        const out = await orderTags.preview(input.orderId, input.tags);
+        if (out.state === "NOT_FOUND") throw new McpNotFoundError(`Order not found: ${input.orderId}`);
+        return { changes: [{ field: "tags", before: out.before.join(", "), after: out.after.join(", ") }] };
       },
     },
     {

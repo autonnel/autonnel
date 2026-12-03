@@ -41,7 +41,7 @@ export class CompleteAdConnectionService {
 
   private async persist(platform: string, grant: OAuthTokenGrant): Promise<{ connectionIds: string[] }> {
     const cap = this.deps.oauthFor(platform).capability();
-    const accounts = await this.deps.accountDiscoveryFor(platform).listAccounts({ accessToken: grant.accessToken });
+    const accounts = await this.deps.accountDiscoveryFor(platform).listAccounts({ accessToken: grant.accessToken, accountIds: grant.accountIds });
 
     // Persisting a connection with an empty externalAccountId is worse than failing: it looks
     // connected, collides with the next real account on (tenantId, platform, externalAccountId),
@@ -72,6 +72,7 @@ export class CompleteAdConnectionService {
           accessTokenExpiresAt: new Date(Date.now() + grant.expiresInSec * 1000),
           grantedScopes: grant.grantedScopes,
           requiredConversionScopes: cap.requiredConversionScopes,
+          displayName: existing?.displayName ?? account.name,
         });
 
         const destinations = await this.deps.discoveryFor(platform).discover({

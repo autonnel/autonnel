@@ -1,7 +1,10 @@
 import {
   applyParamsToHref,
   collectPropagatedParams,
+  crossDomainParams,
+  readCrossDomainContext,
   readExtraLinkParams,
+  type CrossDomainContext,
   LINK_DATA_ATTRS,
   LINK_DATA_ATTR_SELECTOR,
 } from '@/lib/analytics/link-params';
@@ -9,12 +12,13 @@ import {
 const PARAM_INPUT_ATTR = 'data-autonnel-param';
 
 let params: Record<string, string> = {};
+let crossDomain: CrossDomainContext | undefined;
 let started = false;
 
 function decorateAnchor(anchor: Element): void {
   const href = anchor.getAttribute('href');
   if (href === null) return;
-  const next = applyParamsToHref(href, params, window.location.href);
+  const next = applyParamsToHref(href, params, window.location.href, crossDomain);
   if (next !== null) anchor.setAttribute('href', next);
 }
 
@@ -24,7 +28,7 @@ function decorateLinkData(element: Element): void {
   for (const name of LINK_DATA_ATTRS) {
     const value = element.getAttribute(name);
     if (value === null) continue;
-    const next = applyParamsToHref(value, params, window.location.href);
+    const next = applyParamsToHref(value, params, window.location.href, crossDomain);
     if (next !== null) element.setAttribute(name, next);
   }
 }
@@ -48,7 +52,8 @@ function decorateForm(form: HTMLFormElement): void {
     if (name) taken.add(name);
   }
 
-  for (const [key, value] of Object.entries(params)) {
+  const fields = { ...params, ...crossDomainParams(target, window.location.href, crossDomain) };
+  for (const [key, value] of Object.entries(fields)) {
     if (taken.has(key)) continue;
     const input = document.createElement('input');
     input.type = 'hidden';
@@ -125,7 +130,8 @@ export function startLinkParamPropagation(): () => void {
   };
 
   params = collectPropagatedParams(window.location.search, readExtraLinkParams());
-  if (Object.keys(params).length === 0) return stop;
+  crossDomain = readCrossDomainContext();
+  if (Object.keys(params).length === 0 && !crossDomain) return stop;
 
   decorateNode(document.documentElement);
   const disconnect = observeMutations();

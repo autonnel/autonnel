@@ -13,6 +13,8 @@ export interface OAuthTokenGrant {
   refreshToken: string;
   expiresInSec: number;
   grantedScopes: string[];
+  // Account ids the platform reported as authorized alongside the token (TikTok's advertiser_ids).
+  accountIds?: string[];
 }
 
 export interface PlatformOAuthPort {
@@ -53,6 +55,7 @@ export interface AdAccountDiscoveryPort {
     accessToken: string;
     developerToken?: string;
     loginCustomerId?: string;
+    accountIds?: string[];
   }): Promise<DiscoveredAdAccount[]>;
 }
 
@@ -130,6 +133,7 @@ export interface AdCreativeRepositoryPort {
   listByConnection(connectionId: string): Promise<CreativeRow[]>;
   findById(creativeId: string): Promise<CreativeRow | null>;
   setManualFunnel(creativeId: string, funnelId: string | null): Promise<void>;
+  setAutoFunnel(creativeId: string, funnelId: string): Promise<void>;
 }
 
 export interface DailyMetricUpsert {
@@ -150,6 +154,37 @@ export interface AdDailyMetricRepositoryPort {
   upsertMany(rows: DailyMetricUpsert[]): Promise<number>;
 }
 
+export interface HourlyMetricInsert {
+  creativeId: string;
+  hourStart: Date;
+  currency: string;
+  spendMinor: number;
+  impressions: number;
+  clicks: number;
+  linkClicks: number | null;
+}
+
+export interface CountryMetricInsert {
+  creativeId: string;
+  date: string; // YYYY-MM-DD in the ad account timezone
+  country: string;
+  currency: string;
+  spendMinor: number;
+  impressions: number;
+  clicks: number;
+  linkClicks: number | null;
+}
+
+export interface AdHourlyMetricRepositoryPort {
+  // Deletes the connection's rows in [from, to) (UTC) and inserts `rows`; returns the inserted count.
+  replaceWindow(input: { connectionId: string; from: Date; to: Date; rows: HourlyMetricInsert[] }): Promise<number>;
+}
+
+export interface AdCountryMetricRepositoryPort {
+  // Account days, inclusive on both ends.
+  replaceWindow(input: { connectionId: string; start: string; end: string; rows: CountryMetricInsert[] }): Promise<number>;
+}
+
 export interface AdSyncRunRepositoryPort {
   start(input: { connectionId: string; windowStart: string; windowEnd: string }): Promise<string>;
   finish(input: {
@@ -159,6 +194,7 @@ export interface AdSyncRunRepositoryPort {
     daysUpserted: number;
     truncated: boolean;
     error?: string;
+    breakdownError?: string;
   }): Promise<void>;
 }
 
@@ -183,6 +219,30 @@ export interface AdInsightRow {
   conversionValueMinor: number | null;
 }
 
+export interface AdHourlyInsightRow {
+  externalAdId: string;
+  // YYYY-MM-DD and hour 0-23 in the ad account's reporting timezone.
+  date: string;
+  hour: number;
+  currency: string;
+  spendMinor: number;
+  impressions: number;
+  clicks: number;
+  linkClicks: number | null;
+}
+
+export interface AdCountryInsightRow {
+  externalAdId: string;
+  date: string;
+  // ISO 3166-1 alpha-2 upper case; ZZ when the platform reports unknown.
+  country: string;
+  currency: string;
+  spendMinor: number;
+  impressions: number;
+  clicks: number;
+  linkClicks: number | null;
+}
+
 export interface AdInsightsFetchInput {
   accessToken: string;
   externalAccountId: string;
@@ -195,5 +255,7 @@ export interface AdInsightsFetchInput {
 export interface AdInsightsPort {
   platform: string;
   fetchAdInsights(input: AdInsightsFetchInput): Promise<{ rows: AdInsightRow[]; truncated: boolean }>;
+  fetchHourlyInsights?(input: AdInsightsFetchInput): Promise<{ rows: AdHourlyInsightRow[]; truncated: boolean }>;
+  fetchCountryInsights?(input: AdInsightsFetchInput): Promise<{ rows: AdCountryInsightRow[]; truncated: boolean }>;
   fetchAccountTimezone(input: { accessToken: string; externalAccountId: string; developerToken?: string }): Promise<string | null>;
 }

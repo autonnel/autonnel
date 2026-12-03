@@ -19,6 +19,7 @@ export const GET: APIRoute = async ({ params, locals }) => {
     id: c.id,
     platform: c.platform,
     externalAccountId: c.externalAccountId,
+    displayName: c.displayName,
     status: c.status,
     isCapiCapable: c.isCapiCapable(),
   }))), { status: 200, headers: { 'content-type': 'application/json' } });

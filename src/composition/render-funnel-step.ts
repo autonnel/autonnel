@@ -19,6 +19,7 @@ function readSessionCookie(cookieHeader: string | null): string | null {
 
 export async function renderStepForRequest(
   stepSlug: string,
+  host: string,
   cookieHeader: string | null,
   locals: unknown,
 ): Promise<RenderStepForRequestResult> {
@@ -27,13 +28,13 @@ export async function renderStepForRequest(
   const existing = cookieValue ? await surface.sessions.verifyCookieValue(cookieValue) : null;
 
   if (existing) {
-    const result = await surface.renderStep.renderStep(stepSlug, cookieValue);
+    const result = await surface.renderStep.renderStep(stepSlug, host, cookieValue);
     return { ...result, setCookie: null };
   }
 
-  const session = await surface.startSession.execute(stepSlug);
+  const session = await surface.startSession.execute(stepSlug, host);
   const signed = await surface.sessions.signCookieValue(session.sessionId);
-  const result = await surface.renderStep.renderStep(stepSlug, signed);
+  const result = await surface.renderStep.renderStep(stepSlug, host, signed);
   const setCookie = `${COOKIE}=${encodeURIComponent(signed)}; Path=/; HttpOnly; Secure; SameSite=Lax`;
   return { ...result, setCookie };
 }

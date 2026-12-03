@@ -85,39 +85,108 @@ describe('handlePaymentReturn', () => {
 
 describe('handlePaymentWebhook', () => {
   const req = (body: string) => new Request('https://shop.example/api/shop/payment/webhook/acme', { method: 'POST', body, headers: { 'X-PD-SIGN': 'sig' } });
+  const notification = { provider: 'ACME', providerEventId: 'e', type: 'payment', providerIntentId: 'r1', status: 'CAPTURED' };
+  const ack = () => ({ status: 200, body: '{"roger":true}', contentType: 'application/json' });
+  const intentOn = (accountId: string) => ({ provider: 'ACME', accountId, bindingSettings: { siteId: 'S1' }, saleRef: { value: 's1' } });
 
-  it('verifies, applies and returns the provider ack', async () => {
-    const provider = {
-      verifyWebhookSignature: vi.fn(async () => true),
-      parseWebhook: vi.fn(() => ({ provider: 'ACME', providerEventId: 'e', type: 'payment', providerIntentId: 's1', status: 'CAPTURED' })),
-      webhookAck: () => ({ status: 200, body: '{"roger":true}', contentType: 'application/json' }),
+  type Account = { id: string; isActive: boolean; boundDomains: string[]; verifies: boolean };
+
+  function deps(accounts: Record<string, Account>, intents: Record<string, ReturnType<typeof intentOn>>) {
+    const parser = { parseWebhook: vi.fn(() => notification), webhookAck: ack, verifyWebhookSignature: vi.fn(async () => true) };
+    const verifiers: Record<string, ReturnType<typeof vi.fn>> = {};
+    const providerForIntent = vi.fn(async (intent: { accountId: string }) => {
+      const account = accounts[intent.accountId];
+      if (!account) throw new Error('account missing');
+      verifiers[account.id] = vi.fn(async () => account.verifies);
+      return { verifyWebhookSignature: verifiers[account.id], parseWebhook: vi.fn(), webhookAck: ack } as never;
+    });
+    return {
+      parser,
+      verifiers,
+      d: {
+        parserFor: vi.fn(async () => parser as never),
+        intentFor: vi.fn(async (_slug: string, ref: string) => (intents[ref] ?? null) as never),
+        providerForIntent: providerForIntent as never,
+        apply: vi.fn(async () => 'captured' as const),
+        afterCapture: vi.fn(async () => {}),
+      },
     };
-    const apply = vi.fn(async () => 'captured' as const);
-    const afterCapture = vi.fn(async () => {});
-    const res = await handlePaymentWebhook(req('{"reqId":"s1"}'), 'ACME', { provider: async () => provider as never, apply, afterCapture });
-    expect(provider.verifyWebhookSignature).toHaveBeenCalledWith('{"reqId":"s1"}', expect.objectContaining({ 'x-pd-sign': 'sig' }), '');
-    expect(apply).toHaveBeenCalledOnce();
-    expect(afterCapture).toHaveBeenCalledWith('s1');
+  }
+
+  it('verifies with the provider built from the intent account, applies and returns the ack', async () => {
+    const { d, parser, verifiers } = deps({ a1: { id: 'a1', isActive: true, boundDomains: ['d1'], verifies: true } }, { r1: intentOn('a1') });
+    const res = await handlePaymentWebhook(req('{"reqId":"r1"}'), 'ACME', d);
+    expect(d.parserFor).toHaveBeenCalledWith('ACME');
+    expect(d.intentFor).toHaveBeenCalledWith('ACME', 'r1');
+    expect((d.providerForIntent as unknown as ReturnType<typeof vi.fn>).mock.calls[0][0].accountId).toBe('a1');
+    expect(verifiers.a1).toHaveBeenCalledWith('{"reqId":"r1"}', expect.objectContaining({ 'x-pd-sign': 'sig' }), '');
+    expect(parser.verifyWebhookSignature).not.toHaveBeenCalled();
+    expect(d.apply).toHaveBeenCalledWith('ACME', notification);
+    expect(d.afterCapture).toHaveBeenCalledWith('s1');
     expect(res.status).toBe(200);
     expect(await res.text()).toBe('{"roger":true}');
   });
 
-  it('401s on a bad signature without applying', async () => {
-    const provider = { verifyWebhookSignature: vi.fn(async () => false), parseWebhook: vi.fn() };
-    const apply = vi.fn();
-    const res = await handlePaymentWebhook(req('{}'), 'ACME', { provider: async () => provider as never, apply, afterCapture: vi.fn() });
-    expect(res.status).toBe(401);
-    expect(apply).not.toHaveBeenCalled();
+  it('still applies after the intent account is deactivated and unbound', async () => {
+    const { d, verifiers } = deps({ a1: { id: 'a1', isActive: false, boundDomains: [], verifies: true } }, { r1: intentOn('a1') });
+    const res = await handlePaymentWebhook(req('{"reqId":"r1"}'), 'ACME', d);
+    expect((d.providerForIntent as unknown as ReturnType<typeof vi.fn>).mock.calls[0][0].accountId).toBe('a1');
+    expect(verifiers.a1).toHaveBeenCalledOnce();
+    expect(d.apply).toHaveBeenCalledOnce();
+    expect(res.status).toBe(200);
   });
 
-  it('500s when the provider cannot be built', async () => {
-    const res = await handlePaymentWebhook(req('{}'), 'ACME', { provider: async () => { throw new Error('not configured'); }, apply: vi.fn(), afterCapture: vi.fn() });
+  it('acks an unknown intent with 200 without verifying or applying', async () => {
+    const { d } = deps({}, {});
+    const res = await handlePaymentWebhook(req('{"reqId":"nope"}'), 'ACME', d);
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe('{"roger":true}');
+    expect(d.providerForIntent).not.toHaveBeenCalled();
+    expect(d.apply).not.toHaveBeenCalled();
+  });
+
+  it('defaults the ack to OK when the parser has none', async () => {
+    const { d } = deps({}, {});
+    d.parserFor = vi.fn(async () => ({ parseWebhook: () => notification }) as never);
+    const res = await handlePaymentWebhook(req('{}'), 'ACME', d);
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe('OK');
+  });
+
+  it('401s on a bad signature without applying', async () => {
+    const { d } = deps({ a1: { id: 'a1', isActive: true, boundDomains: ['d1'], verifies: false } }, { r1: intentOn('a1') });
+    const res = await handlePaymentWebhook(req('{}'), 'ACME', d);
+    expect(res.status).toBe(401);
+    expect(d.apply).not.toHaveBeenCalled();
+  });
+
+  it('404s when the slug has no parser', async () => {
+    const { d } = deps({}, {});
+    d.parserFor = vi.fn(async () => null);
+    const res = await handlePaymentWebhook(req('{}'), 'ACME', d);
+    expect(res.status).toBe(404);
+    expect(d.intentFor).not.toHaveBeenCalled();
+  });
+
+  it('400s on a body the parser rejects', async () => {
+    const { d } = deps({}, {});
+    d.parserFor = vi.fn(async () => ({ parseWebhook: () => { throw new SyntaxError('bad json'); } }) as never);
+    const res = await handlePaymentWebhook(req('not json'), 'ACME', d);
+    expect(res.status).toBe(400);
+    expect(d.intentFor).not.toHaveBeenCalled();
+  });
+
+  it('500s when the intent provider cannot be built', async () => {
+    const { d } = deps({}, { r1: intentOn('gone') });
+    const res = await handlePaymentWebhook(req('{}'), 'ACME', d);
     expect(res.status).toBe(500);
+    expect(d.apply).not.toHaveBeenCalled();
   });
 
   it('500s when applying fails so the provider retries', async () => {
-    const provider = { verifyWebhookSignature: vi.fn(async () => true), parseWebhook: vi.fn(() => ({ providerIntentId: 's1' })) };
-    const res = await handlePaymentWebhook(req('{}'), 'ACME', { provider: async () => provider as never, apply: vi.fn(async () => { throw new Error('db'); }), afterCapture: vi.fn() });
+    const { d } = deps({ a1: { id: 'a1', isActive: true, boundDomains: ['d1'], verifies: true } }, { r1: intentOn('a1') });
+    d.apply = vi.fn(async () => { throw new Error('db'); });
+    const res = await handlePaymentWebhook(req('{}'), 'ACME', d);
     expect(res.status).toBe(500);
   });
 });

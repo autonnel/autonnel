@@ -1,7 +1,13 @@
 import { getBasePrisma } from '@/lib/db';
 import { getCurrentTenantId } from '@/lib/tenant/context';
 import { PAID_ORDER_STATUSES } from './funnel-stats-queries';
-import { buildPageIndex, type PageRef, type FunnelRef } from '@/modules/acquisition-ads/domain/services/url-attribution';
+import {
+  buildPageIndex,
+  normalizeHost,
+  resolvePageId,
+  type FunnelRef,
+} from '@/modules/acquisition-ads/domain/services/url-attribution';
+import { loadAttributionPages } from '@/modules/acquisition-ads/infra/prisma/attribution-pages';
 
 export interface PlatformMetricRow {
   funnelId: string | null;
@@ -147,6 +153,181 @@ export async function queryOnsiteCheckoutsByFunnel(
     GROUP BY "funnelId"`;
   const rows = await getBasePrisma().$queryRawUnsafe<any[]>(sql, getCurrentTenantId(), startDate, endDate, timezone);
   return rows.map((r) => ({ funnelId: String(r.funnelId), checkouts: Number(r.checkouts ?? 0) }));
+}
+
+// A connection can be re-cut onto another calendar only when every account day with spend in
+// startDate-1..endDate+1 has hourly rows: a viewer day reaches one account day past either end.
+export async function queryHourlyCoveredConnections(
+  startDate: string,
+  endDate: string,
+  connections: Array<{ id: string; timezone: string }>,
+): Promise<Set<string>> {
+  if (connections.length === 0) return new Set();
+  const sql = `
+    WITH spend_days AS (
+      SELECT DISTINCT cr."connectionId" AS "connectionId", m."date"::date AS "date"
+      FROM "ad_daily_metrics" m
+      JOIN "ad_creatives" cr ON cr."id" = m."creativeId" AND cr."tenantId" = m."tenantId"
+      WHERE m."tenantId" = $1 AND cr."connectionId" = ANY($4::text[])
+        AND m."date" >= ($2::date - 1) AND m."date" <= ($3::date + 1) AND m."spendMinor" > 0
+    ),
+    hourly_days AS (
+      SELECT DISTINCT z."id" AS "connectionId", ((h."hourStart" AT TIME ZONE 'UTC') AT TIME ZONE z."tz")::date AS "date"
+      FROM "ad_hourly_metrics" h
+      JOIN "ad_creatives" cr ON cr."id" = h."creativeId" AND cr."tenantId" = h."tenantId"
+      JOIN unnest($4::text[], $5::text[]) AS z("id", "tz") ON z."id" = cr."connectionId"
+      WHERE h."tenantId" = $1 AND h."hourStart" >= ($2::date - 3) AND h."hourStart" < ($3::date + 4)
+    )
+    SELECT DISTINCT s."connectionId" AS "connectionId"
+    FROM spend_days s
+    LEFT JOIN hourly_days hd ON hd."connectionId" = s."connectionId" AND hd."date" = s."date"
+    WHERE hd."connectionId" IS NULL`;
+  const missing = await getBasePrisma().$queryRawUnsafe<any[]>(
+    sql,
+    getCurrentTenantId(),
+    startDate,
+    endDate,
+    connections.map((c) => c.id),
+    connections.map((c) => c.timezone),
+  );
+  const uncovered = new Set(missing.map((r) => String(r.connectionId)));
+  return new Set(connections.map((c) => c.id).filter((id) => !uncovered.has(id)));
+}
+
+export interface HourlyCreativeRow {
+  creativeId: string;
+  funnelId: string | null;
+  connectionId: string;
+  currency: string;
+  spendMinor: number;
+  impressions: number;
+  clicks: number;
+  linkClicks: number | null;
+}
+
+// "hourStart" is UTC wall time without a zone, so the bounds are compared as UTC wall time too.
+export async function queryHourlyCreativeMetrics(
+  start: Date,
+  end: Date,
+  connectionIds: string[],
+): Promise<HourlyCreativeRow[]> {
+  if (connectionIds.length === 0) return [];
+  const sql = `
+    SELECT h."creativeId" AS "creativeId",
+           COALESCE(cr."manualFunnelId", cr."autoFunnelId") AS "funnelId",
+           cr."connectionId" AS "connectionId",
+           h."currency" AS "currency",
+           SUM(h."spendMinor")::bigint AS "spendMinor",
+           SUM(h."impressions")::bigint AS "impressions",
+           SUM(h."clicks")::bigint AS "clicks",
+           SUM(h."linkClicks")::bigint AS "linkClicks"
+    FROM "ad_hourly_metrics" h
+    JOIN "ad_creatives" cr ON cr."id" = h."creativeId" AND cr."tenantId" = h."tenantId"
+    WHERE h."tenantId" = $1 AND cr."connectionId" = ANY($2::text[])
+      AND h."hourStart" >= ($3::timestamptz AT TIME ZONE 'UTC') AND h."hourStart" < ($4::timestamptz AT TIME ZONE 'UTC')
+    GROUP BY 1, 2, 3, 4`;
+  const rows = await getBasePrisma().$queryRawUnsafe<any[]>(
+    sql,
+    getCurrentTenantId(),
+    connectionIds,
+    start.toISOString(),
+    end.toISOString(),
+  );
+  return rows.map((r) => ({
+    creativeId: String(r.creativeId),
+    funnelId: r.funnelId == null ? null : String(r.funnelId),
+    connectionId: String(r.connectionId),
+    currency: String(r.currency),
+    spendMinor: Number(r.spendMinor ?? 0),
+    impressions: Number(r.impressions ?? 0),
+    clicks: Number(r.clicks ?? 0),
+    linkClicks: r.linkClicks == null ? null : Number(r.linkClicks),
+  }));
+}
+
+export interface LandingLayout {
+  funnelId: string;
+  // Step pages other than the first landing page: views of any other funnel page (the first
+  // landing page itself, or an entry-experiment variant outside the step list) count as Preview.
+  notFirstPageIds: string[];
+  // Last landing page when the funnel has two or more; null means there is no Promote step.
+  lastPageId: string | null;
+}
+
+export interface OnsiteLandingRow {
+  funnelId: string;
+  preview: number;
+  promote: number;
+}
+
+export async function queryOnsiteLandingStepsByFunnel(
+  startDate: string,
+  endDate: string,
+  timezone: string,
+  layouts: LandingLayout[],
+): Promise<OnsiteLandingRow[]> {
+  if (layouts.length === 0) return [];
+  const notFirst = layouts.flatMap((l) => l.notFirstPageIds.map((pageId) => [l.funnelId, pageId] as const));
+  const last = layouts.flatMap((l) => (l.lastPageId ? [[l.funnelId, l.lastPageId] as const] : []));
+  const sql = `
+    WITH not_first AS (SELECT * FROM unnest($5::text[], $6::text[]) AS t("funnelId", "pageId")),
+         last_lp AS (SELECT * FROM unnest($7::text[], $8::text[]) AS t("funnelId", "pageId"))
+    SELECT e."funnelId" AS "funnelId",
+           COUNT(DISTINCT e."visitorId") FILTER (WHERE NOT EXISTS (
+             SELECT 1 FROM not_first n WHERE n."funnelId" = e."funnelId" AND n."pageId" = e."pageId"))::int AS "preview",
+           COUNT(DISTINCT e."visitorId") FILTER (WHERE EXISTS (
+             SELECT 1 FROM last_lp l WHERE l."funnelId" = e."funnelId" AND l."pageId" = e."pageId"))::int AS "promote"
+    FROM "user_activity_events" e
+    WHERE e."tenantId" = $1 AND e."kind" = 'page_view' AND e."funnelId" = ANY($9)
+      AND (e."occurredAt" AT TIME ZONE 'UTC' AT TIME ZONE $4)::date BETWEEN $2::date AND $3::date
+    GROUP BY e."funnelId"`;
+  const rows = await getBasePrisma().$queryRawUnsafe<any[]>(
+    sql,
+    getCurrentTenantId(),
+    startDate,
+    endDate,
+    timezone,
+    notFirst.map(([f]) => f),
+    notFirst.map(([, p]) => p),
+    last.map(([f]) => f),
+    last.map(([, p]) => p),
+    layouts.map((l) => l.funnelId),
+  );
+  return rows.map((r) => ({
+    funnelId: String(r.funnelId),
+    preview: Number(r.preview ?? 0),
+    promote: Number(r.promote ?? 0),
+  }));
+}
+
+export interface PaymentAttemptRow {
+  funnelId: string;
+  attempts: number;
+  succeeded: number;
+}
+
+// One attempt per checkout (saleRef), successful when any of its intents was authorized or
+// captured. Intents still awaiting the buyer count as attempts that have not succeeded.
+export async function queryPaymentAttemptsByFunnel(
+  startDate: string,
+  endDate: string,
+  timezone: string,
+): Promise<PaymentAttemptRow[]> {
+  const sql = `
+    SELECT p."checkoutSnapshot"->>'funnelId' AS "funnelId",
+           COUNT(DISTINCT p."saleRef")::int AS "attempts",
+           COUNT(DISTINCT p."saleRef") FILTER (WHERE p."status" IN ('AUTHORIZED', 'CAPTURED'))::int AS "succeeded"
+    FROM "payment_intents" p
+    WHERE p."tenantId" = $1
+      AND p."checkoutSnapshot"->>'funnelId' IS NOT NULL
+      AND (p."createdAt" AT TIME ZONE 'UTC' AT TIME ZONE $4)::date BETWEEN $2::date AND $3::date
+    GROUP BY 1`;
+  const rows = await getBasePrisma().$queryRawUnsafe<any[]>(sql, getCurrentTenantId(), startDate, endDate, timezone);
+  return rows.map((r) => ({
+    funnelId: String(r.funnelId),
+    attempts: Number(r.attempts ?? 0),
+    succeeded: Number(r.succeeded ?? 0),
+  }));
 }
 
 export interface OnsiteOrderRow {
@@ -343,7 +524,7 @@ export async function queryUnassignedCreatives(startDate: string, endDate: strin
   const rows = await getBasePrisma().$queryRawUnsafe<any[]>(sql, tenantId, startDate, endDate);
 
   const [pages, funnels] = await Promise.all([
-    getBasePrisma().page.findMany({ where: { tenantId }, select: { id: true, slug: true } }) as Promise<PageRef[]>,
+    loadAttributionPages(getBasePrisma() as never, { tenantId }),
     getBasePrisma().funnel.findMany({ where: { tenantId }, select: { id: true, steps: true } }) as Promise<
       FunnelRef[]
     >,
@@ -352,13 +533,14 @@ export async function queryUnassignedCreatives(startDate: string, endDate: strin
 
   return rows.map((r) => {
     const normalizedPath = r.normalizedPath == null ? null : String(r.normalizedPath);
-    const pageId = normalizedPath ? (index.pageIdByPath.get(normalizedPath) ?? null) : null;
+    const destinationUrl = r.destinationUrl == null ? null : String(r.destinationUrl);
+    const pageId = normalizedPath ? resolvePageId(index, normalizeHost(destinationUrl), normalizedPath) : null;
     const candidateFunnelIds = pageId ? (index.funnelIdsByPageId.get(pageId) ?? []) : [];
     return {
       creativeId: String(r.creativeId),
       platform: String(r.platform),
       name: String(r.name),
-      destinationUrl: r.destinationUrl == null ? null : String(r.destinationUrl),
+      destinationUrl,
       normalizedPath,
       matchState: String(r.matchState),
       spendMinor: Number(r.spendMinor ?? 0),

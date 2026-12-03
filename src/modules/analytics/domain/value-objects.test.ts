@@ -8,6 +8,7 @@ import {
   DimensionKey,
   isPastCaptureBoundary,
   conversionStageOf,
+  deriveEntryAttribution,
 } from './value-objects';
 import { Money } from '../../shared-kernel/money';
 
@@ -69,5 +70,25 @@ describe('VisitorId / TimeBucket / DimensionKey', () => {
     const a = DimensionKey.of({ channel: 'meta', utm: 'spring' });
     const b = DimensionKey.of({ utm: 'spring', channel: 'meta' });
     expect(a.value).toBe(b.value);
+  });
+});
+
+describe('deriveEntryAttribution', () => {
+  it('reads channel and campaign from utm params', () => {
+    const a = deriveEntryAttribution('https://shop.example.com/lp?utm_source=facebook&utm_campaign=120200');
+    expect(a.channel).toBe('facebook');
+    expect(a.campaign).toBe('120200');
+  });
+
+  it('treats unexpanded ad macros as absent', () => {
+    const meta = deriveEntryAttribution('https://shop.example.com/lp?utm_source=facebook&utm_campaign={{campaign.id}}');
+    expect(meta.campaign).toBeUndefined();
+    expect(meta.utm).toEqual({ utm_source: 'facebook' });
+    expect(deriveEntryAttribution('https://shop.example.com/lp?utm_campaign=__CAMPAIGN_ID__').campaign).toBeUndefined();
+    expect(deriveEntryAttribution('https://shop.example.com/lp?utm_campaign=%7Bcampaignid%7D').campaign).toBeUndefined();
+  });
+
+  it('keeps a real campaign name that happens to use underscores', () => {
+    expect(deriveEntryAttribution('https://shop.example.com/lp?utm_campaign=__SUMMER__').campaign).toBe('__SUMMER__');
   });
 });

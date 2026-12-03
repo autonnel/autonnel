@@ -7,6 +7,7 @@ import {
   computeStepDiagram,
   eventTypesForPageType,
   buildFunnelViewUrl,
+  funnelHasEntryPage,
   funnelRoleOf,
   stepsToPages,
 } from '@/lib/dashboard/funnels-helpers';
@@ -191,81 +192,59 @@ describe('computeStepDiagram', () => {
 });
 
 describe('buildFunnelViewUrl', () => {
-  it('uses the landing page public URL, not the step-advance redirect', () => {
+  const page = (over: Record<string, unknown> = {}) => ({
+    pageType: 'LANDING', order: 0, subOrder: 0, stepSlug: 'lp', pageSlug: '/lp', hosts: ['shop.example.com'], ...over,
+  });
+
+  it('uses the landing page public URL on its own host', () => {
     const url = buildFunnelViewUrl({
       funnelId: 'f1',
-      primaryHost: 'shop.example.com',
-      pages: [
-        { pageType: 'LANDING', order: 0, subOrder: 0, stepSlug: 'lp', pageSlug: '/lp' },
-        { pageType: 'CHECKOUT', order: 1, subOrder: 0, stepSlug: 'co', pageSlug: '/co' },
-      ],
+      pages: [page(), page({ pageType: 'CHECKOUT', order: 1, stepSlug: 'co', pageSlug: '/co' })],
     });
     expect(url).toBe('https://shop.example.com/lp');
   });
 
-  it('falls back to the /n redirect only when the page slug is unknown', () => {
-    const url = buildFunnelViewUrl({
-      funnelId: 'f1',
-      primaryHost: 'shop.example.com',
-      pages: [
-        { pageType: 'LANDING', order: 0, subOrder: 0, stepSlug: 'lp', pageSlug: null },
-      ],
-    });
-    expect(url).toBe('/n/f1/lp');
+  it('uses the landing page host even when another host is the tenant primary', () => {
+    const url = buildFunnelViewUrl({ funnelId: 'f1', pages: [page({ hosts: ['b.com', 'a.com'] })] });
+    expect(url).toBe('https://b.com/lp');
   });
 
-  it('falls back to landing absolute slug when stepSlug missing', () => {
+  it('returns null when the landing page has no host (no /n or /storefront fallback)', () => {
+    expect(buildFunnelViewUrl({ funnelId: 'f1', pages: [page({ hosts: [] })] })).toBeNull();
+  });
+
+  it('does not fall back to checkout when the landing page has no host', () => {
     const url = buildFunnelViewUrl({
       funnelId: 'f1',
-      primaryHost: 'shop.example.com',
-      pages: [
-        { pageType: 'LANDING', order: 0, subOrder: 0, stepSlug: null, pageSlug: '/lp' },
-      ],
+      pages: [page({ hosts: [] }), page({ pageType: 'CHECKOUT', order: 1, pageSlug: '/co', hosts: ['c.com'] })],
     });
-    expect(url).toBe('https://shop.example.com/lp');
+    expect(url).toBeNull();
+  });
+
+  it('reports whether a funnel has an entry page', () => {
+    expect(funnelHasEntryPage([{ pageType: 'CHECKOUT', pageSlug: '/co' }])).toBe(true);
+    expect(funnelHasEntryPage([{ pageType: 'LANDING', pageSlug: null }])).toBe(false);
+    expect(funnelHasEntryPage([{ pageType: 'UPSELL', pageSlug: '/up' }])).toBe(false);
   });
 
   it('falls back to checkout when no landing exists', () => {
     const url = buildFunnelViewUrl({
       funnelId: 'f1',
-      primaryHost: 'shop.example.com',
-      pages: [
-        { pageType: 'CHECKOUT', order: 0, subOrder: 0, stepSlug: null, pageSlug: '/co' },
-      ],
+      pages: [page({ pageType: 'CHECKOUT', stepSlug: null, pageSlug: '/co', hosts: ['c.com'] })],
     });
-    expect(url).toBe('https://shop.example.com/co');
-  });
-
-  it('uses the local /storefront render URL when no primary host is configured', () => {
-    const url = buildFunnelViewUrl({
-      funnelId: 'f1',
-      primaryHost: null,
-      pages: [
-        { pageType: 'LANDING', order: 0, subOrder: 0, stepSlug: 'lp', pageSlug: '/lp' },
-      ],
-    });
-    expect(url).toBe('/storefront/lp');
+    expect(url).toBe('https://c.com/co');
   });
 
   it('returns null when no usable url can be built', () => {
     const url = buildFunnelViewUrl({
       funnelId: 'f1',
-      primaryHost: null,
-      pages: [
-        { pageType: 'CHECKOUT', order: 0, subOrder: 0, stepSlug: null, pageSlug: null },
-      ],
+      pages: [page({ pageType: 'CHECKOUT', stepSlug: null, pageSlug: null })],
     });
     expect(url).toBeNull();
   });
 
   it('uses http for localhost host', () => {
-    const url = buildFunnelViewUrl({
-      funnelId: 'f1',
-      primaryHost: 'localhost:4321',
-      pages: [
-        { pageType: 'LANDING', order: 0, subOrder: 0, stepSlug: null, pageSlug: '/lp' },
-      ],
-    });
+    const url = buildFunnelViewUrl({ funnelId: 'f1', pages: [page({ hosts: ['localhost:4321'] })] });
     expect(url).toBe('http://localhost:4321/lp');
   });
 });
@@ -342,8 +321,9 @@ describe('funnel entry URL — regression: thankyou step at index 0', () => {
       subOrder: p.subOrder,
       stepSlug: p.stepSlug,
       pageSlug: slugById.get(p.pageId) ?? null,
+      hosts: ['shop.example.com'],
     }));
-    const url = buildFunnelViewUrl({ funnelId: 'f1', primaryHost: 'shop.example.com', pages });
+    const url = buildFunnelViewUrl({ funnelId: 'f1', pages });
     expect(url).toBe('https://shop.example.com/checkout');
   });
 
@@ -359,8 +339,9 @@ describe('funnel entry URL — regression: thankyou step at index 0', () => {
       subOrder: p.subOrder,
       stepSlug: p.stepSlug,
       pageSlug: slugs.get(p.pageId) ?? null,
+      hosts: ['shop.example.com'],
     }));
-    const url = buildFunnelViewUrl({ funnelId: 'f1', primaryHost: 'shop.example.com', pages });
+    const url = buildFunnelViewUrl({ funnelId: 'f1', pages });
     expect(url).toBe('https://shop.example.com/lp');
   });
 

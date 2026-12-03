@@ -1,33 +1,23 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { scaledFontSize } from '../../TextField';
 import { useTranslation } from '../../LanguageContext';
-import type { TranslationKey } from '../../translations';
+import {
+  CHECKOUT_FIELD_LABELS,
+  missingCheckoutFields,
+  missingFieldLabels,
+  requiredCheckoutFields,
+  type CheckoutField,
+} from '@/scripts/checkout-fields';
 
 interface PayPalButtonProps {
   onProcessingChange: (processing: boolean) => void;
 }
-
-const REQUIRED_FIELDS: ReadonlyArray<readonly [name: string, label: string, labelKey: TranslationKey]> = [
-  ['email', 'Email', 'validation.fieldEmail'],
-  ['firstName', 'First Name', 'validation.fieldFirstName'],
-  ['lastName', 'Last Name', 'validation.fieldLastName'],
-  ['phone', 'Phone', 'validation.fieldPhone'],
-  ['address1', 'Address', 'validation.fieldAddress'],
-  ['city', 'City', 'validation.fieldCity'],
-  ['postalCode', 'Postal Code', 'validation.fieldPostalCode'],
-];
 
 const PO_BOX_REGEX = /(?:^|\s|,)(?:p\.?\s*o\.?\s*box|p\.?\s*o\.?\s*b\.?(?:\s|$|[0-9#])|post\s+office\s+box)\b/i;
 const PAYPAL_LOAD_TIMEOUT_MS = 30000;
 
 function formField(name: string) {
   return document.querySelector(`[name="${name}"]`) as HTMLInputElement | null;
-}
-
-function checkoutMissingFields() {
-  return REQUIRED_FIELDS
-    .filter(([name]) => !formField(name)?.value.trim())
-    .map(([, label, labelKey]) => ({ label, labelKey }));
 }
 
 function resetFieldHighlight(name: string, invalid: boolean) {
@@ -39,10 +29,10 @@ function resetFieldHighlight(name: string, invalid: boolean) {
   return element;
 }
 
-function focusFirstMissingField() {
+function focusFirstMissingField(missing: CheckoutField[]) {
   let firstInvalid: HTMLElement | null = null;
-  for (const [name] of REQUIRED_FIELDS) {
-    const invalid = !formField(name)?.value.trim();
+  for (const name of requiredCheckoutFields()) {
+    const invalid = missing.includes(name);
     const element = resetFieldHighlight(name, invalid);
     if (invalid && !firstInvalid) firstInvalid = element;
   }
@@ -149,11 +139,11 @@ export function PayPalButton({ onProcessingChange: _onProcessingChange }: PayPal
           fundingSource: window.paypal.FUNDING.PAYPAL,
           style: { color: 'gold', shape: 'pill', label: 'paypal', height: 45 },
           onClick: (_data: any, actions: any) => {
-            const missing = checkoutMissingFields();
-            const missingFields = missing.map((field) => field.label);
+            const missing = missingCheckoutFields();
+            const missingFields = missingFieldLabels(missing);
             if (missingFields.length > 0) {
-              focusFirstMissingField();
-              setValidationError(t('validation.fillIn', { fields: missing.map((field) => t(field.labelKey)).join(', ') }));
+              focusFirstMissingField(missing);
+              setValidationError(t('validation.fillIn', { fields: missing.map((field) => t(CHECKOUT_FIELD_LABELS[field][1])).join(', ') }));
               track('PAYPAL_BUTTON_CLICK', { paymentType: 'paypal', hasAddress: false, validationFailed: true });
               track('FORM_VALIDATION_FAILED', {
                 reason: `Missing required fields: ${missingFields.join(', ')}`,

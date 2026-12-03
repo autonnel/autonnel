@@ -172,6 +172,7 @@ export function ImageAiPanel({ pid, pageId, currentSrc, onApplyUrl, onClose }: P
         inputImage: effectiveRef || undefined,
         modelName: selectedModel?.name,
         duration: mediaKind === 'video' ? duration : undefined,
+        pageId,
       });
       appliedSrcRef.current = url;
       setEditingUrl(url);

@@ -2,6 +2,7 @@
 import { RecallScheduler } from '../domain/services/recall-scheduler';
 import { SuppressionResolver } from '../domain/services/suppression-resolver';
 import { SuppressionEntry } from '../domain/suppression';
+import { createLogger } from '@/lib/logger';
 import type { ClockPort } from '../domain/ports';
 import type { RecallAttempt } from '../domain/recall-attempt';
 import type {
@@ -15,6 +16,8 @@ import type {
   EventPublisherPort,
   AppConfigPort,
 } from './ports';
+
+const logger = createLogger('Recall:ProcessDueTouch');
 
 export class ProcessDueTouchService {
   private readonly suppressionResolver = new SuppressionResolver();
@@ -91,7 +94,7 @@ export class ProcessDueTouchService {
         continue;
       }
 
-      await this.fire(attempt, campaign.steps[due.stepIndex!], due.stepIndex!, now);
+      await this.fire(attempt, campaign.steps[due.stepIndex!], due.stepIndex!, now, enrolledAt, campaign.recallWindowHours);
     }
 
     return { processed };
@@ -102,6 +105,8 @@ export class ProcessDueTouchService {
     step: { channel: 'email' | 'sms' | 'push' | 'ad_retarget' | 'webhook'; templateKey: string; incentiveRef?: string },
     stepIndex: number,
     now: Date,
+    enrolledAt: Date,
+    recallWindowHours: number,
   ): Promise<void> {
     const idempotencyKey = `${attempt.id}::step:${stepIndex}`;
     const couponCode = step.incentiveRef
@@ -113,6 +118,17 @@ export class ProcessDueTouchService {
       attempt.checkoutRef,
       couponCode ? { coupon: couponCode } : {},
     );
+    if (!resumeUrl) {
+      // No resolvable storefront host yet: retry next tick while inside the recall window, then go cold.
+      logger.warn('skipping touch: no resume url', { saleRef: attempt.checkoutRef, stepIndex });
+      const pastWindow = now.getTime() > enrolledAt.getTime() + recallWindowHours * 3_600_000;
+      if (pastWindow) attempt.goCold();
+      await this.attempts.save(attempt);
+      if (pastWindow) {
+        await this.events.publish({ type: 'RecallAttemptCold', payload: { checkoutRef: attempt.checkoutRef } });
+      }
+      return;
+    }
     const { messageHandoffRef } = await this.messaging.sendTouch({
       channel: step.channel,
       recipientAddress: attempt.contact.normalizedEmail ?? attempt.contact.normalizedPhone ?? '',

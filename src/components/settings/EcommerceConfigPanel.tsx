@@ -292,7 +292,7 @@ export default function EcommerceConfigPanel({ initial, shopifyConnectAppUrl = '
                 </label>
                 {shopify.disableNotifications && (
                   <AlertBox type="warning">
-                    Shopify customer emails are disabled. Order receipt, shipping, delivery, refund and recall emails will be sent by autonnel instead. Configure Settings → Email Provider; otherwise customers will not receive any emails.
+                    Shopify customer emails are disabled. Order receipt, shipping, delivery, refund and recall emails will be sent by autonnel instead. Set a sending provider for each domain under Pages → Domains; otherwise customers will not receive any emails.
                   </AlertBox>
                 )}
               </>

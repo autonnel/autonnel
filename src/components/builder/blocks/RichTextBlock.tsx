@@ -1,4 +1,5 @@
 import React from 'react';
+import { sanitizeRichHtml } from '@/lib/html/sanitize-rich-html';
 import type { ReactNode } from 'react';
 import { createMediaField, type MediaFieldValue, getMediaDisplayStyle } from '../MediaField';
 import { createColorField } from '../ColorField';
@@ -23,8 +24,27 @@ interface RichTextBlockProps {
   lastUpdated?: string | TextFieldValue;
 }
 
-const RT_CONTENT_CSS =
-  '.rt-content { line-height: 1.8; }\n.rt-content > * + * { margin-top: 1em; }\n.rt-content ul, .rt-content ol { padding-left: 1.5em; }\n.rt-content li + li { margin-top: 0.35em; }';
+// Explicit element styles: the editor canvas loads Tailwind preflight while the storefront does not,
+// so anything left to the host reset renders differently in the two.
+const RT_BLOCKS = 'p,h1,h2,h3,h4,h5,h6,ul,ol,blockquote,pre';
+const RT_CONTENT_CSS = `
+.rt-content { line-height: 1.8; }
+.rt-content :is(${RT_BLOCKS}) { margin: 0; }
+.rt-content :is(${RT_BLOCKS}) + :is(${RT_BLOCKS}) { margin-top: 1em; }
+.rt-content :is(h1,h2,h3,h4,h5,h6) { font-weight: 700; line-height: 1.3; color: inherit; }
+.rt-content h1 { font-size: 2em; }
+.rt-content h2 { font-size: 1.5em; }
+.rt-content h3 { font-size: 1.25em; }
+.rt-content :is(h4,h5,h6) { font-size: 1.1em; }
+.rt-content :is(strong,b) { font-weight: 700; }
+.rt-content :is(em,i) { font-style: italic; }
+.rt-content a { color: inherit; text-decoration: underline; }
+.rt-content ul, .rt-content ol { padding-left: 1.5em; }
+.rt-content ul { list-style: disc; }
+.rt-content ol { list-style: decimal; }
+.rt-content li + li { margin-top: 0.35em; }
+.rt-content blockquote { padding-left: 1em; border-left: 4px solid currentColor; opacity: 0.85; }
+`;
 
 function resolveMediaSrc(media: string | MediaFieldValue | undefined, puck?: { isEditing?: boolean }): string {
   if (!media) return '';
@@ -124,7 +144,7 @@ export function RichTextBlock(props: RichTextBlockProps & PuckRenderExtras) {
           style={{ fontSize: `${contentFontSize}px`, textAlign: contentAlignment }}
         >
           {typeof content === 'string' ? (
-            <span dangerouslySetInnerHTML={{ __html: content }} />
+            <div dangerouslySetInnerHTML={{ __html: sanitizeRichHtml(content) }} />
           ) : (
             content
           )}

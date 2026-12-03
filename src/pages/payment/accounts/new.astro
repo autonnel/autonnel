@@ -1,0 +1,50 @@
+---
+import DashboardLayout from '@/layouts/DashboardLayout.astro';
+import { WHITE_LABEL } from '@/lib/dashboard/white-label';
+import { checkAuth } from '@/lib/auth/middleware';
+import { userHasFeature, FEATURES } from '@/lib/rbac';
+import { getProviderByDbKey } from '@/lib/adapters/payment/registry';
+import '@/lib/adapters/payment/providers';
+import PaymentProviderForm from '@/components/settings/payment/PaymentProviderForm';
+
+const auth = await checkAuth(Astro);
+if (!auth.authenticated || !auth.user) {
+  return Astro.redirect('/login');
+}
+
+if (!(await userHasFeature(auth.user.id, FEATURES.PAYMENT))) {
+  return Astro.redirect('/');
+}
+const slug = (Astro.url.searchParams.get('provider') || '').toUpperCase();
+const entry = getProviderByDbKey(slug);
+if (!entry) {
+  return Astro.redirect('/payment', 302);
+}
+if (!(await userHasFeature(auth.user.id, FEATURES.SETTINGS_PAYMENT))) {
+  return Astro.redirect(`/payment#${slug.toLowerCase()}`, 302);
+}
+
+const breadcrumbs = [
+  ...(WHITE_LABEL ? [] : [{ label: 'Autonnel', href: '/' }]),
+  { label: 'Payment', href: `/payment#${slug.toLowerCase()}` },
+  { label: `New ${entry.displayName} account` },
+];
+---
+
+<DashboardLayout title={`New ${entry.displayName} account`} activeNav="payment.payment" breadcrumbs={breadcrumbs}>
+  <div class="max-w-3xl">
+    <div class="bg-ds-card border border-ds-line rounded-[10px] shadow-[0_1px_2px_rgba(17,24,39,.04)] px-6 py-5">
+      <PaymentProviderForm
+        accountId={null}
+        providerId={entry.dbProvider}
+        displayName={entry.displayName}
+        formFields={entry.formFields}
+        settingsToggles={entry.settingsToggles ?? []}
+        modeless={entry.modeless}
+        existing={null}
+        canEdit={true}
+        client:load
+      />
+    </div>
+  </div>
+</DashboardLayout>

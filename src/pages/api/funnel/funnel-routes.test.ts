@@ -49,3 +49,19 @@ describe('funnel step mutations', () => {
     expect(composing.setStepSlug).toHaveBeenCalledWith({ funnelId: 'f1', pageId: 'p1', stepSlug: 'upsell' });
   });
 });
+
+describe('funnel step routes on a locked page', () => {
+  it('answer 423 with the lock message', async () => {
+    const { PageLockedError, PAGE_LOCKED_MESSAGE } = await import('@/lib/pages/page-lock');
+    for (const [route, body, fn] of [
+      [StepPatch, { funnelPageId: 'p1', stepSlug: 'x' }, composing.setStepSlug],
+      [StepDelete, { funnelPageId: 'p1' }, composing.removeStep],
+      [StepPut, { funnelPageId: 'p1', pageId: 'p2' }, composing.replaceStep],
+    ] as const) {
+      (fn as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new PageLockedError(['p1']));
+      const res = await (route as (c: unknown) => Promise<Response>)({ request: req(body), params: { funnelId: 'f1' }, locals: {} });
+      expect(res.status).toBe(423);
+      expect(await res.json()).toEqual({ error: PAGE_LOCKED_MESSAGE, code: 'PAGE_LOCKED' });
+    }
+  });
+});

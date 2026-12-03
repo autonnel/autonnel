@@ -29,6 +29,8 @@ function attr(selector: string, name: string): string {
 
 beforeEach(() => {
   delete window.__AUTONNEL_LINK_PARAMS__;
+  delete window.__AUTONNEL_SIBLING_HOSTS__;
+  document.cookie = 'anid=; path=/; max-age=0';
   document.body.innerHTML = '';
 });
 
@@ -49,12 +51,12 @@ describe('startLinkParamPropagation', () => {
 
   it('stamps cross-origin links too, but leaves non-navigational ones alone', async () => {
     await start('/lp?fbclid=abc', `
-      <a id="ext" href="https://www.taiora.com/products/x">Buy</a>
+      <a id="ext" href="https://www.merchant-store.example/products/x">Buy</a>
       <a id="hash" href="#top">Top</a>
       <a id="mail" href="mailto:a@b.c">Mail</a>
       <a id="tel" href="tel:+1">Call</a>
     `);
-    expect(href('#ext')).toBe('https://www.taiora.com/products/x?fbclid=abc');
+    expect(href('#ext')).toBe('https://www.merchant-store.example/products/x?fbclid=abc');
     expect(href('#hash')).toBe('#top');
     expect(href('#mail')).toBe('mailto:a@b.c');
     expect(href('#tel')).toBe('tel:+1');
@@ -113,11 +115,11 @@ describe('startLinkParamPropagation', () => {
 
   it('stamps the params onto link-bearing data attributes on non-anchor elements', async () => {
     await start('/lp?fbclid=abc', `
-      <div id="card" data-url="https://www.taiora.com/cart/1:1" data-img="https://cdn.x.com/a.webp"></div>
+      <div id="card" data-url="https://www.merchant-store.example/cart/1:1" data-img="https://cdn.x.com/a.webp"></div>
       <div id="btn" data-href="/checkout" data-link="/lp2" data-target-url="/t"
            data-checkout-url="/c" data-buy-url="/b"></div>
     `);
-    expect(attr('#card', 'data-url')).toBe('https://www.taiora.com/cart/1:1?fbclid=abc');
+    expect(attr('#card', 'data-url')).toBe('https://www.merchant-store.example/cart/1:1?fbclid=abc');
     expect(attr('#card', 'data-img')).toBe('https://cdn.x.com/a.webp');
     expect(attr('#btn', 'data-href')).toBe('/checkout?fbclid=abc');
     expect(attr('#btn', 'data-link')).toBe('/lp2?fbclid=abc');
@@ -181,5 +183,33 @@ describe('startLinkParamPropagation', () => {
   it('leaves data attributes alone when the page carries no params', async () => {
     await start('/lp', '<div id="c" data-url="/checkout"></div>');
     expect(attr('#c', 'data-url')).toBe('/checkout');
+  });
+
+  it('carries the anid cookie only onto links to the tenant\'s other domains', async () => {
+    document.cookie = 'anid=v9; path=/';
+    window.__AUTONNEL_SIBLING_HOSTS__ = [window.location.hostname, 'b.com'];
+    await start('/lp', `
+      <a id="sib" href="https://b.com/checkout">Checkout</a>
+      <a id="ext" href="https://shop.example.org/x">Partner</a>
+      <a id="rel" href="/upsell">Upsell</a>
+      <div id="card" data-url="https://b.com/c"></div>
+    `);
+    expect(href('#sib')).toBe('https://b.com/checkout?anid=v9');
+    expect(href('#ext')).toBe('https://shop.example.org/x');
+    expect(href('#rel')).toBe('/upsell');
+    expect(attr('#card', 'data-url')).toBe('https://b.com/c?anid=v9');
+  });
+
+  it('adds anid as a hidden field only on a GET form posting to a sibling host', async () => {
+    document.cookie = 'anid=v9; path=/';
+    window.__AUTONNEL_SIBLING_HOSTS__ = ['b.com'];
+    await start('/lp?fbclid=abc', `
+      <form id="sib" method="get" action="https://b.com/s"></form>
+      <form id="ext" method="get" action="https://shop.example.org/s"></form>
+    `);
+    const names = (sel: string) =>
+      Array.from(document.querySelectorAll(`${sel} input[data-autonnel-param]`)).map((el) => el.getAttribute('name'));
+    expect(names('#sib')).toEqual(['fbclid', 'anid']);
+    expect(names('#ext')).toEqual(['fbclid']);
   });
 });

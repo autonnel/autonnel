@@ -71,6 +71,8 @@ export class CreateTokenConnectionService {
       accessTokenExpiresAt: new Date(Date.now() + FAR_FUTURE_MS),
       grantedScopes: spec.scopes,
       requiredConversionScopes: spec.scopes,
+      displayName: input.name,
+      credentialKind: 'TOKEN',
     });
 
     connection.addDestination({

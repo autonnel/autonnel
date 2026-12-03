@@ -89,8 +89,8 @@ describe('applyParamsToHref', () => {
   });
 
   it('forwards to another origin, which is where the money link usually points', () => {
-    expect(applyParamsToHref('https://www.taiora.com/products/x', params, base)).toBe(
-      'https://www.taiora.com/products/x?fbclid=abc&utm_source=fb',
+    expect(applyParamsToHref('https://www.merchant-store.example/products/x', params, base)).toBe(
+      'https://www.merchant-store.example/products/x?fbclid=abc&utm_source=fb',
     );
   });
 
@@ -99,8 +99,8 @@ describe('applyParamsToHref', () => {
   });
 
   it('preserves an existing cross-origin query, appending only what is missing', () => {
-    expect(applyParamsToHref('https://www.taiora.com/cart/439:1?ref=hero', params, base)).toBe(
-      'https://www.taiora.com/cart/439:1?ref=hero&fbclid=abc&utm_source=fb',
+    expect(applyParamsToHref('https://www.merchant-store.example/cart/439:1?ref=hero', params, base)).toBe(
+      'https://www.merchant-store.example/cart/439:1?ref=hero&fbclid=abc&utm_source=fb',
     );
   });
 
@@ -120,6 +120,35 @@ describe('applyParamsToHref', () => {
 
   it('returns null when there is nothing to propagate', () => {
     expect(applyParamsToHref('/checkout', {}, base)).toBeNull();
+  });
+});
+
+describe('applyParamsToHref cross-domain anid', () => {
+  const base = 'https://a.com/lp';
+  const crossDomain = { anid: 'v1', siblingHosts: ['a.com', 'b.com'] };
+
+  it('adds anid to a link pointing at a sibling host', () => {
+    expect(applyParamsToHref('https://b.com/x', { gclid: 'g' }, base, crossDomain)).toBe('https://b.com/x?gclid=g&anid=v1');
+  });
+
+  it('adds anid to a sibling link even when there are no other params', () => {
+    expect(applyParamsToHref('https://B.com/x', {}, base, crossDomain)).toBe('https://b.com/x?anid=v1');
+  });
+
+  it('never adds anid to a third-party host', () => {
+    expect(applyParamsToHref('https://shop.example.org/x', { gclid: 'g' }, base, crossDomain)).toBe(
+      'https://shop.example.org/x?gclid=g',
+    );
+    expect(applyParamsToHref('https://shop.example.org/x', {}, base, crossDomain)).toBeNull();
+  });
+
+  it('never adds anid to a relative or same-host link', () => {
+    expect(applyParamsToHref('/checkout', {}, base, crossDomain)).toBeNull();
+    expect(applyParamsToHref('https://a.com/checkout', { gclid: 'g' }, base, crossDomain)).toBe('https://a.com/checkout?gclid=g');
+  });
+
+  it('adds nothing without a visitor id', () => {
+    expect(applyParamsToHref('https://b.com/x', {}, base, { anid: '', siblingHosts: ['b.com'] })).toBeNull();
   });
 });
 
@@ -152,6 +181,19 @@ describe('withPropagatedParams', () => {
   it('returns the target unchanged when there is nothing to add', () => {
     window.history.replaceState({}, '', '/lp');
     expect(withPropagatedParams('/thank-you')).toBe('/thank-you');
+  });
+
+  it('carries the anid cookie onto a script-driven sibling-host target only', () => {
+    window.history.replaceState({}, '', '/lp');
+    window.__AUTONNEL_SIBLING_HOSTS__ = ['b.com'];
+    document.cookie = 'anid=v9; path=/';
+    try {
+      expect(withPropagatedParams('https://b.com/checkout')).toBe('https://b.com/checkout?anid=v9');
+      expect(withPropagatedParams('https://shop.example.org/x')).toBe('https://shop.example.org/x');
+    } finally {
+      delete window.__AUTONNEL_SIBLING_HOSTS__;
+      document.cookie = 'anid=; path=/; max-age=0';
+    }
   });
 
   it('folds in the SSR-injected funnel context', () => {

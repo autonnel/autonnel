@@ -47,11 +47,26 @@ describe('PrismaGlobalScriptRepository', () => {
     const row = { id: 's1', tenantId: 't1', name: 'GA', content: '<s/>', position: 'HEAD', enabled: true, order: 0 };
     const create = vi.fn().mockResolvedValue(row);
     const repo = new PrismaGlobalScriptRepository({ globalScript: { create } } as never);
-    const script = GlobalScript.create({ tenantId: 't1', name: 'GA', content: '<s/>', position: 'HEAD' });
+    const script = GlobalScript.create({ tenantId: 't1', name: 'GA', content: '<s/>', position: 'HEAD', domainId: 'd1' });
     const saved = await repo.create(script);
     expect(saved).toBeInstanceOf(GlobalScript);
     expect(create).toHaveBeenCalledWith({
-      data: { name: 'GA', content: '<s/>', position: 'HEAD', enabled: true, order: 0 },
+      data: { name: 'GA', content: '<s/>', position: 'HEAD', enabled: true, order: 0, domainId: 'd1' },
     });
+  });
+});
+
+describe('PrismaDomainRepository.delete with a locked page', () => {
+  it('rejects deleting a domain a locked page is attached to', async () => {
+    const { PageLockedError } = await import('@/lib/pages/page-lock');
+    const del = vi.fn();
+    const prisma = {
+      domain: { delete: del },
+      pageDomain: { findMany: vi.fn().mockResolvedValue([{ pageId: 'p1' }]) },
+      page: { findMany: vi.fn().mockResolvedValue([{ id: 'p1' }]) },
+    };
+    const repo = new PrismaDomainRepository(prisma as never, unscoped());
+    await expect(repo.delete('d1')).rejects.toBeInstanceOf(PageLockedError);
+    expect(del).not.toHaveBeenCalled();
   });
 });

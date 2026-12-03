@@ -1,12 +1,13 @@
 import { getTenantPrisma } from '@/modules/platform/infra/prisma-tenant-extension';
 import { getConfig } from '@/lib/config/get-config';
 import { getS3Config } from '@/lib/config/storage';
-import { listPaymentProviders } from '@/lib/config/payment';
-import { getEmailKvConfig } from '@/lib/config/email';
+import { listPaymentAccounts } from '@/lib/payments/accounts';
+import { listEmailSenders } from '@/lib/email/domain-transport';
 import { listLlmModels } from '@/lib/config/llm-models';
+import { paymentSetupStatus } from './overview-helpers';
 
 export interface SetupTask {
-  id: 'ecommerce' | 'storage' | 'payment' | 'funnel' | 'email' | 'llm';
+  id: 'domain' | 'ecommerce' | 'storage' | 'payment' | 'funnel' | 'email' | 'llm';
   label: string;
   description: string;
   href: string;
@@ -20,16 +21,27 @@ function safe<T>(p: Promise<T>, fallback: T): Promise<T> {
 
 export async function loadSetupTasks(): Promise<SetupTask[]> {
   const db = getTenantPrisma();
-  const [ecommerce, storage, payments, funnelCount, email, llmModels] = await Promise.all([
+  const [domains, ecommerce, storage, payments, funnelCount, email, llmModels] = await Promise.all([
+    safe(db.domain.findMany({ select: { id: true } }) as Promise<Array<{ id: string }>>, []),
     safe(getConfig<{ provider?: string }>('ecommerce.config'), null),
     safe(getS3Config(), null),
-    safe(listPaymentProviders(), []),
+    safe(listPaymentAccounts(), []),
     safe(db.funnel.count() as Promise<number>, 0),
-    safe(getEmailKvConfig(), null),
+    safe(listEmailSenders(), []),
     safe(listLlmModels(), []),
   ]);
+  const payment = paymentSetupStatus({ accounts: payments, domainIds: domains.map((d) => d.id) });
+  const unboundCount = payment.unboundDomainIds.length;
 
   return [
+    {
+      id: 'domain',
+      label: 'Bind a domain',
+      description: 'Pages are served only on domains they are attached to; each domain is a brand',
+      href: '/pages?tab=domains',
+      optional: false,
+      completed: domains.length > 0,
+    },
     {
       id: 'ecommerce',
       label: 'Connect headless eCommerce',
@@ -48,11 +60,14 @@ export async function loadSetupTasks(): Promise<SetupTask[]> {
     },
     {
       id: 'payment',
-      label: 'Add a payment provider',
-      description: 'PayPal or Stripe to accept checkout payments',
-      href: '/payment',
+      label: 'Bind a payment account',
+      description:
+        payment.configured && unboundCount > 0
+          ? `${unboundCount} ${unboundCount === 1 ? 'domain has' : 'domains have'} no payment account and cannot take payments`
+          : 'Add a PayPal or Stripe account, then bind it to each domain that takes payments',
+      href: payment.configured || payments.length === 0 ? '/payment' : '/pages?tab=domains',
       optional: false,
-      completed: payments.length > 0,
+      completed: payment.configured,
     },
     {
       id: 'funnel',
@@ -66,9 +81,9 @@ export async function loadSetupTasks(): Promise<SetupTask[]> {
       id: 'email',
       label: 'Set up email',
       description: 'Transactional emails: receipts, shipping updates and recall',
-      href: '/settings/email',
+      href: '/pages?tab=domains',
       optional: true,
-      completed: !!email,
+      completed: email.length > 0,
     },
     {
       id: 'llm',

@@ -1,3 +1,4 @@
+import { PAGE_SLUG_MAX } from '@/contracts/pages';
 
 export type EditorChoice = 'PUCK' | 'HTML';
 
@@ -49,7 +50,9 @@ export function slugifyName(name: string): string {
   return name
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-|-$/g, '');
+    .replace(/^-|-$/g, '')
+    .slice(0, PAGE_SLUG_MAX - 5)
+    .replace(/-$/, '');
 }
 
 const SLUG_SUFFIX_ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789';
@@ -64,4 +67,10 @@ export function randomSlugSuffix(length = 4): string {
 
 export function applySlugSuffix(base: string, suffix: string): string {
   return base ? `${base}-${suffix}` : base;
+}
+
+export function pageUrlHint(slug: string, host: string | null): string {
+  if (!host) return 'No domain selected: the page is not served until it is attached to a domain.';
+  const path = slug === '/' ? '/' : `/${slug || 'page-slug'}`;
+  return `${slug === '/' ? 'Homepage' : 'URL'}: https://${host}${path}`;
 }

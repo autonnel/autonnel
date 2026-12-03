@@ -7,6 +7,7 @@ const { state } = vi.hoisted(() => ({
     createdPages: [] as Array<{ name: string; slug: string; type: string; status?: string }>,
     funnelCreate: vi.fn(),
     pageCreate: vi.fn(),
+    domains: [{ id: 'd1' }] as Array<{ id: string }>,
   },
 }));
 
@@ -47,6 +48,7 @@ vi.mock('@/composition/authoring-runtime', () => ({
 vi.mock('@/composition/make-authoring', () => ({
   makeAuthoring: () => ({
     pageDashboard: {
+      listDomains: async () => state.domains,
       create: state.pageCreate.mockImplementation(async (input: any) => {
         const row = { id: `page-${input.type}`, slug: input.slug, type: input.type.toUpperCase(), status: input.status };
         state.pages.push(row);
@@ -69,6 +71,7 @@ vi.mock('@/lib/templates/registry', () => ({
 import { createFunnelWithDefaults } from '@/composition/create-funnel-with-defaults';
 
 beforeEach(() => {
+  state.domains = [{ id: 'd1' }];
   state.pages = [];
   state.addedSteps = [];
   state.createdPages = [];
@@ -78,6 +81,13 @@ beforeEach(() => {
 });
 
 describe('createFunnelWithDefaults', () => {
+  it('refuses before creating anything while the tenant has no domain', async () => {
+    state.domains = [];
+    await expect(createFunnelWithDefaults({ name: 'F' })).rejects.toMatchObject({ status: 409 });
+    expect(state.funnelCreate).not.toHaveBeenCalled();
+    expect(state.pageCreate).not.toHaveBeenCalled();
+  });
+
   it('creates the funnel and binds a thankyou step and an error step', async () => {
     const funnel = await createFunnelWithDefaults({ name: 'My Funnel' });
 

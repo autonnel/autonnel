@@ -4,12 +4,15 @@ import { isFeatureKey, type FeatureKey } from '../../domain/feature-key';
 import type { ApiKeyRepositoryPort } from '../../application/ports/outbound';
 
 interface ApiKeyRow {
-  id: string; tenantId: string; name: string | null; prefix: string; status: string;
+  id: string; tenantId: string; userId: string | null; name: string | null; prefix: string; status: string;
   scope: string[]; writeAccess: boolean; expiresAt: Date | null; createdAt: Date | null;
 }
 
 type RawClient = { apiKey: { findFirst: Function } };
 type ScopedClient = { apiKey: { findMany: Function; upsert: Function } };
+
+// Stored in api_keys.scope when the key has no ceiling and simply acts as its owner.
+export const OWNER_SCOPE = '*';
 
 // findByHashGlobal uses the RAW (un-scoped) client: a Bearer key is resolved before any tenant context exists.
 export class PrismaApiKeyRepository implements ApiKeyRepositoryPort {
@@ -22,7 +25,7 @@ export class PrismaApiKeyRepository implements ApiKeyRepositoryPort {
   }
 
   async listByTenant(): Promise<ApiClientCredential[]> {
-    const rows = (await this.scoped.apiKey.findMany({})) as ApiKeyRow[];
+    const rows = (await this.scoped.apiKey.findMany({ orderBy: { createdAt: 'desc' } })) as ApiKeyRow[];
     return rows.map(toApiKeyAggregate);
   }
 
@@ -31,8 +34,8 @@ export class PrismaApiKeyRepository implements ApiKeyRepositoryPort {
     await this.scoped.apiKey.upsert({
       where: { id: s.id },
       create: {
-        id: s.id, name: s.name, prefix: s.prefix, keyHash, status: s.status,
-        scope: s.scope.toArray().map(String), writeAccess: s.writeAccess, expiresAt: s.expiresAt,
+        id: s.id, userId: s.ownerUserId, name: s.name, prefix: s.prefix, keyHash, status: s.status,
+        scope: s.scope ? s.scope.toArray().map(String) : [OWNER_SCOPE], writeAccess: s.writeAccess, expiresAt: s.expiresAt,
       } as never,
       update: { status: s.status, writeAccess: s.writeAccess, expiresAt: s.expiresAt } as never,
     });
@@ -40,11 +43,13 @@ export class PrismaApiKeyRepository implements ApiKeyRepositoryPort {
 }
 
 function toApiKeyAggregate(row: ApiKeyRow): ApiClientCredential {
-  const keys = row.scope.filter(isFeatureKey) as FeatureKey[];
+  const scope = row.scope.includes(OWNER_SCOPE)
+    ? null
+    : PermissionSet.of(row.scope.filter(isFeatureKey) as FeatureKey[]);
   return ApiClientCredential.rehydrate({
-    id: row.id, name: row.name ?? null, prefix: row.prefix,
+    id: row.id, name: row.name ?? null, prefix: row.prefix, ownerUserId: row.userId ?? null,
     status: row.status === 'revoked' ? ApiKeyStatus.Revoked : ApiKeyStatus.Active,
-    scope: PermissionSet.of(keys), writeAccess: row.writeAccess, expiresAt: row.expiresAt,
+    scope, writeAccess: row.writeAccess, expiresAt: row.expiresAt,
     createdAt: row.createdAt ?? null,
   });
 }

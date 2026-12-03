@@ -2,6 +2,7 @@ import { t, type TranslationKey } from './translations';
 import { formatMoney } from '@/lib/i18n/format-money';
 
 const EXACT_MESSAGE_KEYS: Record<string, TranslationKey> = {
+  ORDER_LIMIT_REACHED: 'orderLimit.reached',
   'Variant is not sellable': 'checkout.productUnavailable',
   'Upsell variant is not sellable': 'checkout.productUnavailable',
   'Cannot assemble a checkout from an empty cart': 'checkout.chooseProduct',
@@ -17,6 +18,17 @@ const EXACT_MESSAGE_KEYS: Record<string, TranslationKey> = {
   'Coupon not found': 'orderSummary.invalidCoupon',
   'Unknown coupon code': 'orderSummary.invalidCoupon',
   'Coupon is not redeemable': 'orderSummary.invalidCoupon',
+  // Error codes of /api/payment/intent; buyers never see the raw code.
+  invalid_session: 'payment.couldNotStart',
+  invalid_request: 'payment.couldNotStart',
+  empty_cart: 'checkout.chooseProduct',
+  intent_canceled: 'payment.failedTryAgain',
+  intent_failed: 'payment.failedTryAgain',
+  COD_ADDRESS_NOT_FOUND: 'cod.addressNotFound',
+  COD_ADDRESS_IMPRECISE: 'cod.addressImprecise',
+  COD_POSTAL_MISMATCH: 'cod.postalMismatch',
+  COD_COUNTRY_MISMATCH: 'cod.countryMismatch',
+  COD_ADDRESS_CHECK_UNAVAILABLE: 'cod.checkUnavailable',
 };
 
 const MIN_ORDER = /^Order must be at least (.+)$/;

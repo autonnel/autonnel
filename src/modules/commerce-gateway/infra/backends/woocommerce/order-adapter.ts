@@ -23,6 +23,7 @@ interface WooAddress {
   postcode?: string;
   country?: string;
   email?: string;
+  phone?: string;
 }
 
 function splitName(fullName: unknown): { first_name?: string; last_name?: string } {
@@ -45,6 +46,7 @@ function addressFrom(customer: Record<string, unknown>): WooAddress {
     state: str(ship.region),
     postcode: str(ship.postalCode),
     country: str(ship.countryCode),
+    phone: str(customer.phone),
   };
 }
 

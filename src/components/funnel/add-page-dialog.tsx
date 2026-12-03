@@ -11,6 +11,7 @@ import {
   UNIQUE_PAGE_TYPES,
 } from './types';
 import type { FunnelPage, Page } from './types';
+import { apiErrorMessage, type ApiErrorBody } from './api-error';
 
 interface AddPageModalProps {
   funnelId: string;
@@ -76,8 +77,8 @@ export default function AddPageModal({
       if (response.ok) {
         window.location.reload();
       } else {
-        const error = (await response.json()) as { error?: string };
-        alert(error.error || 'Failed to add page');
+        const error = (await response.json().catch(() => ({}))) as ApiErrorBody;
+        alert(apiErrorMessage(error, 'Failed to add page'));
       }
     } catch (err) {
       console.error(err);

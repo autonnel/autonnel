@@ -35,6 +35,23 @@ describe('runImageGeneration', () => {
   });
 });
 
+describe('page-scoped generation', () => {
+  it('image job with pageId stores via the page storage', async () => {
+    callImage.mockResolvedValue('https://static.own.com/ai-generated/x.png');
+    await runImageGeneration({ prompt: 'a cat', pageId: 'p1' });
+    expect(callImage.mock.calls[0][0]).toMatchObject({ pageId: 'p1' });
+  });
+
+  it('video job with pageId stores via the page storage', async () => {
+    getLlmModel.mockResolvedValue(videoModel);
+    const job = { id: 'prov-job-9', status: 'succeeded', outputUrl: 'https://prov/v.mp4' };
+    getVideoProvider.mockReturnValue({ createJob: vi.fn(), getJob: vi.fn(async () => job) });
+    normalizeVideoToS3Url.mockResolvedValue('https://static.own.com/ai-generated/v.mp4');
+    await runVideoGeneration({ prompt: 'a wave', pageId: 'p1' }, { externalRef: 'prov-job-9' });
+    expect(normalizeVideoToS3Url).toHaveBeenCalledWith(job, undefined, { pageId: 'p1' });
+  });
+});
+
 describe('runVideoGeneration', () => {
   it('first run creates the provider job and defers with its external id', async () => {
     const createJob = vi.fn(async () => ({ id: 'prov-job-9' }));

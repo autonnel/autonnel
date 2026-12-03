@@ -3,23 +3,11 @@ import { Loader2 } from 'lucide-react';
 import { Button as DsButton, Card as DsCard, Badge as DsBadge } from '../primitives/ds';
 import { FormInput, AlertBox } from '../primitives';
 import { apiCall, ApiCallError } from '@/lib/api/client';
-
-interface StorageConfig {
-  endpoint: string;
-  region: string;
-  bucket: string;
-  accessKeyId: string;
-  secretAccessKey: string;
-  keyPrefix: string;
-}
+import S3StorageFields, { EMPTY_S3_FIELDS as EMPTY, KEEP_SECRET_SENTINEL, type S3StorageFieldValues as StorageConfig } from './S3StorageFields';
 
 interface StoragePanelProps {
   initial: StorageConfig & { hasConfig: boolean; staticDomain: string };
 }
-
-const KEEP_SECRET_SENTINEL = '****';
-
-const EMPTY: StorageConfig = { endpoint: '', region: 'auto', bucket: '', accessKeyId: '', secretAccessKey: '', keyPrefix: '' };
 
 export default function StoragePanel({ initial }: StoragePanelProps) {
   const [config, setConfig] = useState<StorageConfig>({
@@ -132,27 +120,20 @@ export default function StoragePanel({ initial }: StoragePanelProps) {
         </DsCard>
       ) : (
         <DsCard>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <FormInput label="Endpoint" value={config.endpoint} onChange={e => setConfig({ ...config, endpoint: e.target.value })} placeholder="https://s3.amazonaws.com" />
-            <FormInput label="Region" value={config.region} onChange={e => setConfig({ ...config, region: e.target.value })} placeholder="auto" />
-            <FormInput label="Bucket" value={config.bucket} onChange={e => setConfig({ ...config, bucket: e.target.value })} placeholder="my-bucket" />
-            <FormInput label="Access Key ID" value={config.accessKeyId} onChange={e => setConfig({ ...config, accessKeyId: e.target.value })} placeholder="AKIA..." />
-            <FormInput label="Secret Access Key" type="password" value={config.secretAccessKey} onChange={e => setConfig({ ...config, secretAccessKey: e.target.value })} placeholder={hasConfig ? 'Leave blank to keep' : 'Enter secret key'} />
-            <FormInput
-              label="Static Domain"
-              value={staticDomain}
-              onChange={e => setStaticDomain(e.target.value)}
-              placeholder="static.example.com"
-              hint="CDN-facing domain used to serve uploaded assets. Leave empty to skip the static-domain access test."
-            />
-            <FormInput
-              label="Key Prefix (advanced, optional)"
-              value={config.keyPrefix}
-              onChange={e => setConfig({ ...config, keyPrefix: e.target.value })}
-              placeholder=""
-              hint="Optional prefix prepended to every uploaded object key. Leave empty unless you share a bucket across multiple installations."
-            />
-          </div>
+          <S3StorageFields
+            value={config}
+            onChange={setConfig}
+            hasStoredSecret={hasConfig}
+            beforeKeyPrefix={
+              <FormInput
+                label="Static Domain"
+                value={staticDomain}
+                onChange={e => setStaticDomain(e.target.value)}
+                placeholder="static.example.com"
+                hint="CDN-facing domain for uploaded assets: a label (static), a hostname or an https URL. Leave empty to use static.<root domain> of each site domain. Save & verify fetches a test file through the fallback default domain's static host; it is skipped when there is no fallback default domain or its host has no registrable root (IPs, workers.dev)."
+              />
+            }
+          />
           <div className="flex flex-wrap items-center gap-3 mt-5">
             <DsButton variant="primary" onClick={handleSave} disabled={saving}>
               {saving && <Loader2 className="h-4 w-4 animate-spin" />}

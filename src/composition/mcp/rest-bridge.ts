@@ -4,14 +4,19 @@ import type { ZodType } from "zod";
 import { requireFeature } from "@/modules/identity/published/principal";
 import { withApiPrincipal, requireWriteAccess } from "@/composition/external-auth";
 import { PageDashboardError } from "@/modules/authoring/application/page-dashboard-service";
+import { PageLockedError } from "@/lib/pages/page-lock";
 import { FunnelNotFoundError } from "@/modules/funnel-dashboard/application/manage-funnels.service";
+import { DomainConflictError, DomainNotFoundError } from "@/modules/site-config/application/manage-domains.service";
 import { FunnelStepError } from "@/modules/authoring/domain/funnel";
 import { CommerceNotConfiguredError } from "@/composition/make-commerce-gateway";
 import { UnsafeUrlError, ResponseTooLargeError } from "@/lib/utils/safe-url";
 import { StorageNotConfiguredError } from "@/lib/s3";
 import { createLogger } from "@/lib/logger";
-import { McpRequestError } from "./tool-errors";
+import { TagValidationError } from "@/lib/funnels/tags";
+import { McpConflictError, McpNotFoundError, McpPayloadTooLargeError, McpRequestError } from "./tool-errors";
 import { allToolDefinitions } from "./tools";
+import { isToolAvailable } from "./tool-definition";
+import { runAuditedToolCall } from "@/lib/audit/tool-call";
 
 const logger = createLogger("McpRestBridge");
 
@@ -106,6 +111,7 @@ export function toolRoute(toolName: string, opts: { status?: number } = {}): API
 
   return (context) =>
     withApiPrincipal(context, async (principal) => {
+      if (!(await isToolAvailable(definition))) return json({ error: `${toolName} is not available in this deployment` }, 404);
       requireFeature(definition.requiredFeature);
       if (definition.writeAccess) requireWriteAccess(principal);
 
@@ -124,7 +130,7 @@ export function toolRoute(toolName: string, opts: { status?: number } = {}): API
       }
 
       try {
-        const result = await definition.handler(parsed.data, { locals: context.locals });
+        const result = await runAuditedToolCall(definition, () => definition.handler(parsed.data, { locals: context.locals }));
         return json(result, opts.status ?? 200);
       } catch (err) {
         // McpRequestError, FunnelStepError and CommerceNotConfiguredError are all caller-fixable
@@ -133,11 +139,18 @@ export function toolRoute(toolName: string, opts: { status?: number } = {}): API
         // Without these branches they fall to the 500 below and read as a server fault.
         if (err instanceof UnsafeUrlError) return json({ error: err.message }, 400);
         if (err instanceof ResponseTooLargeError) return json({ error: err.message }, 400);
+        if (err instanceof McpNotFoundError) return json({ error: err.message }, 404);
+        if (err instanceof McpConflictError) return json({ error: err.message }, 409);
+        if (err instanceof McpPayloadTooLargeError) return json({ error: err.message }, 413);
         if (err instanceof McpRequestError) return json({ error: err.message }, 400);
         if (err instanceof FunnelStepError) return json({ error: err.message }, 400);
         if (err instanceof CommerceNotConfiguredError) return json({ error: err.message }, 400);
+        if (err instanceof PageLockedError) return json({ error: err.message, code: err.code }, 423);
         if (err instanceof PageDashboardError) return json({ error: err.message }, err.status);
         if (err instanceof FunnelNotFoundError) return json({ error: err.message }, 404);
+        if (err instanceof TagValidationError) return json({ error: err.message }, 400);
+        if (err instanceof DomainNotFoundError) return json({ error: err.message }, 404);
+        if (err instanceof DomainConflictError) return json({ error: err.message }, 409);
         if (err instanceof StorageNotConfiguredError) return json({ error: err.message, code: err.code }, 412);
         logger.error("Tool route failed", { error: err, tool: toolName });
         return json({ error: "Internal error" }, 500);

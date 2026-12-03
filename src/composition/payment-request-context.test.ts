@@ -15,7 +15,7 @@ describe('payment request context', () => {
   it('builds buyer, lines and provider URLs', () => {
     const ctx = buildPaymentRequestContext({
       slug: 'ACME', saleRef: 'sale-1', snapshot,
-      request: { origin: 'https://shop.example', clientIp: '1.2.3.4', userAgent: 'UA', returnTo: '/thanks?x=1', cancelTo: '/checkout', pageId: 'p1', funnelId: 'f1' },
+      request: { origin: 'https://shop.example', host: 'shop.example', clientIp: '1.2.3.4', userAgent: 'UA', returnTo: '/thanks?x=1', cancelTo: '/checkout', pageId: 'p1', funnelId: 'f1' },
     });
     expect(ctx.buyer).toEqual({ email: 'ada@example.com', fullName: 'Ada Lovelace', shopperId: 'h1', address: snapshot.buyer.address });
     expect(ctx.lines).toEqual([{ sku: 'v1', title: 'Widget', quantity: 2, unitPriceMinor: 1250, currencyCode: 'USD' }]);
@@ -27,15 +27,23 @@ describe('payment request context', () => {
   });
 
   it('maps request fields to return targets', () => {
-    expect(returnTargetsOf({ origin: 'https://s', returnTo: '/a', cancelTo: '/b', pageId: 'p', funnelId: 'f' })).toEqual({ next: '/a', cancel: '/b', pageId: 'p', funnelId: 'f' });
-    expect(returnTargetsOf({ origin: 'https://s' })).toBeUndefined();
+    expect(returnTargetsOf({ origin: 'https://s', host: 's', returnTo: '/a', cancelTo: '/b', pageId: 'p', funnelId: 'f' })).toEqual({ next: '/a', cancel: '/b', pageId: 'p', funnelId: 'f' });
+    expect(returnTargetsOf({ origin: 'https://s', host: 's' })).toBeUndefined();
     expect(returnTargetsOf(undefined)).toBeUndefined();
   });
 
   it('adds return targets to the snapshot only when present', () => {
-    expect(snapshotWithReturnTargets(snapshot, { origin: 'https://s', returnTo: '/a' })).toEqual({ ...snapshot, returnTargets: { next: '/a' } });
-    expect(snapshotWithReturnTargets(snapshot, { origin: 'https://s' })).toBe(snapshot);
+    expect(snapshotWithReturnTargets(snapshot, { origin: 'https://s', host: 's', returnTo: '/a' })).toEqual({ ...snapshot, returnTargets: { next: '/a' } });
+    expect(snapshotWithReturnTargets(snapshot, { origin: 'https://s', host: 's' })).toBe(snapshot);
     expect(snapshotWithReturnTargets(undefined, undefined)).toBeUndefined();
+  });
+
+  it('records the PayPal button flow from the submit body on the snapshot', () => {
+    const req = new Request('https://s.test/api/checkout/submit');
+    const express = checkoutRequestInfo(req, undefined, { paymentFlow: 'express' });
+    expect(express.paymentFlow).toBe('express');
+    expect(snapshotWithReturnTargets(snapshot, express)).toEqual({ ...snapshot, paymentFlow: 'express' });
+    expect(checkoutRequestInfo(req, undefined, { paymentFlow: 'bogus' }).paymentFlow).toBeUndefined();
   });
 
   it('uses the phone channel when the buyer has no email', () => {
@@ -60,13 +68,23 @@ describe('payment request context', () => {
     clientIp.value = '9.9.9.9';
     const req = new Request('https://shop.example/api/checkout/submit', { headers: { 'cf-connecting-ip': '9.9.9.9', 'user-agent': 'UA' } });
     const info = checkoutRequestInfo(req, '127.0.0.1', { returnTo: '/next', cancelTo: 'https://evil/x', pageId: 'p', funnelId: 'f' });
-    expect(info).toEqual({ origin: 'https://shop.example', clientIp: '9.9.9.9', userAgent: 'UA', returnTo: '/next', cancelTo: undefined, pageId: 'p', funnelId: 'f' });
+    expect(info).toEqual({ origin: 'https://shop.example', host: 'shop.example', clientIp: '9.9.9.9', userAgent: 'UA', returnTo: '/next', cancelTo: undefined, pageId: 'p', funnelId: 'f' });
   });
 
   it('falls back to the socket address when the helper cannot attribute the request', () => {
     clientIp.value = 'unknown';
     const info = checkoutRequestInfo(new Request('https://shop.example/x'), '127.0.0.1', {});
     expect(info.clientIp).toBe('127.0.0.1');
+  });
+
+  it('carries the card instrument from the submit body to the provider context', () => {
+    const req = new Request('https://shop.example/x');
+    const card = checkoutRequestInfo(req, undefined, { instrument: 'card' });
+    expect(buildPaymentRequestContext({ slug: 'PAYPAL', saleRef: 's', request: card }).instrument).toBe('card');
+    for (const instrument of [undefined, 'paypal', 1]) {
+      const other = checkoutRequestInfo(req, undefined, { instrument });
+      expect(buildPaymentRequestContext({ slug: 'PAYPAL', saleRef: 's', request: other }).instrument).toBeUndefined();
+    }
   });
 
   it.each([

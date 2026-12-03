@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import path from "node:path";
-import { CORE_SRC_DIR, coreAtAlias, defineCloudflareBaseConfig, tailwindCoreSource } from "./cloudflare-base";
+import { CORE_SRC_DIR, coreAtAlias, defineCloudflareBaseConfig, tailwindCoreSource, tailwindPluginSources } from "./cloudflare-base";
 import { defineAutonnelCloudflareConfig } from "./cloudflare-preset";
 
 const root = process.cwd();
@@ -67,6 +67,20 @@ describe("tailwindCoreSource", () => {
     const globalCss = path.join(CORE_SRC_DIR, "styles/global.css");
     expect(transform("a{}", `${globalCss}?direct`).code).toBe(`a{}\n@source "${CORE_SRC_DIR}";\n`);
     expect(transform("a{}", "/overlay/src/styles/global.css")).toBeNull();
+  });
+});
+
+describe("tailwindPluginSources", () => {
+  it("appends one @source per plugin directory to the core global.css only", () => {
+    const { transform } = tailwindPluginSources(["/p/a/ui", "/p/b/ui"]) as any;
+    const globalCss = path.join(CORE_SRC_DIR, "styles/global.css");
+    expect(transform("a{}", globalCss).code).toBe('a{}\n@source "/p/a/ui";\n@source "/p/b/ui";\n');
+    expect(transform("a{}", "/overlay/src/styles/global.css")).toBeNull();
+  });
+
+  it("does nothing without directories", () => {
+    const { transform } = tailwindPluginSources([]) as any;
+    expect(transform("a{}", path.join(CORE_SRC_DIR, "styles/global.css"))).toBeNull();
   });
 });
 

@@ -1,0 +1,68 @@
+---
+import { DOMAIN_PARAM, type DomainOption } from '@/lib/dashboard/domain-filter';
+import { dsSelectClass } from '@/components/primitives/field-styles';
+import { cn } from '@/lib/utils';
+
+interface Props {
+  options: DomainOption[];
+  selected: string[];
+}
+
+const { options, selected } = Astro.props;
+const visible = options.length >= 2;
+const summary =
+  selected.length === 0 ? 'All domains' : selected.length === 1 ? selected[0] : `${selected.length} domains`;
+---
+{visible && (
+  <div class="flex flex-col gap-1">
+    <label class="text-[11.5px] uppercase tracking-[0.02em] text-ds-muted">Domain</label>
+    <details class="domain-multi relative" data-all-label="All domains">
+      <summary
+        class={cn(dsSelectClass, "h-8 w-[220px] list-none [&::-webkit-details-marker]:hidden items-center text-[13px]")}
+        title={selected.join(', ')}
+      >
+        <span class="domain-multi-summary truncate">{summary}</span>
+      </summary>
+      <div class="absolute z-30 mt-1 w-[280px] max-h-[340px] overflow-y-auto rounded-[8px] border border-ds-line bg-ds-card shadow-lg p-1.5">
+        <div class="flex items-center justify-between px-2 py-1 text-[12px]">
+          <button type="button" class="domain-multi-clear text-ds-muted hover:text-ds-ink">All domains</button>
+          <span class="text-ds-faint">Apply to filter</span>
+        </div>
+        {options.map((o) => (
+          <label class="flex items-center gap-2 px-2 py-1.5 rounded-[6px] hover:bg-ds-surface2 text-[13px] text-ds-ink cursor-pointer">
+            <input
+              type="checkbox"
+              name={DOMAIN_PARAM}
+              value={o.host}
+              checked={selected.includes(o.host)}
+              class="rounded border-ds-line"
+            />
+            <span class="truncate">{o.host}</span>
+          </label>
+        ))}
+      </div>
+    </details>
+  </div>
+)}
+
+<script>
+  document.querySelectorAll<HTMLDetailsElement>('details.domain-multi').forEach((root) => {
+    const summary = root.querySelector('.domain-multi-summary');
+    const boxes = [...root.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
+    const render = () => {
+      const picked = boxes.filter((b) => b.checked).map((b) => b.value);
+      if (summary) {
+        summary.textContent =
+          picked.length === 0 ? root.dataset.allLabel || '' : picked.length === 1 ? picked[0] : `${picked.length} domains`;
+      }
+    };
+    boxes.forEach((b) => b.addEventListener('change', render));
+    root.querySelector('.domain-multi-clear')?.addEventListener('click', () => {
+      boxes.forEach((b) => (b.checked = false));
+      render();
+    });
+    document.addEventListener('click', (e) => {
+      if (root.open && !root.contains(e.target as Node)) root.open = false;
+    });
+  });
+</script>

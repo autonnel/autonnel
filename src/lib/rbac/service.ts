@@ -5,6 +5,8 @@ import {
   getPermissionAdminIdsAsync,
   FEATURES,
   VIRTUAL_ADMIN_ROLE_NAME,
+  allFeatureIds,
+  grantsToFeatureIds,
   type FeatureId,
 } from './config';
 import {
@@ -14,24 +16,9 @@ import {
   invalidateAllPermissionCaches,
   PERMISSION_CACHE_TTL,
 } from './cache';
+import { navVisibility } from '@/lib/dashboard/nav';
 
 export { invalidateUserRolesCache, invalidateAllPermissionCaches };
-
-const ALL_FEATURES: FeatureId[] = Object.values(FEATURES) as FeatureId[];
-
-// roles.grants is a single free-text column shared with the identity module's own catalog
-// (src/modules/identity/infra/feature-catalog.ts), which uses UPPER_SNAKE keys and is the only
-// catalog PUT /api/permissions/roles/:id/features validates against -- so every grant a real role
-// holds is written in that format, never in this catalog's lower.dotted one. Normalize both shapes
-// to the same case/separator-insensitive key so a grant written in either format still resolves to
-// this catalog's canonical FeatureId here, instead of silently matching nothing.
-function normalizeFeatureKey(key: string): string {
-  return key.toUpperCase().replace(/[^A-Z0-9]/g, '');
-}
-
-const FEATURE_BY_NORMALIZED_KEY: ReadonlyMap<string, FeatureId> = new Map(
-  ALL_FEATURES.map((feature) => [normalizeFeatureKey(feature), feature])
-);
 
 export async function getUserRoles(userId: string): Promise<string[]> {
   return cacheGetOrSet(buildUserRolesCacheKey(userId), withJitter(PERMISSION_CACHE_TTL), async () => {
@@ -50,10 +37,7 @@ async function loadFeaturesForRoleNames(roleNames: string[]): Promise<Set<Featur
     const role = await repo.getRoleByName(name);
     if (!role) continue;
     const features = await repo.listRoleFeatures(role.id);
-    for (const raw of features) {
-      const mapped = FEATURE_BY_NORMALIZED_KEY.get(normalizeFeatureKey(raw));
-      if (mapped) featureSet.add(mapped);
-    }
+    for (const feature of grantsToFeatureIds(features)) featureSet.add(feature);
   }
   return featureSet;
 }
@@ -61,18 +45,16 @@ async function loadFeaturesForRoleNames(roleNames: string[]): Promise<Set<Featur
 export async function getUserFeatures(userId: string): Promise<FeatureId[]> {
   return cacheGetOrSet(buildUserFeaturesCacheKey(userId), withJitter(PERMISSION_CACHE_TTL), async () => {
     const repo = getPermissionRepository();
-    if (await repo.isUserAdmin(userId)) return ALL_FEATURES;
+    if (await repo.isUserAdmin(userId)) return allFeatureIds();
 
     const dbRoles = await repo.getUserRoleNames(userId);
     return Array.from(await loadFeaturesForRoleNames(dbRoles));
   });
 }
 
-export async function userHasFeature(
-  userId: string,
-  feature: FeatureId
-): Promise<boolean> {
-  const features = await getUserFeatures(userId);
+// Takes a plain string so plugins can gate on the features they register.
+export async function userHasFeature(userId: string, feature: FeatureId | (string & {})): Promise<boolean> {
+  const features: readonly string[] = await getUserFeatures(userId);
   return features.includes(feature);
 }
 
@@ -100,30 +82,14 @@ export function deriveAccessibleNavIds(
   userId: string,
   providerId?: string
 ): string[] {
-  const featureSet = new Set(features);
-
-  const NAV_ORDER: { id: string; features: FeatureId[] }[] = [
-    { id: 'pages', features: [FEATURES.PAGES] },
-    { id: 'funnels', features: [FEATURES.FUNNELS] },
-    { id: 'marketing', features: [FEATURES.MARKETING] },
-    { id: 'payment', features: [FEATURES.PAYMENT, FEATURES.PAYMENT_REFUND] },
-    { id: 'orders', features: [FEATURES.ORDERS] },
-    { id: 'analytics', features: [FEATURES.ANALYTICS] },
-    { id: 'settings', features: [FEATURES.SETTINGS, FEATURES.SETTINGS_RECALL, FEATURES.SETTINGS_COUPON] },
-  ];
-
-  const navIds: string[] = [];
-  for (const nav of NAV_ORDER) {
-    if (nav.features.some((f) => featureSet.has(f))) {
-      navIds.push(nav.id);
-    }
+  const visibility = navVisibility(new Set<string>(features));
+  if (canAccessPermissionsPage(userId, providerId)) {
+    visibility['settings.permissions'] = true;
+    visibility.settings = true;
   }
-
-  if (featureSet.has(FEATURES.PERMISSIONS) || canAccessPermissionsPage(userId, providerId)) {
-    navIds.push('permissions');
-  }
-
-  return navIds;
+  return Object.entries(visibility)
+    .filter(([, visible]) => visible)
+    .map(([id]) => id);
 }
 
 export async function getAccessibleNavIds(userId: string, providerId?: string): Promise<string[]> {

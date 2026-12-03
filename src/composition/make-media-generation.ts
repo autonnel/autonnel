@@ -23,10 +23,11 @@ export interface MediaGenerationInput {
   inputImage?: string;
   modelName?: string;
   duration?: number;
+  pageId?: string;
 }
 
-interface ImagePayload { prompt: string; aspectRatio?: string; inputImage?: string; modelName?: string }
-interface VideoPayload { prompt: string; aspectRatio?: string; inputImage?: string; modelName?: string; duration?: number }
+interface ImagePayload { prompt: string; aspectRatio?: string; inputImage?: string; modelName?: string; pageId?: string }
+interface VideoPayload extends ImagePayload { duration?: number }
 
 // Video re-poll spacing. The generic jobs.poll cron only fires every 5 min, so this is a floor.
 const VIDEO_POLL_INTERVAL_MS = 5_000;
@@ -38,6 +39,7 @@ export async function runImageGeneration(payload: unknown): Promise<{ url: strin
     aspectRatio: p.aspectRatio,
     inputImageUrl: p.inputImage,
     modelName: p.modelName,
+    pageId: p.pageId,
   });
   return { url };
 }
@@ -60,7 +62,7 @@ export async function runVideoGeneration(
   }
 
   const job = await provider.getJob(ctx.externalRef, row);
-  if (job.status === 'succeeded') return { url: await normalizeVideoToS3Url(job, undefined) };
+  if (job.status === 'succeeded') return { url: await normalizeVideoToS3Url(job, undefined, { pageId: p.pageId }) };
   if (job.status === 'failed' || job.status === 'cancelled') {
     throw new Error(job.error ?? `video generation ${job.status}`);
   }
@@ -89,6 +91,7 @@ export async function enqueueMediaGeneration(locals: unknown, input: MediaGenera
       inputImage: input.inputImage,
       modelName: input.modelName,
       duration: input.duration,
+      pageId: input.pageId,
     },
     dispatch: 'CRON_POLL', // first attempt runs in the background below; video re-polls drain via the jobs.poll cron
     maxAttempts: input.type === 'video' ? 5 : 3,

@@ -1,4 +1,10 @@
 import { describe, it, expect, vi } from 'vitest';
+
+// Audit rows are covered by the *.audit tests; here they would only hit the dummy test database.
+vi.mock('@/lib/audit/record', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/audit/record')>()),
+  recordAudit: () => undefined,
+}));
 import { DashboardPasswordResetService, UserNotFoundError } from './dashboard-password-reset-service';
 import { generatePassword } from '@/cli/password-reset';
 

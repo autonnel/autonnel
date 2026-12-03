@@ -60,8 +60,26 @@ describe('SubmitCheckoutService', () => {
       buyer: expect.objectContaining({ fullName: 'Ada', channel: 'email', normalized: 'ada@example.com', hashedIdentity: 'h:ada@example.com' }),
       lines: [expect.objectContaining({ variantExternalId: 'gid://v/1', quantity: 2, unitPriceMinor: 1000, currencyCode: 'USD' })],
     }));
+    expect((payments.createIntent.mock.calls[0] as unknown[])[5]).toBeUndefined();
     const events = publisher.publish.mock.calls[0]![0] as any[];
     expect(events.some((e: any) => e.type === 'CheckoutSubmitted' && e.payload.hashedIdentity === 'h:ada@example.com' && e.payload.saleRef === 'sale_1')).toBe(true);
+  });
+
+  it('records the storefront host on the checkout snapshot', async () => {
+    const payments = { createIntent: vi.fn(async (ref: string) => ({ clientHandle: `cs_${ref}` })) };
+    const svc = new SubmitCheckoutService({
+      assembly: new CheckoutAssemblyService(),
+      payments: payments as any,
+      publisher: { publish: vi.fn(async () => {}) } as any,
+      couponGuard: passingGuard,
+      newSaleId: () => 'sale_1',
+      clock: () => now,
+      maxPriceAgeMs: 5 * 60_000,
+    });
+
+    await svc.execute({ session: session(), buyer, coupon: null, captureMethod: 'automatic', host: 'shop-b.example.com' });
+
+    expect((payments.createIntent.mock.calls[0] as unknown[])[4]).toMatchObject({ host: 'shop-b.example.com' });
   });
 
   it('applies a coupon to the captured total and re-validates it against the authoritative record', async () => {

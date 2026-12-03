@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 
 const { getConfig, findMany } = vi.hoisted(() => ({
   getConfig: vi.fn(async () => ({ url: 'https://stale.example' })),
-  findMany: vi.fn(async () => [
+  findMany: vi.fn(async (_args: unknown) => [
   { id: 'j1', status: 'FAILED', attemptCount: 2, maxAttempts: 12, payload: { label: 'purchase S1' }, failureReason: 'HTTP 503', createdAt: new Date(0), updatedAt: new Date(0) },
   { id: 'j2', status: 'SUCCEEDED', attemptCount: 1, maxAttempts: 12, payload: { url: 'x' }, failureReason: null, createdAt: new Date(0), updatedAt: new Date(0) },
   ]),

@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const h = vi.hoisted(() => ({
@@ -47,7 +48,7 @@ function ctx(platform: string, query: Record<string, string> = {}): any {
 }
 
 beforeEach(() => {
-  requireFeature.mockClear();
+  requireFeature.mockReset();
   getPrincipal.mockClear();
   getPrincipal.mockReturnValue({ kind: 'user', userId: 'user-1', tenantId: 'tenant-1' });
   getAdsOAuthApp.mockClear();
@@ -59,6 +60,13 @@ beforeEach(() => {
 });
 
 describe('GET /api/ads/oauth/[platform]/authorize', () => {
+  it('accepts a MARKETING-only principal (the Marketing page connect dialog)', async () => {
+    requireFeature.mockImplementation((key: string) => { if (key !== 'MARKETING') throw new ForbiddenError(key as never); });
+    const res = await GET(ctx('META'));
+    expect(res.status).not.toBe(401);
+    expect(res.status).not.toBe(403);
+  });
+
   it('requires the SETTINGS_ADS feature', async () => {
     getAdsOAuthApp.mockResolvedValue({ clientId: 'id', clientSecret: 'secret' });
     await GET(ctx('META'));
@@ -67,15 +75,15 @@ describe('GET /api/ads/oauth/[platform]/authorize', () => {
 
   it('returns a clean 401, not a 500, for an unauthenticated request', async () => {
     getPrincipal.mockReturnValue(null);
-    requireFeature.mockImplementationOnce(() => { throw new ForbiddenError('SETTINGS_ADS' as never); });
+    requireFeature.mockImplementation((key: string) => { throw new ForbiddenError(key as never); });
     const res = await GET(ctx('META'));
 
     expect(res.status).toBe(401);
     expect(getAdsOAuthApp).not.toHaveBeenCalled();
   });
 
-  it('returns a clean 403, not a 500, when the principal lacks the feature', async () => {
-    requireFeature.mockImplementationOnce(() => { throw new ForbiddenError('SETTINGS_ADS' as never); });
+  it('returns a clean 403, not a 500, when the principal has neither SETTINGS_ADS nor MARKETING', async () => {
+    requireFeature.mockImplementation((key: string) => { throw new ForbiddenError(key as never); });
     const res = await GET(ctx('META'));
 
     expect(res.status).toBe(403);
@@ -130,13 +138,12 @@ describe('GET /api/ads/oauth/[platform]/authorize', () => {
   });
 
   describe('?mode=relay', () => {
-    it('refuses a relay-disabled platform (TIKTOK) with a clear 412, never starting a flow', async () => {
+    it('sends TIKTOK to the relay Marketing API endpoint, not its creator-content tiktok endpoint', async () => {
       const res = await GET(ctx('TIKTOK', { mode: 'relay' }));
 
-      expect(res.status).toBe(412);
-      const body = await res.text();
-      expect(body).toContain('TIKTOK');
-      expect(issueOAuthState).not.toHaveBeenCalled();
+      expect(res.status).toBe(302);
+      expect(new URL(res.headers.get('location')!).pathname).toBe('/api/auth/tiktok-ads');
+      expect(getAdsOAuthApp).not.toHaveBeenCalled();
     });
 
     it('refuses BING_ADS in relay mode too, via the same allowlist as byo mode', async () => {
@@ -174,6 +181,31 @@ describe('GET /api/ads/oauth/[platform]/authorize', () => {
       const callbackUrl = new URL(location.searchParams.get('callback_url')!);
       expect(callbackUrl.pathname).toBe('/api/ads/oauth/relay/callback');
       expect(callbackUrl.searchParams.get('state')).toBe('signed-state-token');
+      expect(callbackUrl.searchParams.has('return')).toBe(false);
+    });
+
+    it('carries an allowlisted return target on the callback_url and drops anything else', async () => {
+      const marketing = new URL((await GET(ctx('META', { mode: 'relay', return: 'marketing' }))).headers.get('location')!);
+      expect(new URL(marketing.searchParams.get('callback_url')!).searchParams.get('return')).toBe('marketing');
+
+      const other = new URL((await GET(ctx('META', { mode: 'relay', return: 'https://evil.example' }))).headers.get('location')!);
+      expect(new URL(other.searchParams.get('callback_url')!).searchParams.has('return')).toBe(false);
+    });
+  });
+
+  describe('return target in byo mode', () => {
+    it('sets a short-lived return cookie for an allowlisted target, since the redirect_uri must stay fixed', async () => {
+      getAdsOAuthApp.mockResolvedValue({ clientId: 'id', clientSecret: 'secret' });
+      const res = await GET(ctx('META', { return: 'marketing' }));
+      expect(res.status).toBe(302);
+      expect(res.headers.get('location')).toBe('https://provider.example/authorize?x=1');
+      expect(res.headers.get('set-cookie')).toMatch(/^autonnel_ads_oauth_return=marketing;.*Max-Age=900/);
+    });
+
+    it('clears any stale return cookie when no target is given', async () => {
+      getAdsOAuthApp.mockResolvedValue({ clientId: 'id', clientSecret: 'secret' });
+      const res = await GET(ctx('META'));
+      expect(res.headers.get('set-cookie')).toMatch(/^autonnel_ads_oauth_return=;.*Max-Age=0/);
     });
   });
 });

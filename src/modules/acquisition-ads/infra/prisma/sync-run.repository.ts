@@ -33,6 +33,7 @@ export class PrismaAdSyncRunRepository implements AdSyncRunRepositoryPort {
     daysUpserted: number;
     truncated: boolean;
     error?: string;
+    breakdownError?: string;
   }): Promise<void> {
     await this.delegate.update({
       where: { id: input.runId },
@@ -43,6 +44,7 @@ export class PrismaAdSyncRunRepository implements AdSyncRunRepositoryPort {
         daysUpserted: input.daysUpserted,
         truncated: input.truncated,
         error: input.error ?? null,
+        breakdownError: input.breakdownError ?? null,
       },
     });
   }

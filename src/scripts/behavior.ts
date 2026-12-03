@@ -1,6 +1,7 @@
 import { isMaskedCrossOriginError } from './masked-error';
 import { createAttentionTracker, TICK_MS, type AttentionTracker } from './attention';
 import { toCustomKind } from '@/lib/analytics/custom-event-name';
+import { paypalFlowOf } from '@/lib/analytics/payment-methods';
 import { createCustomEventTracker, findCustomEventName } from './custom-events';
 import { startLinkParamPropagation } from './link-propagation';
 
@@ -291,8 +292,8 @@ function setupCustomEvents(): void {
     enqueue('payment_submit', { hasBuyer: !!detail });
     if (detail?.address1 && detail?.city && detail?.postalCode) enqueue('shipping_submitted');
   });
-  window.addEventListener('autonnel:paypalCreateOrder', () =>
-    enqueue('payment_button_click', { provider: 'paypal' }),
+  window.addEventListener('autonnel:paypalCreateOrder', (event) =>
+    enqueue('payment_button_click', { provider: 'paypal', flow: paypalFlowOf(detailOf(event)?.type) }),
   );
   window.addEventListener('autonnel:paymentButtonClick', (event) =>
     enqueue('payment_button_click', { provider: detailOf(event)?.provider ?? null }),
@@ -302,6 +303,16 @@ function setupCustomEvents(): void {
     enqueue('payment_success', {
       orderId: detail?.orderId ?? null,
       provider: detail?.provider ?? null,
+    });
+  });
+  window.addEventListener('autonnel:paymentSdkFailure', (event) => {
+    const detail = detailOf(event);
+    enqueue('payment_error', {
+      message: detail?.reason ?? null,
+      provider: detail?.provider ?? null,
+      code: detail?.code ?? null,
+      online: navigator.onLine,
+      userAgent: navigator.userAgent,
     });
   });
   window.addEventListener('autonnel:showPaymentError', (event) => {

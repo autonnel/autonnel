@@ -21,6 +21,16 @@ describe("runtime plugins module", () => {
     expect(src).toContain("export const onRequest");
   });
 
+  it("publishes built-in asset paths with or without a plugins module", () => {
+    const bare = generateRuntimePluginsModuleSource("/core/register-plugins.ts", undefined, { modulePath: "/x.ts", paths: ["/a.css"] });
+    expect(bare).toContain('import { setBuiltinAssetPaths } from "/x.ts";');
+    expect(bare).toContain('setBuiltinAssetPaths(["/a.css"]);');
+    expect(bare.trim().endsWith("export const onRequest = (_context, next) => next();")).toBe(true);
+    const withPlugins = generateRuntimePluginsModuleSource("/core/register-plugins.ts", "/app/src/plugins.ts", { modulePath: "/x.ts", paths: ["/a.css"] });
+    expect(withPlugins).toContain("registerPlugins(pluginsModule.createPlugins(), { checkEngines: false });");
+    expect(withPlugins).toContain('setBuiltinAssetPaths(["/a.css"]);');
+  });
+
   it("resolves only its own virtual id", () => {
     const plugin = runtimePluginsVitePlugin("/core/register-plugins.ts");
     expect(plugin.resolveId(RUNTIME_PLUGINS_MODULE_ID)).toBe("\0" + RUNTIME_PLUGINS_MODULE_ID);

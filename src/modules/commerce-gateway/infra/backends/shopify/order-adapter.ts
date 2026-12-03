@@ -48,6 +48,7 @@ function mailingAddress(customer: Record<string, unknown>): Record<string, strin
     provinceCode: str(ship.region),
     zip: str(ship.postalCode),
     countryCode: str(ship.countryCode),
+    phone: str(customer.phone),
   };
   if (!address.address1 && !address.city) return undefined;
   return Object.fromEntries(Object.entries(address).filter((e): e is [string, string] => !!e[1]));

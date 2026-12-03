@@ -18,7 +18,7 @@ const principal = {
   kind: 'user' as const,
   userId: 'u1',
   tenantId: toTenantId('default'),
-  permissions: PermissionSet.of([toFeatureKey('SETTINGS')]),
+  permissions: PermissionSet.of([toFeatureKey('SETTINGS_STORAGE')]),
 };
 
 function run(): Promise<Response> {

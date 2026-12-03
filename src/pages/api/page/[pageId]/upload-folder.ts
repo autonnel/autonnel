@@ -3,8 +3,9 @@ import type { Prisma } from '@prisma/client';
 import { requireFeature } from '@/modules/identity/published/principal';
 import { getTenantPrisma } from '@/modules/platform/infra/prisma-tenant-extension';
 import { uploadToS3WithKey } from '@/lib/s3';
-import { getSiteUploadContext, buildUrlFromContext } from '@/lib/services/site-upload';
-import { requireS3Config } from '@/lib/config/storage';
+import { requirePageUploadTarget, buildUrlFromContext } from '@/lib/services/site-upload';
+import { PAGE_LOCKED_MESSAGE } from '@/lib/pages/page-lock';
+import { recordPageContentChange } from '@/lib/audit/snapshot';
 
 const MAX_FILE_SIZE = 50 * 1024 * 1024;
 const MAX_TOTAL_SIZE = 200 * 1024 * 1024;
@@ -51,13 +52,18 @@ function err(message: string, status: number): Response {
 export const POST: APIRoute = async ({ params, request }) => {
   await requireFeature('PAGES');
 
-  const uploadCtx = await getSiteUploadContext();
-  if (!uploadCtx) return err('Storage context unavailable', 404);
-
-  const s3Config = await requireS3Config();
-
   const page = await getTenantPrisma().page.findFirst({ where: { id: params.pageId } });
   if (!page) return err('Page not found', 404);
+  if (page.lockedAt) {
+    return new Response(JSON.stringify({ error: PAGE_LOCKED_MESSAGE, code: 'PAGE_LOCKED' }), {
+      status: 423,
+      headers: { 'content-type': 'application/json' },
+    });
+  }
+
+  const target = await requirePageUploadTarget(page.id);
+  if (!target) return err('Page not found', 404);
+  const { uploadCtx, s3Config } = target;
 
   const formData = await request.formData();
   const files = formData.getAll('files') as File[];
@@ -119,6 +125,11 @@ export const POST: APIRoute = async ({ params, request }) => {
       where: { pageId: params.pageId, s3Key: { in: dbRecords.map((r) => r.s3Key) } },
     });
     await db.pageAsset.createMany({ data: dbRecords as Prisma.PageAssetCreateManyInput[] });
+    recordPageContentChange(page, `Uploaded ${uploaded.length} files to page "${page.name}"`, {
+      field: 'assetsUploaded',
+      before: null,
+      after: uploaded.map((u) => u.path).join(', '),
+    });
   }
 
   return new Response(

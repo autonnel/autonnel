@@ -4,6 +4,7 @@ import { RolePolicy } from '../domain/role-policy';
 import { Email } from '../domain/email';
 import { DEFAULT_TENANT } from '../../shared-kernel/tenant-id';
 import { getTenantId } from './principal-resolution';
+import { recordAudit } from '@/lib/audit/record';
 import type { RegistrationService } from './registration-service';
 import type { InvitationService } from './invitation-service';
 import type {
@@ -53,6 +54,10 @@ export class RegistrationFlowService {
 
     const { userId } = await this.registration.register({ email: input.email, password: input.password });
     await this.ensureMembership(userId, roleIds);
+    // The invitation path is already recorded as invitation.accepted.
+    if (isFirstUser) {
+      recordAudit({ action: 'user.registered', entityType: 'user', entityId: userId, entityLabel: input.email, summary: `${input.email} registered as the first admin` });
+    }
     return { sessionToken: await this.mintSession(userId) };
   }
 

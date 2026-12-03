@@ -464,6 +464,7 @@ export function EditorWrapper({ initialData, planId, onSave, settingsPanel }: Ed
       <Puck
         config={puckConfig}
         data={initialData}
+        metadata={{ pageId: planId }}
         height="100%"
         plugins={plugins}
         ui={{

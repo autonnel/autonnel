@@ -1,6 +1,7 @@
 import { convertDateRangeToUtc } from '@/lib/utils';
 import { DEFAULT_TIMEZONE } from '@/lib/constants/timezone';
 import { DB_TO_FUNNEL_PAGE_TYPE } from '@/components/funnel/types';
+import { sumByCurrency, type CurrencyAmount } from './currency-totals';
 
 export type Tone = 'ok' | 'warn' | 'bad' | 'muted' | 'default';
 
@@ -344,7 +345,7 @@ export function aggregateMethodStats(input: MethodStatsInput): MethodStatsRow[] 
 
 export interface TrafficSourceInput {
   visits: Array<{ trafficSource?: string | null; urlParams?: Record<string, any> | null }>;
-  orders: Array<{ trafficSource?: string | null; totalUSD?: number | string | null; status: string }>;
+  orders: Array<{ trafficSource?: string | null; totalUSD?: number | string | null; currency?: string | null; status: string }>;
 }
 
 export interface TrafficSourceRow {
@@ -352,7 +353,7 @@ export interface TrafficSourceRow {
   label: string;
   visits: number;
   orders: number;
-  revenue: number;
+  revenue: CurrencyAmount[];
 }
 
 const SOURCE_LABELS: Record<string, string> = {
@@ -387,10 +388,11 @@ export function deriveTrafficSource(
 
 export function aggregateTrafficSources(input: TrafficSourceInput): TrafficSourceRow[] {
   const map = new Map<string, TrafficSourceRow>();
+  const paidBySource = new Map<string, Array<{ currency?: string | null; amount: number }>>();
   function ensure(src: string): TrafficSourceRow {
     let r = map.get(src);
     if (!r) {
-      r = { source: src, label: SOURCE_LABELS[src] || src, visits: 0, orders: 0, revenue: 0 };
+      r = { source: src, label: SOURCE_LABELS[src] || src, visits: 0, orders: 0, revenue: [] };
       map.set(src, r);
     }
     return r;
@@ -405,7 +407,12 @@ export function aggregateTrafficSources(input: TrafficSourceInput): TrafficSourc
     const r = ensure(src);
     r.orders++;
     const amt = o.totalUSD == null ? 0 : (typeof o.totalUSD === 'string' ? parseFloat(o.totalUSD) : o.totalUSD);
-    if (isFinite(amt)) r.revenue += amt;
+    const paid = paidBySource.get(src) ?? [];
+    paid.push({ currency: o.currency, amount: amt });
+    paidBySource.set(src, paid);
+  }
+  for (const [src, paid] of paidBySource) {
+    ensure(src).revenue = sumByCurrency(paid, (p) => p.currency, (p) => p.amount);
   }
   return Array.from(map.values()).sort((a, b) => b.visits - a.visits);
 }
@@ -432,3 +439,16 @@ export function formatMoney(amount: number | string | null | undefined, currency
   if (currency === 'USD') return `$${fixed}`;
   return `${fixed} ${currency}`;
 }
+
+// The "Click ID & non-DC only" checkbox posts a hidden clid=0 followed by clid=1 when ticked, so a missing
+// param (first visit, links from elsewhere) keeps the default of on.
+export function parseClickIdOnly(params: URLSearchParams): boolean {
+  const values = params.getAll('clid');
+  return values.length === 0 || values.includes('1');
+}
+
+export const FUNNEL_CLICK_ID_HINT =
+  'Counts only visitors who landed on this funnel with an ad click id (fbclid, gclid, gbraid, wbraid, ttclid, msclkid) within the selected dates, from a non-data-center network, so returning visitors without a new ad click and ad-platform crawlers (Meta re-opens every ad link from its own data centers) are left out. Untick to include organic, direct, test, returning and crawler visits.';
+
+export const CLICK_ID_HINT =
+  'Counts only visitors who landed at least once with an ad click id (fbclid, gclid, gbraid, wbraid, ttclid, msclkid) from a non-data-center network, which leaves out ad-platform crawlers (Meta re-opens every ad link from its own data centers). Untick to include organic, direct, test and crawler visits.';

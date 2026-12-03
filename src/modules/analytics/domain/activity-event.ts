@@ -18,6 +18,7 @@ export const ACTIVITY_KINDS = [
   'upsell_decline',
   'page_leave',
   'js_error',
+  'outbound_click',
 ] as const;
 
 export type KnownActivityKind = (typeof ACTIVITY_KINDS)[number];
@@ -53,6 +54,8 @@ export interface ActivityEvent {
   referrer: string | null;
   metadata: Record<string, unknown> | null;
   occurredAt: Date;
+  country: string | null;
+  asn: number | null;
 }
 
 export class InvalidActivityEventError extends Error {
@@ -129,5 +132,7 @@ export function normalizeActivityEvent(raw: RawActivityEvent): ActivityEvent {
     referrer: optionalString(raw.referrer, URL_MAX_LENGTH),
     metadata: boundedMetadata(raw.metadata),
     occurredAt: parseOccurredAt(raw.occurredAt),
+    country: null,
+    asn: null,
   };
 }

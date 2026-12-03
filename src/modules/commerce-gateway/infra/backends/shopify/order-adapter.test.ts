@@ -114,6 +114,23 @@ describe("ShopifyOrderAdapter", () => {
     expect(order.billingAddress).toEqual(expected);
   });
 
+  it("puts the buyer phone on the shipping and billing address", async () => {
+    const query = vi.fn(async (_query: string, _variables: unknown) => ({
+      orderCreate: { order: { id: "gid://shopify/Order/9" }, userErrors: [] },
+    }));
+    const adapter = new ShopifyOrderAdapter({ query } as any, { disableNotifications: true });
+    const customer = {
+      fullName: "Ada Lovelace",
+      email: "ada@example.com",
+      phone: "+48 600 100 200",
+      shippingAddress: { line1: "Main 1", city: "Warszawa", postalCode: "00-001", countryCode: "PL" },
+    };
+    await adapter.createPaidOrder({ ...input, customer }, "k");
+    const order = (query.mock.calls[0]![1] as any).order;
+    expect(order.shippingAddress.phone).toBe("+48 600 100 200");
+    expect(order.billingAddress.phone).toBe("+48 600 100 200");
+  });
+
   it("omits the address when the buyer has none and keeps a phone-only buyer email-less", async () => {
     const query = vi.fn(async (_query: string, _variables: unknown) => ({
       orderCreate: { order: { id: "gid://shopify/Order/9" }, userErrors: [] },

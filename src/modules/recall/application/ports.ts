@@ -52,7 +52,7 @@ export interface CheckoutPaymentStatusPort {
   getStatus(checkoutRef: string): Promise<{ paid: boolean; voided: boolean }>;
 }
 export interface CheckoutResumePort {
-  buildResumeLink(checkoutRef: string, originalParams: Record<string, string>): Promise<string>;
+  buildResumeLink(checkoutRef: string, originalParams: Record<string, string>): Promise<string | null>;
 }
 export interface CommerceGatewayReadPort {
   resolveIncentive(incentiveRef: string): Promise<{ code: string } | null>;

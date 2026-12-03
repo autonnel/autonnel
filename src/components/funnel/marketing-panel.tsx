@@ -111,14 +111,17 @@ export default function FunnelMarketing(props: FunnelMarketingProps) {
       const res = await fetch(`/api/funnel/${funnelId}/ads`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ adPlatformId: selectedPlatform }),
+        body: JSON.stringify({ connectionId: selectedPlatform }),
       });
       if (res.ok) {
-        const binding: AdBinding = await res.json();
-        setBindings((prev) => [
-          ...prev.filter((b) => b.adPlatform.platform !== binding.adPlatform.platform),
-          binding,
-        ]);
+        const adPlatform = availablePlatforms.find((p) => p.id === selectedPlatform);
+        if (adPlatform) {
+          const binding: AdBinding = { id: adPlatform.id, adPlatformId: adPlatform.id, adPlatform };
+          setBindings((prev) => [
+            ...prev.filter((b) => b.adPlatform.platform !== adPlatform.platform),
+            binding,
+          ]);
+        }
         setSelectedPlatform('');
         setIsAddOpen(false);
       } else {
@@ -133,16 +136,16 @@ export default function FunnelMarketing(props: FunnelMarketingProps) {
     }
   }
 
-  async function handleUnbind(bindingId: string) {
+  async function handleUnbind(connectionId: string) {
     if (!confirm('Are you sure you want to remove this ad platform from the funnel?')) return;
     try {
       const res = await fetch(`/api/funnel/${funnelId}/ads`, {
         method: 'DELETE',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ bindingId }),
+        body: JSON.stringify({ connectionId }),
       });
       if (res.ok) {
-        setBindings((prev) => prev.filter((b) => b.id !== bindingId));
+        setBindings((prev) => prev.filter((b) => b.adPlatformId !== connectionId));
       } else {
         const error: { error?: string } = await res.json();
         alert(error.error || 'Failed to unbind platform');
@@ -165,8 +168,9 @@ export default function FunnelMarketing(props: FunnelMarketingProps) {
         <div>
           <div className="text-[14px] font-semibold text-ds-ink">Ad platform bindings</div>
           <div className="text-[12.5px] text-ds-muted mt-0.5">
-            Bind ad accounts to this funnel. Conversions will be sent to all bound platforms when an
-            order completes.
+            Bind ad accounts to this funnel. When an order completes, its conversions go only to the
+            pixels and datasets of the bound accounts; a funnel with no binding reports to every mapped
+            destination. Bind each brand's funnels to that brand's accounts.
           </div>
         </div>
         {canAdd && (
@@ -231,7 +235,7 @@ export default function FunnelMarketing(props: FunnelMarketingProps) {
                   </div>
                   <button
                     type="button"
-                    onClick={() => handleUnbind(binding.id)}
+                    onClick={() => handleUnbind(binding.adPlatformId)}
                     className="inline-flex items-center justify-center rounded-[7px] h-7 px-2.5 text-[12px] bg-ds-card border border-ds-badBorder text-ds-bad hover:bg-[#FEF2F2]"
                   >
                     Remove

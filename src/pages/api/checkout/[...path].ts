@@ -1,4 +1,5 @@
 import type { APIContext } from 'astro';
+import { requestHost } from '@/lib/branding/domain-identity';
 import { makeStorefrontCheckout } from '@/composition/make-storefront-checkout';
 import { CHECKOUT_SESSION_COOKIE, storefrontCheckoutDepsFromLocals } from '@/composition/storefront-runtime';
 import { checkoutRequestInfo } from '@/composition/payment-request-context';
@@ -48,6 +49,8 @@ export async function POST(context: APIContext): Promise<Response> {
   const body = (await context.request.json().catch(() => ({}))) as Record<string, any>;
   const cookie = readSessionCookie(context.request);
 
+  if (action === 'submit' || action === 'session') body.host = requestHost(context.request);
+
   if (action === 'submit') {
     body.visitorId = readCookie(context.request, 'anid');
     body.locale = resolveCheckoutLocale({
@@ -74,19 +77,15 @@ export async function POST(context: APIContext): Promise<Response> {
     );
   }
 
-  const result = await handleCheckoutRequest(action, body, cookie, surface);
-
-  if (action === 'submit' && result.status === 200) {
-    const sessionId = result.body.sessionId as string | undefined;
-    const anid = readCookie(context.request, 'anid');
-    if (anid && sessionId) {
-      try {
-        await bridgeAttribution(context, anid, sessionId);
-      } catch (err) {
-        logger.warn('Attribution bridge failed', { error: err });
-      }
-    }
-  }
+  // The bridge only needs the session id from the cookie, so it runs alongside submit instead of
+  // after it; copying attribution for a submit that then fails is harmless.
+  const anid = action === 'submit' ? readCookie(context.request, 'anid') : null;
+  const bridged = anid && cookie
+    ? surface.sessions.verifyCookieValue(cookie)
+        .then((sessionId) => (sessionId ? bridgeAttribution(context, anid, sessionId) : undefined))
+        .catch((err) => logger.warn('Attribution bridge failed', { error: err }))
+    : undefined;
+  const [result] = await Promise.all([handleCheckoutRequest(action, body, cookie, surface), bridged]);
 
   const headers = new Headers({ 'content-type': 'application/json' });
   if (result.setSessionCookie) {

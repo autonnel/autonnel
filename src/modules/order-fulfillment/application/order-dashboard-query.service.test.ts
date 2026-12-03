@@ -28,6 +28,8 @@ function detail(over: Partial<OrderDetailView> = {}): OrderDetailView {
     backendOrderRef: null,
     note: null,
     attribution: { sessionId: "sess_1" },
+    storefrontHost: null,
+    paymentProvider: null,
     contactChannel: null,
     contactNormalized: null,
     hashedIdentity: null,
@@ -36,6 +38,7 @@ function detail(over: Partial<OrderDetailView> = {}): OrderDetailView {
     refundedMinor: 0,
     createdAt: "2026-01-01T00:00:00.000Z",
     updatedAt: "2026-01-01T00:00:00.000Z",
+    tags: [],
     ...over,
   };
 }
@@ -51,6 +54,9 @@ function fakeOrders(d: OrderDetailView | null): OrderReadPort {
     customerEmail: "a@b.co",
     customerName: "Ann",
     trackingNumber: null,
+    storefrontHost: null,
+    paymentProvider: null,
+    tags: [],
     createdAt: "2026-01-01T00:00:00.000Z",
   };
   const page: OrderListPage = { items: [item], total: 1, page: 1, limit: 30, totalPages: 1 };
@@ -78,6 +84,7 @@ const emailsPort: OrderEmailReadPort = {
       status: "SENT",
       attemptCount: 1,
       lastError: null,
+      senderHost: null,
       createdAt: "2026-01-01T00:00:00.000Z",
     },
   ],
@@ -125,5 +132,32 @@ describe("OrderDashboardQueryService", () => {
   it("returns null detail for a missing order", async () => {
     const svc = new OrderDashboardQueryService(fakeOrders(null), visitsPort, emailsPort);
     expect(await svc.detail("missing")).toBeNull();
+  });
+});
+
+describe("OrderDashboardQueryService tag filter", () => {
+  function capturing() {
+    const calls: unknown[] = [];
+    const port = {
+      list: async (input: { filters: unknown }) => {
+        calls.push(input.filters);
+        return { items: [], total: 0, page: 1, limit: 30, totalPages: 1 };
+      },
+      forExport: async (filters: unknown) => {
+        calls.push(filters);
+        return [];
+      },
+      detail: async () => null,
+    } as unknown as OrderReadPort;
+    return { port, calls };
+  }
+  const tags = { canonicalize: async (t: readonly string[]) => t.map((x) => (x.toLowerCase() === "vip" ? "VIP" : x)) };
+
+  it("maps filter tags to the stored spelling for list and export", async () => {
+    const { port, calls } = capturing();
+    const svc = new OrderDashboardQueryService(port, {} as never, {} as never, tags);
+    await svc.list({ tags: ["vip"], status: ["PAID"] }, 1, 30);
+    await svc.forExport({ tags: ["vip"] });
+    expect(calls).toEqual([{ tags: ["VIP"], status: ["PAID"] }, { tags: ["VIP"] }]);
   });
 });

@@ -17,7 +17,7 @@ import { loadSkillCatalog, buildSkillPrompt, createLoadSkillTool } from './skill
 export type AgentEvent =
   | { type: 'step-start'; step: number }
   | { type: 'tool-call'; toolName: string; input: unknown }
-  | { type: 'tool-result'; toolName: string; added?: number; removed?: number; unit?: string }
+  | { type: 'tool-result'; toolName: string; added?: number; removed?: number; unit?: string; summary?: string; ms?: number }
   | { type: 'tool-error'; toolName: string; error: string }
   | { type: 'text-delta'; delta: string }
   | { type: 'reasoning-delta'; delta: string };

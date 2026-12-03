@@ -57,13 +57,13 @@ describe('triggerFirstConnectBackfill', () => {
     triggerFirstConnectBackfill({ cfContext: { waitUntil } }, 'META', ['conn-1']);
     expect(waitUntil).toHaveBeenCalledTimes(1);
     await waitUntil.mock.calls[0][0];
-    expect(syncConnection).toHaveBeenCalledWith({ connectionId: 'conn-1', windowDays: BACKFILL_DAYS });
+    expect(syncConnection).toHaveBeenCalledWith({ connectionId: 'conn-1', windowDays: BACKFILL_DAYS, breakdowns: false });
   });
 
   it('fires and forgets in Node (no cfContext) and still runs the sync', async () => {
     triggerFirstConnectBackfill({}, 'META', ['conn-1']);
     await flush();
-    expect(syncConnection).toHaveBeenCalledWith({ connectionId: 'conn-1', windowDays: BACKFILL_DAYS });
+    expect(syncConnection).toHaveBeenCalledWith({ connectionId: 'conn-1', windowDays: BACKFILL_DAYS, breakdowns: false });
     expect(disposeRequestDb).toHaveBeenCalled();
   });
 
@@ -71,9 +71,9 @@ describe('triggerFirstConnectBackfill', () => {
     triggerFirstConnectBackfill({}, 'META', ['conn-1', 'conn-2', 'conn-3']);
     await flush();
     expect(syncConnection).toHaveBeenCalledTimes(3);
-    expect(syncConnection).toHaveBeenNthCalledWith(1, { connectionId: 'conn-1', windowDays: BACKFILL_DAYS });
-    expect(syncConnection).toHaveBeenNthCalledWith(2, { connectionId: 'conn-2', windowDays: BACKFILL_DAYS });
-    expect(syncConnection).toHaveBeenNthCalledWith(3, { connectionId: 'conn-3', windowDays: BACKFILL_DAYS });
+    expect(syncConnection).toHaveBeenNthCalledWith(1, { connectionId: 'conn-1', windowDays: BACKFILL_DAYS, breakdowns: false });
+    expect(syncConnection).toHaveBeenNthCalledWith(2, { connectionId: 'conn-2', windowDays: BACKFILL_DAYS, breakdowns: false });
+    expect(syncConnection).toHaveBeenNthCalledWith(3, { connectionId: 'conn-3', windowDays: BACKFILL_DAYS, breakdowns: false });
     expect(runWithTenant).toHaveBeenCalledWith('tenant-1', expect.any(Function));
   });
 
@@ -89,7 +89,7 @@ describe('triggerFirstConnectBackfill', () => {
     await flush();
 
     expect(syncConnection).toHaveBeenCalledTimes(3);
-    expect(syncConnection).toHaveBeenNthCalledWith(3, { connectionId: 'conn-good-2', windowDays: BACKFILL_DAYS });
+    expect(syncConnection).toHaveBeenNthCalledWith(3, { connectionId: 'conn-good-2', windowDays: BACKFILL_DAYS, breakdowns: false });
   });
 
   it('continues past a connection whose sync call rejects outright', async () => {
@@ -102,7 +102,7 @@ describe('triggerFirstConnectBackfill', () => {
     await flush();
 
     expect(syncConnection).toHaveBeenCalledTimes(2);
-    expect(syncConnection).toHaveBeenNthCalledWith(2, { connectionId: 'conn-after', windowDays: BACKFILL_DAYS });
+    expect(syncConnection).toHaveBeenNthCalledWith(2, { connectionId: 'conn-after', windowDays: BACKFILL_DAYS, breakdowns: false });
   });
 
   // Coverage for the fix in review round 1: a failure constructing ads deps (before the

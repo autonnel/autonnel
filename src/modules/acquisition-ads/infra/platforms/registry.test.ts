@@ -16,7 +16,7 @@ describe('platform capabilities', () => {
 
 describe('registry', () => {
   it('lists supported platforms and resolves by ref (case-insensitive)', () => {
-    expect(SUPPORTED_PLATFORMS).toEqual(['META', 'GOOGLE', 'TIKTOK']);
+    expect(SUPPORTED_PLATFORMS).toEqual(['META', 'GOOGLE', 'TIKTOK', 'BING']);
     expect(resolvePlatform('meta')).toBe('META');
     expect(() => resolvePlatform('snapchat')).toThrow(/unsupported/i);
   });

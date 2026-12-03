@@ -1,10 +1,17 @@
 import { describe, it, expect, vi } from 'vitest';
 
+// Audit rows are covered by the *.audit tests; here they would only hit the dummy test database.
+vi.mock('@/lib/audit/record', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/audit/record')>()),
+  recordAudit: () => undefined,
+}));
+
 const { store } = vi.hoisted(() => ({ store: new Map<string, unknown>() }));
 vi.mock('@/composition/make-platform', () => ({
   makePlatform: () => ({
     getEffectiveConfig: { get: async (key: string) => store.get(key) ?? null },
     setConfig: { set: async (key: string, value: unknown) => void store.set(key, value) },
+    readConfigEntry: async (key: string) => (store.has(key) ? { value: store.get(key), isSecret: false } : null),
   }),
 }));
 vi.mock('@/lib/tenant/context', () => ({ getCurrentTenantId: () => 'default' }));

@@ -1,3 +1,4 @@
+import { withConfigAuditGroup } from '@/lib/config/config-audit';
 import { defineRoute, ApiError } from '@/lib/api/define-route';
 import { setConfig, deleteConfig } from '@/lib/config/get-config';
 import { readConfigKey } from '@/lib/config/keys';
@@ -22,9 +23,9 @@ function maskClientId(id: string | undefined): string {
 
 export async function buildPayload(): Promise<AdsAppsWire> {
   const db = getTenantPrisma();
-  const rows: Array<{ id: string; platform: string; externalAccountId: string; status: string; reportingTimezone: string | null }> =
+  const rows: Array<{ id: string; platform: string; externalAccountId: string; displayName: string | null; status: string; reportingTimezone: string | null; credentialKind: string }> =
     await db.adAccountConnection.findMany({
-      select: { id: true, platform: true, externalAccountId: true, status: true, reportingTimezone: true },
+      select: { id: true, platform: true, externalAccountId: true, displayName: true, status: true, reportingTimezone: true, credentialKind: true },
     });
 
   const connectionsByPlatform = new Map<AdsAppPlatform, AdsAppConnectionWire[]>();
@@ -34,8 +35,10 @@ export async function buildPayload(): Promise<AdsAppsWire> {
     list.push({
       id: row.id,
       externalAccountId: row.externalAccountId,
+      displayName: row.displayName,
       status: row.status,
       reportingTimezone: row.reportingTimezone,
+      credentialKind: row.credentialKind === 'TOKEN' ? 'TOKEN' : 'OAUTH',
     });
     connectionsByPlatform.set(platform, list);
   }
@@ -76,7 +79,7 @@ export async function buildPayload(): Promise<AdsAppsWire> {
 
 export const GET = defineRoute('GET /api/settings/ads', { feature: 'SETTINGS_ADS' }, async () => buildPayload());
 
-export const PUT = defineRoute('PUT /api/settings/ads', { feature: 'SETTINGS_ADS' }, async ({ input }) => {
+export const PUT = defineRoute('PUT /api/settings/ads', { feature: 'SETTINGS_ADS' }, async ({ input }) => withConfigAuditGroup('ad platform app', async () => {
   const body = input as Partial<AdsAppsPutInput> | null;
   const platform = body?.platform;
   if (!platform || !PLATFORM_ORDER.includes(platform)) {
@@ -121,4 +124,4 @@ export const PUT = defineRoute('PUT /api/settings/ads', { feature: 'SETTINGS_ADS
   }
 
   return buildPayload();
-});
+}));

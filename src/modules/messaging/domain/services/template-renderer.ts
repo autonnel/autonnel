@@ -36,7 +36,7 @@ function escapeHtml(value: string): string {
 }
 
 export interface RenderOptions {
-  unsubscribeUrl: string;
+  unsubscribeUrl?: string;
   extraHeaders?: Record<string, string>;
 }
 
@@ -59,8 +59,9 @@ export class TemplateRenderer {
       });
 
     const headers: Record<string, string> = {
-      'List-Unsubscribe': `<${options.unsubscribeUrl}>`,
-      'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+      ...(options.unsubscribeUrl
+        ? { 'List-Unsubscribe': `<${options.unsubscribeUrl}>`, 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click' }
+        : {}),
       ...(options.extraHeaders ?? {}),
     };
 

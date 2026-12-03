@@ -6,6 +6,11 @@ import { getCurrentTenantId } from '../../../../lib/tenant/context';
 import type { PaymentIntentRepositoryPort } from '../../application/ports/outbound';
 import type { PaymentIntentStatus } from '../../domain/payment-intent-state-machine';
 
+function stringMapOrNull(v: unknown): Record<string, string> | null {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
+  return Object.fromEntries(Object.entries(v).filter((e): e is [string, string] => typeof e[1] === 'string'));
+}
+
 export class PrismaPaymentIntentRepository implements PaymentIntentRepositoryPort {
   constructor(private readonly prisma: any) {}
 
@@ -31,6 +36,8 @@ export class PrismaPaymentIntentRepository implements PaymentIntentRepositoryPor
       stripePaymentMethodId: intent.stripePaymentMethodId ?? null,
       captureDeferred: intent.captureDeferred,
       handoffDeferred: intent.handoffDeferred,
+      accountId: intent.accountId,
+      bindingSettings: (intent.bindingSettings ?? null) as never,
       // Never written as null: setVaultRef from a concurrent notification must not be clobbered.
       ...(intent.vaultRef ? { vaultRef: intent.vaultRef } : {}),
     };
@@ -148,6 +155,8 @@ export class PrismaPaymentIntentRepository implements PaymentIntentRepositoryPor
       captureDeferred: row.captureDeferred ?? false,
       handoffDeferred: row.handoffDeferred ?? false,
       vaultRef: row.vaultRef ?? undefined,
+      accountId: row.accountId ?? null,
+      bindingSettings: stringMapOrNull(row.bindingSettings),
     });
   }
 }

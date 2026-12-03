@@ -75,13 +75,14 @@ function makeDeps(intent: PaymentIntent, txRepo = makeLedgerRepo()) {
   const provider = { slug: 'STRIPE' as const, refund: vi.fn(async () => ({ providerRefundRef: 're_1' })), createIntent: vi.fn(), authorize: vi.fn(), capture: vi.fn(), cancel: vi.fn(), getIntent: vi.fn(), verifyWebhookSignature: vi.fn(), parseWebhook: vi.fn() };
   const intentRepo = { findById: vi.fn(async () => intent), save: vi.fn(), findByProviderRef: vi.fn(), findBySaleRef: vi.fn(), findStaleProcessing: vi.fn() };
   const events = { publish: vi.fn() };
-  return { provider, intentRepo, txRepo, events };
+  const providerForIntent = vi.fn(async (_intent: PaymentIntent) => provider);
+  return { provider, intentRepo, txRepo, events, providerForIntent };
 }
 
 function makeService(d: ReturnType<typeof makeDeps>, ids: string[] = ['rt_1', 'rt_2', 'rt_3']) {
   let n = 0;
   return new IssueRefundService({
-    providerFor: async () => d.provider as any,
+    providerForIntent: d.providerForIntent as any,
     intentRepo: d.intentRepo as any,
     txRepo: d.txRepo as any,
     events: d.events as any,
@@ -96,6 +97,7 @@ describe('IssueRefundService', () => {
     const svc = makeService(d);
     const out = await svc.refund({ intentId: 'int_1', kind: RefundKind.PERCENTAGE, percentage: 33, idempotencyKey: 'idem_1' });
 
+    expect(d.providerForIntent).toHaveBeenCalledWith(intent);
     expect(d.provider.refund).toHaveBeenCalledWith(expect.objectContaining({ amountMinor: 3300, currencyCode: 'USD' }));
     expect(out.refundedAmountMinor).toBe(3300);
     expect(d.txRepo.settleRefund).toHaveBeenCalledWith('rt_1', 're_1');

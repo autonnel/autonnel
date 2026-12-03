@@ -24,9 +24,7 @@ const auth = await checkAuth(Astro);
 if (!auth.authenticated || !auth.user) {
   return Astro.redirect('/login');
 }
-const hasAccess =
-  (await userHasFeature(auth.user.id, FEATURES.SETTINGS_EMAIL)) ||
-  (await userHasFeature(auth.user.id, FEATURES.SETTINGS));
+const hasAccess = await userHasFeature(auth.user.id, FEATURES.SETTINGS_EMAIL);
 if (!hasAccess) {
   return Astro.redirect('/');
 }

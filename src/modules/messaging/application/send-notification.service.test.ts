@@ -38,6 +38,13 @@ const command = {
 };
 
 describe('SendNotificationService', () => {
+  it('stores the sender host on the dispatch', async () => {
+    const d = deps();
+    const svc = new SendNotificationService(d.dispatchRepo as any, d.suppressionRepo as any, d.jobQueue as any, d.eventPublisher as any, d.clock as any);
+    await svc.send({ ...command, senderHost: 'shop-b.example.com' } as any);
+    expect(d.saved[0].senderHost).toBe('shop-b.example.com');
+  });
+
   it('creates a QUEUED dispatch, emits NotificationQueued, enqueues messaging.send', async () => {
     const d = deps();
     const svc = new SendNotificationService(d.dispatchRepo as any, d.suppressionRepo as any, d.jobQueue as any, d.eventPublisher as any, d.clock as any);

@@ -17,7 +17,7 @@ export function GrapesJSAgentPanel({ pageId, editorRef }: GrapesJSAgentPanelProp
 
   const generateForPid = useCallback(
     async (pid: string, prompt: string) => {
-      const url = await generate(pid, { prompt, aspectRatio: '1:1' });
+      const url = await generate(pid, { prompt, aspectRatio: '1:1', pageId });
       const editor = editorRef.current;
       if (editor) {
         const comp = editor.getWrapper()?.find(`[data-pid="${pid}"]`)?.[0];
@@ -27,7 +27,7 @@ export function GrapesJSAgentPanel({ pageId, editorRef }: GrapesJSAgentPanelProp
       }
       return url;
     },
-    [editorRef, generate],
+    [editorRef, generate, pageId],
   );
 
   const adapter = useGrapesAdapter(editorRef, {

@@ -27,6 +27,12 @@ function setup() {
 }
 
 describe('CreateTokenConnectionService', () => {
+  it('saves credentialKind TOKEN', async () => {
+    const { svc, saved } = setup();
+    await svc.create({ platform: 'FACEBOOK', name: 'P', credentials: { pixelId: '1', accessToken: 'EAA' } });
+    expect(saved[0].credentialKind).toBe('TOKEN');
+  });
+
   it('creates a conversion-capable FACEBOOK connection from pixelId + accessToken', async () => {
     const { svc, saved, published } = setup();
     const res = await svc.create({
@@ -38,6 +44,7 @@ describe('CreateTokenConnectionService', () => {
     const conn = saved[0];
     expect(conn.platform).toBe('FACEBOOK');
     expect(conn.externalAccountId).toBe('123456');
+    expect(conn.displayName).toBe('My FB Pixel');
     expect(conn.isCapiCapable()).toBe(true);
     expect(conn.destinations).toHaveLength(1);
     expect(conn.destinations[0]).toMatchObject({ kind: 'PIXEL', externalId: '123456', isDefault: true });

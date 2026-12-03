@@ -28,7 +28,13 @@
     "src/lib/repositories/domain.repository.ts",
     "src/lib/services/credentials-crypto.ts",
     "src/lib/api-helpers.ts",
-    "src/lib/api/guard.ts"
+    "src/lib/api/guard.ts",
+    "src/lib/analytics/crawler-asn.ts",
+    "src/lib/analytics/payment-methods.ts",
+    "src/lib/analytics/funnel-metrics.ts",
+    "src/lib/analytics/click-ids.ts",
+    "src/lib/geo/request-asn.ts",
+    "src/composition/repair-page-default-domains.ts"
   ],
   "exclude": [
     "node_modules",

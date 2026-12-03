@@ -8,4 +8,8 @@ export class ReadFulfillmentStatusService implements BackendFulfillmentPort {
   async readFulfillmentStatus(backendOrderRef: string): Promise<BackendFulfillmentReadResult> {
     return this.reader.readFulfillment(ExternalRef.of(backendOrderRef));
   }
+
+  async readOrderNumber(backendOrderRef: string): Promise<string | null> {
+    return (await this.reader.readOrderNumber?.(ExternalRef.of(backendOrderRef))) ?? null;
+  }
 }

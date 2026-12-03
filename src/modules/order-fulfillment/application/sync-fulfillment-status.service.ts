@@ -3,6 +3,7 @@ import { createLogger } from "@/lib/logger";
 import type { Order } from "../domain/order";
 import { OrderLifecycleState } from "../domain/order-lifecycle-state";
 import { TrackingInfo } from "../domain/tracking-info";
+import { normalizeBackendOrderNumber } from "../domain/value-objects";
 import type {
   OrderRepositoryPort,
   BackendFulfillmentReaderPort,
@@ -66,11 +67,25 @@ export class SyncFulfillmentStatusService implements FulfillmentCronPort {
     return { scanned, advanced };
   }
 
+  // Asked once per order (any answer, even "none", is stored); only a failed read is retried.
+  private async readOrderNumber(order: Order, backendOrderRef: string): Promise<string | null> {
+    if (order.backendOrderNumber !== null || !this.reader.readOrderNumber) return null;
+    try {
+      return normalizeBackendOrderNumber(await this.reader.readOrderNumber(backendOrderRef));
+    } catch (err) {
+      logger.warn("Backend order number read failed", { orderId: order.id, error: err });
+      return null;
+    }
+  }
+
   private async pollOne(batchOrder: Order): Promise<boolean> {
     if (!batchOrder.backendOrderRef) return false;
-    const result = await this.reader.readFulfillment(batchOrder.backendOrderRef.value);
-    // Re-read so a refund (or other update) that landed since the page query is not advanced or
-    // emailed from a stale snapshot; the repository save guard is the last line of defence.
+    const ref = batchOrder.backendOrderRef.value;
+    const result = await this.reader.readFulfillment(ref);
+    const backendOrderNumber = await this.readOrderNumber(batchOrder, ref);
+    if (backendOrderNumber !== null) await this.repo.recordBackendOrderNumber(batchOrder.id, backendOrderNumber);
+    // Re-read after every backend call so a refund (or other update) that landed meanwhile is not
+    // advanced or emailed from a stale snapshot; the repository save guard is the last line of defence.
     const order = (await this.repo.findById(batchOrder.id)) ?? batchOrder;
     const changed = order.applyFulfillment({
       backendStatus: result.status,

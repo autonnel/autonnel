@@ -2,7 +2,7 @@ export * from './types';
 export * from './memory';
 
 import { getMemoryCache } from './memory';
-import type { CacheAdapter, RedirectCacheData } from './types';
+import type { CacheAdapter } from './types';
 import { isCloudflareRuntime, readEnv } from '@/lib/runtime/env';
 import { createLogger } from '@/lib/logger';
 
@@ -117,32 +117,13 @@ const PFX_PAGE = 'page:';
 const PFX_FUNNEL = 'funnel:';
 const PFX_DOMAIN = 'domain:';
 const PFX_TRACKING = 'tracking:';
-const PFX_SCRIPTS_GLOBAL = 'scripts:global:';
+// v2: entries carry domainId; the bump keeps pre-domain entries from being read as "no domain".
+const PFX_SCRIPTS_GLOBAL = 'scripts:global:v2:';
 const PFX_SCRIPTS_FUNNEL = 'scripts:funnel:';
-const PFX_FUNNEL_CTX = 'funnelctx2:';
+const PFX_FUNNEL_CTX = 'funnelctx3:';
+const STANDALONE_CTX_TTL = 5 * 60;
 
-function ns<T>(buildKey: (...args: string[]) => string, ttl: number) {
-  return {
-    read: (...args: string[]) => getCache().get<T>(buildKey(...args)),
-    write: (data: T, ...args: string[]) => getCache().set(buildKey(...args), data, withJitter(ttl)),
-    drop: (...args: string[]) => getCache().delete(buildKey(...args)),
-  };
-}
-
-const redirectKey = (stepSlug: string) => `${PFX_REDIRECT}${stepSlug}`;
-const redirectNs = ns<RedirectCacheData>(redirectKey, CACHE_TTL.REDIRECT);
-
-export async function getRedirectFromCache(stepSlug: string): Promise<RedirectCacheData | null> {
-  return redirectNs.read(stepSlug);
-}
-
-export async function setRedirectInCache(stepSlug: string, data: RedirectCacheData): Promise<void> {
-  await redirectNs.write(data, stepSlug);
-}
-
-export async function invalidateRedirectCache(stepSlug: string): Promise<void> {
-  await redirectNs.drop(stepSlug);
-}
+export { PFX_PAGE, PFX_FUNNEL_CTX, PFX_REDIRECT };
 
 export async function invalidateAllRedirectCaches(): Promise<void> {
   await getCache().deletePattern(`${PFX_REDIRECT}*`);
@@ -165,51 +146,16 @@ export function buildPageCacheKeyById(tenantId: string, pageId: string): string 
   return `${PFX_PAGE}${tenantId}:id:${pageId}`;
 }
 
-export function buildPageCacheKeyBySlug(tenantId: string, slug: string): string {
-  return `${PFX_PAGE}${tenantId}:slug:${slug}`;
-}
-
 export async function getPageFromCacheById(tenantId: string, pageId: string): Promise<PageCacheData | null> {
   return getCache().get<PageCacheData>(buildPageCacheKeyById(tenantId, pageId));
 }
 
-export async function getPageFromCacheBySlug(tenantId: string, slug: string): Promise<PageCacheData | null> {
-  return getCache().get<PageCacheData>(buildPageCacheKeyBySlug(tenantId, slug));
-}
-
-export async function setPageInCache(data: PageCacheData): Promise<void> {
-  await Promise.all([
-    getCache().set(buildPageCacheKeyById(data.tenantId, data.id), data, withJitter(CACHE_TTL.PAGE)),
-    getCache().set(buildPageCacheKeyBySlug(data.tenantId, data.slug), data, withJitter(CACHE_TTL.PAGE)),
-  ]);
-}
-
-export async function invalidatePageCache(tenantId: string, pageId: string, slug?: string): Promise<void> {
-  const tasks = [getCache().delete(buildPageCacheKeyById(tenantId, pageId))];
-  if (slug) {
-    tasks.push(getCache().delete(buildPageCacheKeyBySlug(tenantId, slug)));
-    // Drop any negative marker so a newly-published page on a previously-404'd slug appears at once.
-    tasks.push(getCache().delete(buildPageMissCacheKey(tenantId, slug)));
-  }
-  await Promise.all(tasks);
+export async function invalidatePageCache(tenantId: string, pageId: string): Promise<void> {
+  await getCache().delete(buildPageCacheKeyById(tenantId, pageId));
 }
 
 export async function invalidateAllPageCachesForTenant(tenantId: string): Promise<void> {
   await getCache().deletePattern(`${PFX_PAGE}${tenantId}:*`);
-}
-
-// Negative cache: a known-missing slug. Keyed under the page namespace so publishing a page
-// (which invalidates `${PFX_PAGE}${tenantId}:*`) also clears any stale "not found" marker.
-function buildPageMissCacheKey(tenantId: string, slug: string): string {
-  return `${PFX_PAGE}${tenantId}:miss:${slug}`;
-}
-
-export async function getPageMissFromCache(tenantId: string, slug: string): Promise<boolean> {
-  return (await getCache().get<true>(buildPageMissCacheKey(tenantId, slug))) === true;
-}
-
-export async function setPageMissInCache(tenantId: string, slug: string): Promise<void> {
-  await getCache().set(buildPageMissCacheKey(tenantId, slug), true, withJitter(CACHE_TTL.NOT_FOUND));
 }
 
 export interface FunnelCacheData {
@@ -334,6 +280,7 @@ export interface CachedScript {
   content: string;
   position: string;
   order: number;
+  domainId?: string | null;
 }
 
 export function buildGlobalScriptsCacheKey(tenantId: string): string {
@@ -369,7 +316,9 @@ export async function invalidateFunnelScriptsCache(funnelId: string): Promise<vo
 }
 
 export interface FunnelContextCacheData {
-  stepUrl: string;
+  nextSlug: string | null;
+  // Hosts of the next page, primary first then attach order; never a visitor-specific URL.
+  nextHosts: string[];
   funnelId: string | null;
   funnelPageType: string | null;
   stepIndex: number;
@@ -397,7 +346,14 @@ export async function setFunnelContextInCache(
   funnelId: string | null,
   data: FunnelContextCacheData,
 ): Promise<void> {
-  await getCache().set(buildFunnelContextCacheKey(tenantId, pageId, funnelId), data, CACHE_TTL.FUNNEL_CTX);
+  // A next step without hosts is usually transient (pages not yet attached to a domain), so it is not
+  // pinned for the full TTL.
+  // Outside a funnel the next step is a "first thank-you page on the domain" lookup (or nothing yet),
+  // so a thank-you page published later must take over within minutes rather than the funnel TTL.
+  const ttl = data.nextSlug && data.nextHosts.length === 0
+    ? CACHE_TTL.NOT_FOUND
+    : !data.funnelId ? STANDALONE_CTX_TTL : CACHE_TTL.FUNNEL_CTX;
+  await getCache().set(buildFunnelContextCacheKey(tenantId, pageId, funnelId), data, ttl);
 }
 
 // Trailing wildcard only: precise on memory (regex) AND Cloudflare KV (prefix-only).

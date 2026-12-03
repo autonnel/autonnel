@@ -4,6 +4,7 @@ import { useLanguage, useTranslation } from '../../LanguageContext';
 import { translateCheckoutMessage } from '../../checkout-messages';
 import { scaledFontSize } from '../../TextField';
 import type { ShopStripePaymentDto, ShopStripePaymentInput } from '@/contracts/shop';
+import { missingCheckoutFields, missingFieldLabels, publishCheckoutFormData } from '@/scripts/checkout-fields';
 
 interface StripeCardFormProps {
   borderColor: string;
@@ -12,36 +13,9 @@ interface StripeCardFormProps {
   onProcessingChange: (processing: boolean) => void;
 }
 
-const REQUIRED_FIELDS = ['email', 'firstName', 'lastName', 'phone', 'address1', 'city', 'postalCode'];
-const FIELD_LABELS = ['Email', 'First Name', 'Last Name', 'Phone', 'Address', 'City', 'Postal Code'];
-
-function getFormValue(name: string): string {
-  const el = document.querySelector(`[name="${name}"]`) as HTMLInputElement | HTMLSelectElement | null;
-  return el ? (el.value || '').trim() : '';
-}
-
 function emitPaymentError(message: string, code?: string | null, reason?: string | null) {
   window.dispatchEvent(new CustomEvent('autonnel:showPaymentError', {
     detail: { message, reason: reason || message, provider: 'stripe', code: code ?? null },
-  }));
-}
-
-function autoCollectCheckoutData() {
-  const email = getFormValue('email');
-  const firstName = getFormValue('firstName');
-  const lastName = getFormValue('lastName');
-  if (!email || !firstName || !lastName) return;
-  window.dispatchEvent(new CustomEvent('autonnel:checkoutSubmit', {
-    detail: {
-      email, firstName, lastName,
-      phone: getFormValue('phone'),
-      address1: getFormValue('address1'),
-      address2: getFormValue('address2'),
-      city: getFormValue('city'),
-      state: getFormValue('state'),
-      postalCode: getFormValue('postalCode'),
-      country: getFormValue('country') || 'US',
-    },
   }));
 }
 
@@ -151,18 +125,16 @@ export function StripeCardForm({
       return;
     }
 
-    autoCollectCheckoutData();
+    publishCheckoutFormData();
 
     const checkoutState = (window as any).__CHECKOUT_STATE__;
     const customerEmail = checkoutState?.customerInfo?.email || '';
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    const missingFields = missingCheckoutFields();
 
-    if (!customerEmail || !checkoutState?.shippingAddress) {
-      const missing: string[] = [];
-      REQUIRED_FIELDS.forEach((name, i) => {
-        if (!getFormValue(name)) missing.push(FIELD_LABELS[i]);
-      });
-      window.dispatchEvent(new CustomEvent('autonnel:formValidationError', { detail: {} }));
+    if (missingFields.length > 0 || !customerEmail) {
+      const missing = missingFieldLabels(missingFields);
+      window.dispatchEvent(new CustomEvent('autonnel:formValidationError', { detail: { fields: missingFields } }));
       (window as any).Autonnel?.trackEvent?.('FORM_VALIDATION_FAILED', {
         reason: `Missing required fields: ${missing.join(', ')}`,
         paymentType: 'stripe-card',

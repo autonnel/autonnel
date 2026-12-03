@@ -3,6 +3,8 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 const state = vi.hoisted(() => ({
   list: vi.fn(),
   markDelivered: vi.fn(),
+  setTags: vi.fn(),
+  previewTags: vi.fn(),
   loadStatsData: vi.fn(),
 }));
 
@@ -11,7 +13,7 @@ vi.mock("@/composition/order-fulfillment-deps", () => ({
   buildOrderFulfillmentDeps: () => ({}),
 }));
 vi.mock("@/composition/make-order-fulfillment", () => ({
-  makeOrderFulfillment: () => ({ markOrderDelivered: { execute: state.markDelivered } }),
+  makeOrderFulfillment: () => ({ markOrderDelivered: { execute: state.markDelivered }, orderTags: { set: state.setTags, preview: state.previewTags } }),
 }));
 vi.mock("@/composition/analytics/make-stats", () => ({ loadStatsData: state.loadStatsData }));
 
@@ -31,12 +33,14 @@ beforeEach(() => vi.clearAllMocks());
 describe("reportingTools descriptors", () => {
   it("guards orders with ORDERS and stats with ANALYTICS", () => {
     const byToolName = Object.fromEntries(reportingTools().map((t) => [t.name, t]));
-    expect(Object.keys(byToolName).sort()).toEqual(["deliver_order", "get_stats", "list_orders"]);
+    expect(Object.keys(byToolName).sort()).toEqual(["deliver_order", "get_stats", "list_orders", "set_order_tags"]);
+    expect(byToolName.set_order_tags.requiredFeature).toBe("ORDERS");
     expect(byToolName.list_orders.requiredFeature).toBe("ORDERS");
     expect(byToolName.deliver_order.requiredFeature).toBe("ORDERS");
     expect(byToolName.get_stats.requiredFeature).toBe("ANALYTICS");
     expect(reportingTools().filter((t) => t.writeAccess).map((t) => t.name)).toEqual([
       "deliver_order",
+      "set_order_tags",
     ]);
   });
 });
@@ -56,6 +60,7 @@ describe("list_orders", () => {
           customerEmail: "j@example.com",
           customerName: "John Doe",
           trackingNumber: null,
+          storefrontHost: "shop.example.com",
           createdAt: "2026-02-27T12:00:00.000Z",
         },
       ],
@@ -76,6 +81,7 @@ describe("list_orders", () => {
       status: "PAID",
       total: 38.08,
       currency: "USD",
+      storefrontHost: "shop.example.com",
     });
     expect(out.pagination).toEqual({ page: 1, limit: 20, total: 1, totalPages: 1 });
   });
@@ -88,6 +94,21 @@ describe("list_orders", () => {
       1,
       20,
     );
+  });
+
+  it("passes a normalized domain filter and drops a blank one", async () => {
+    state.list.mockResolvedValue(emptyPage);
+    await byName("list_orders").handler({ domain: "  Shop.Example.com " }, ctx);
+    expect(state.list).toHaveBeenLastCalledWith({ domain: "shop.example.com" }, 1, 20);
+    await byName("list_orders").handler({ domain: "" }, ctx);
+    expect(state.list).toHaveBeenLastCalledWith({}, 1, 20);
+  });
+
+  it("documents the domain filter and storefrontHost field in its description", () => {
+    const tool = byName("list_orders");
+    expect(tool.description).toMatch(/domain/);
+    expect(tool.description).toMatch(/storefrontHost/);
+    expect(tool.inputSchema.safeParse({ domain: "shop.example.com" }).success).toBe(true);
   });
 
   it("clamps limit to 100", async () => {
@@ -197,5 +218,51 @@ describe("get_stats", () => {
       byName("get_stats").handler({ startDate: "2026-02-10", endDate: "2026-02-01" }, ctx),
     ).rejects.toThrow(/2026-02-10|2026-02-01/);
     expect(state.loadStatsData).not.toHaveBeenCalled();
+  });
+});
+
+describe("order tags over MCP", () => {
+  it("list_orders passes the tags filter and returns tags per order", async () => {
+    state.list.mockResolvedValue({
+      ...emptyPage,
+      items: [{ id: "o1", orderNumber: "1", status: "PAID", saleRef: "s", capturedTotalMinor: 100, currencyCode: "USD", customerEmail: "a@b.co", customerName: null, trackingNumber: null, storefrontHost: null, paymentProvider: null, tags: ["VIP"], createdAt: "2026-01-01T00:00:00.000Z" }],
+    });
+    const out = (await byName("list_orders").handler({ tags: ["vip"] }, ctx as never)) as { orders: Array<{ tags: string[] }> };
+    expect(state.list.mock.calls[0][0]).toMatchObject({ tags: ["vip"] });
+    expect(out.orders[0].tags).toEqual(["VIP"]);
+  });
+
+  it("set_order_tags returns the stored tags", async () => {
+    state.setTags.mockResolvedValue({ state: "OK", tags: ["VIP"] });
+    expect(await byName("set_order_tags").handler({ orderId: "o1", tags: ["vip"] }, ctx as never)).toEqual({ orderId: "o1", tags: ["VIP"] });
+    expect(state.setTags).toHaveBeenCalledWith("o1", ["vip"]);
+  });
+
+  it("set_order_tags reports an unknown order as not found", async () => {
+    state.setTags.mockResolvedValue({ state: "NOT_FOUND" });
+    await expect(byName("set_order_tags").handler({ orderId: "x", tags: [] }, ctx as never)).rejects.toThrow("Order not found: x");
+  });
+});
+
+describe("list_orders tags parameter", () => {
+  it("splits comma-joined values so ?tags=a,b works like repeated tags", async () => {
+    state.list.mockResolvedValue(emptyPage);
+    await byName("list_orders").handler({ tags: ["vip,refused", " late "] }, ctx as never);
+    expect(state.list.mock.calls[0][0]).toMatchObject({ tags: ["vip", "refused", "late"] });
+  });
+});
+
+describe("set_order_tags preview", () => {
+  it("shows current and normalized tags", async () => {
+    state.previewTags.mockResolvedValue({ state: "OK", before: ["a"], after: ["VIP", "late"] });
+    expect(await byName("set_order_tags").preview!({ orderId: "o1", tags: ["vip", "late"] }, ctx as never)).toEqual({
+      changes: [{ field: "tags", before: "a", after: "VIP, late" }],
+    });
+    expect(state.setTags).not.toHaveBeenCalled();
+  });
+
+  it("throws when the order does not exist", async () => {
+    state.previewTags.mockResolvedValue({ state: "NOT_FOUND" });
+    await expect(byName("set_order_tags").preview!({ orderId: "x", tags: [] }, ctx as never)).rejects.toThrow("Order not found: x");
   });
 });

@@ -1,5 +1,4 @@
 import { getBasePrisma } from '@/lib/db';
-import { decryptCredentials } from '@/lib/services/credentials-crypto';
 import { getTenantPrisma } from '@/modules/platform/infra/prisma-tenant-extension';
 import { PrismaDispatchRepository } from '@/modules/messaging/infra/prisma/dispatch.repository';
 import { PrismaTemplateRepository } from '@/modules/messaging/infra/prisma/template.repository';
@@ -19,7 +18,7 @@ import { OutboxEventPublisher } from '@/modules/platform/infra/outbox-event-publ
 import { makePlatform, registerJobHandler } from './make-platform';
 import { getPrincipal, getTenantId, requireFeature } from '@/modules/identity/application/principal-resolution';
 import type { PrincipalResolutionPort } from '@/modules/identity/application/ports/inbound';
-import { getConfig } from '@/lib/config/get-config';
+import { findSenderDomain, resolveEmailTransport } from '@/lib/email/domain-transport';
 
 const clock = { now: () => new Date() };
 const retrySchedule = RetrySchedule.of({ baseDelaySeconds: 300, maxAttempts: 5, maxDelaySeconds: 6 * 3600 });
@@ -35,34 +34,28 @@ function makeJobQueue(): JobEnqueuePort {
   return makePlatform().enqueueJob;
 }
 
-async function buildProviders(): Promise<Map<string, MessageDeliveryProviderPort>> {
-  const cfg = ((await getConfig('email.config')) as any) ?? {};
-  // Provider secrets (apiKey / serverToken / accessKey) are stored encrypted.
-  const creds = cfg.credentials
-    ? ((decryptCredentials(cfg.credentials) as Record<string, unknown>) ?? {})
-    : {};
+async function buildProviders(senderHost: string | null = null): Promise<Map<string, MessageDeliveryProviderPort>> {
+  const transport = await resolveEmailTransport(await findSenderDomain(senderHost));
   const map = new Map<string, MessageDeliveryProviderPort>();
-  const wire = (slug?: string) => {
-    if (!slug || map.has(slug)) return;
-    map.set(slug, createDeliveryProvider(slug, { ...cfg, ...(cfg[slug] ?? {}), ...creds }));
-  };
-  wire(cfg.provider ?? 'resend');
-  wire(cfg.fallbackProvider);
+  if (!transport) return map;
+  for (const slug of [transport.slug, transport.fallbackSlug]) {
+    if (slug && !map.has(slug)) map.set(slug, createDeliveryProvider(slug, transport.settings));
+  }
   return map;
 }
 
-// One-off send (notifications fan-out / test button) that bypasses the template/Dispatch pipeline.
-export async function sendAdHocEmail(input: { to: string; subject: string; html: string; text: string }): Promise<void> {
-  const cfg = ((await getConfig('email.config')) as any);
-  if (!cfg) throw new Error('No email configuration');
-  if (cfg.isActive === false) throw new Error('Email configuration is inactive');
-  const creds = cfg.credentials ? ((decryptCredentials(cfg.credentials) as Record<string, unknown>) ?? {}) : {};
-  const slug = String(cfg.provider ?? 'resend').toLowerCase();
-  const provider = createDeliveryProvider(slug, { ...cfg, ...(cfg[slug] ?? {}), ...creds });
-  if (!cfg.fromEmail) throw new Error('Email configuration missing fromEmail');
-  await provider.send({
-    from: cfg.fromEmail,
-    fromName: cfg.fromName ?? undefined,
+// One-off send (notification tests, domain email test) that bypasses the template/Dispatch pipeline.
+export async function sendAdHocEmail(input: { to: string; subject: string; html: string; text: string }, host: string | null = null): Promise<void> {
+  const domain = await findSenderDomain(host);
+  const transport = await resolveEmailTransport(domain);
+  if (!transport) throw new Error('No email provider configured');
+  if (!transport.isActive) throw new Error('Email configuration is inactive');
+  const from = domain?.fromEmail ?? transport.sender?.fromEmail;
+  if (!from) throw new Error(domain ? `No from email set for ${domain.host}` : 'No from email configured');
+  await createDeliveryProvider(transport.slug, transport.settings).send({
+    from,
+    fromName: domain?.fromEmail ? (domain.fromName ?? domain.storeName ?? domain.host) : transport.sender?.fromName,
+    replyTo: domain?.fromEmail ? (domain.replyTo ?? undefined) : transport.sender?.replyTo,
     to: input.to,
     subject: input.subject,
     html: input.html,
@@ -85,7 +78,7 @@ export function makeMessaging() {
   const manageSuppression = new ManageSuppressionService(suppressionRepo, principals);
 
   const makeProcessSendJob = async () =>
-    new ProcessSendJobService(dispatchRepo, templateRepo, suppressionRepo, config, await buildProviders(), events, clock);
+    new ProcessSendJobService(dispatchRepo, templateRepo, suppressionRepo, config, buildProviders, events, clock);
   const makeProcessDeliveryReceipt = async () =>
     new ProcessDeliveryReceiptService(dispatchRepo, suppressionRepo, await buildProviders(), events);
 
@@ -96,7 +89,7 @@ export function makeMessaging() {
     manageSuppression,
     makeProcessSendJob,
     makeProcessDeliveryReceipt,
-    get processSendJob() { return new ProcessSendJobService(dispatchRepo, templateRepo, suppressionRepo, config, new Map(), events, clock); },
+    get processSendJob() { return new ProcessSendJobService(dispatchRepo, templateRepo, suppressionRepo, config, async () => new Map(), events, clock); },
     get processDeliveryReceipt() { return new ProcessDeliveryReceiptService(dispatchRepo, suppressionRepo, new Map(), events); },
   };
 }

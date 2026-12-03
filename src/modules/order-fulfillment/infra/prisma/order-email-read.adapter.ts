@@ -3,6 +3,7 @@ import type {
   OrderEmailMonitorReadPort,
   OrderEmailMonitorPage,
   OrderEmailView,
+  OrderEmailBodyView,
 } from "../../application/order-dashboard-read-model";
 import { dbAll } from "@/lib/db";
 
@@ -11,14 +12,18 @@ interface DispatchRow {
   templateKey: string;
   recipient: string;
   renderedSubject: string | null;
+  renderedHtml?: string | null;
+  renderedText?: string | null;
   status: string;
   attemptCount: number;
   lastError: string | null;
+  senderHost?: string | null;
   createdAt: Date | string;
 }
 interface PrismaLike {
   dispatch: {
     findMany(args: unknown): Promise<DispatchRow[]>;
+    findFirst(args: unknown): Promise<DispatchRow | null>;
     count(args: unknown): Promise<number>;
   };
 }
@@ -60,6 +65,14 @@ export class PrismaOrderEmailReadAdapter
       totalPages: Math.max(1, Math.ceil(total / input.limit)),
     };
   }
+
+  async body(id: string): Promise<OrderEmailBodyView | null> {
+    const row = await this.db.dispatch.findFirst({
+      where: { id, idempotencyKey: { startsWith: "order:" } },
+    });
+    if (!row) return null;
+    return { ...toView(row), html: row.renderedHtml ?? null, text: row.renderedText ?? null };
+  }
 }
 
 function toView(row: DispatchRow): OrderEmailView {
@@ -71,6 +84,7 @@ function toView(row: DispatchRow): OrderEmailView {
     status: row.status,
     attemptCount: row.attemptCount,
     lastError: row.lastError,
+    senderHost: row.senderHost ?? null,
     createdAt: toIso(row.createdAt),
   };
 }

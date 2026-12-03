@@ -1,7 +1,21 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+
+// Audit rows are covered by the *.audit tests; here they would only hit the dummy test database.
+vi.mock('@/lib/audit/record', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/audit/record')>()),
+  recordAudit: () => undefined,
+}));
 import { onRequest } from './middleware';
 import { getCurrentTenantId } from '@/modules/identity/infra/als-tenant-context';
 import { DEFAULT_TENANT } from '@/modules/shared-kernel/tenant-id';
+import { createMaintenanceUnlockToken } from '@/lib/auth/maintenance-unlock-token';
+import { getAuditActor, getAuditDefer, markSemanticAudit, semanticAuditWritten } from '@/lib/tenant/context';
+
+const domainState = vi.hoisted(() => ({ current: null as Record<string, unknown> | null }));
+vi.mock('@/lib/branding/domain-identity', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  findTenantDomain: async () => domainState.current,
+}));
 
 // undici drops a Host header passed to Request, so attach it after construction.
 function apiCtx(path: string, sessionCookie = false): any {
@@ -70,6 +84,35 @@ describe('AstroAuthMiddleware', () => {
     expect(ctx.locals.cfContext).toBe(cfContext);
   });
 
+  it('starts the request audit context: actor, a fresh semantic flag and waitUntil as the defer hook', async () => {
+    const cfContext = { waitUntil: vi.fn() };
+    const seen: any = {};
+    const ctx: any = { request: new Request('https://x/api/cron/postbacks', { method: 'POST' }), locals: { cfContext } };
+    await onRequest(ctx, vi.fn(async () => {
+      seen.actor = getAuditActor();
+      seen.before = semanticAuditWritten();
+      markSemanticAudit();
+      seen.after = semanticAuditWritten();
+      const task = Promise.resolve();
+      getAuditDefer()?.(task);
+      seen.task = task;
+      return new Response('ok');
+    }));
+    expect(seen.actor).toMatchObject({ kind: 'cron', requestPath: '/api/cron/postbacks' });
+    expect(seen.before).toBe(false);
+    expect(seen.after).toBe(true);
+    expect(cfContext.waitUntil).toHaveBeenCalledWith(seen.task);
+  });
+
+  it('uses the system actor for unauthenticated requests', async () => {
+    let actor: any;
+    await onRequest({ request: new Request('https://shop.example.com/overview'), locals: {} } as any, vi.fn(async () => {
+      actor = getAuditActor();
+      return new Response('ok');
+    }));
+    expect(actor).toMatchObject({ kind: 'system', requestPath: '/overview' });
+  });
+
   describe('expired admin session on API routes', () => {
     const prevAdminDomain = process.env.ADMIN_DOMAIN;
     beforeEach(() => {
@@ -99,6 +142,62 @@ describe('AstroAuthMiddleware', () => {
         expect(res.status).toBe(200);
         expect(next).toHaveBeenCalledTimes(1);
       }
+    });
+  });
+
+  describe('per-domain maintenance', () => {
+    const prevAdminDomain = process.env.ADMIN_DOMAIN;
+    beforeEach(() => {
+      process.env.ADMIN_DOMAIN = 'admin.example.com';
+    });
+    afterEach(() => {
+      process.env.ADMIN_DOMAIN = prevAdminDomain;
+      domainState.current = null;
+    });
+
+    async function visit(path: string, cookie?: string) {
+      let rewrittenTo: string | undefined;
+      const next = vi.fn(async (target?: string | URL | Request) => {
+        rewrittenTo = typeof target === 'string' ? target : undefined;
+        return new Response('ok');
+      });
+      const ctx: any = {
+        request: new Request(`https://shop.example.com${path}`),
+        locals: {},
+        cookies: { get: (name: string) => (cookie && name === 'maintenance_pass' ? { value: cookie } : undefined), has: () => false },
+      };
+      const res = await onRequest(ctx, next);
+      return res.status === 503 ? `503:${await res.text()}` : rewrittenTo;
+    }
+
+    it('serves the maintenance page for storefront pages on a domain in maintenance', async () => {
+      domainState.current = { maintenanceEnabled: true, maintenanceMessage: 'Back <b>soon</b>', maintenancePasswordHash: null };
+      for (const path of ['/special-offer', '/', '/n/f1/step', '/storefront/special-offer']) {
+        const result = await visit(path);
+        expect(result).toMatch(/^503:/);
+        expect(result).toContain('Back &lt;b&gt;soon&lt;/b&gt;');
+        expect(result).not.toContain('name="password"');
+      }
+    });
+
+    it('leaves APIs and assets reachable so the unlock form and webhooks keep working', async () => {
+      domainState.current = { maintenanceEnabled: true, maintenancePasswordHash: null };
+      expect(await visit('/api/shop/maintenance-unlock')).toBeUndefined();
+      expect(await visit('/_astro/app.js')).toBeUndefined();
+    });
+
+    it('lets a visitor holding the unlock cookie for the current password through', async () => {
+      const hash = '$2a$10$current';
+      domainState.current = { maintenanceEnabled: true, maintenancePasswordHash: hash };
+      expect(await visit('/special-offer', await createMaintenanceUnlockToken(hash))).toBe('/storefront/special-offer');
+      const stale = await visit('/special-offer', await createMaintenanceUnlockToken('$2a$10$old'));
+      expect(stale).toMatch(/^503:/);
+      expect(stale).toContain('name="password"');
+    });
+
+    it('serves pages normally when the domain is not in maintenance', async () => {
+      domainState.current = { maintenanceEnabled: false, maintenancePasswordHash: null };
+      expect(await visit('/special-offer')).toBe('/storefront/special-offer');
     });
   });
 });

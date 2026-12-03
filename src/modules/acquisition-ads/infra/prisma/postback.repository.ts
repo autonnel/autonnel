@@ -58,6 +58,7 @@ function toDomain(row: any): Postback {
     eventId: row.eventSnapshot.eventId,
     eventTimeMs: row.eventSnapshot.eventTimeMs,
     value,
+    sourceUrl: row.eventSnapshot.sourceUrl ?? undefined,
   });
   return Postback.reconstitute({
     id: row.id,
@@ -84,6 +85,7 @@ export class PrismaPostbackRepository implements PostbackRepositoryPort {
       value: pb.event.value
         ? { amountMinor: pb.event.value.amountMinor, currencyCode: pb.event.value.currencyCode }
         : null,
+      sourceUrl: pb.event.sourceUrl ?? null,
       dispatchContext: dispatchContextToPersistence(pb.dispatchContext),
     };
     const data = {

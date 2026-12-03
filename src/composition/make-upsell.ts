@@ -7,8 +7,10 @@ import { ExternalRef } from '@/modules/commerce-gateway/domain/value-objects/ext
 import { Market } from '@/modules/commerce-gateway/domain/value-objects/market';
 import { makeCommerceGatewayReadSide } from '@/composition/make-commerce-gateway';
 import { PrismaPaymentIntentRepository } from '@/modules/payments/infra/prisma/payment-intent.repository';
-import { makeConfirmPayPalOrder, resolvePaymentProvider } from '@/composition/make-payments';
-import { buildPaymentRequestContext, safeLocalPath, type CheckoutRequestInfo } from './payment-request-context';
+import { makeConfirmPayPalOrder, providerForIntent } from '@/composition/make-payments';
+import { getPaymentAccount } from '@/lib/payments/accounts';
+import { intentAccountId } from '@/lib/payments/resolve-account';
+import { buildPaymentRequestContext, withStoreBrand, safeLocalPath, type CheckoutRequestInfo } from './payment-request-context';
 import {
   finalizeHostedUpsellWith, hostedSessionRef, pendingUpsellsOf, reconcilePendingHostedUpsellsWith, snapshotWithEntryPatch, snapshotWithPending, hasPendingEntry,
   HOSTED_UPSELL_WINDOW_MS, type HostedUpsellOutcome, type PendingHostedUpsell,
@@ -17,7 +19,8 @@ import type { PaymentProviderPort, ProviderCaptureResult } from '@/modules/payme
 import { PrismaOrderRepository } from '@/modules/order-fulfillment/infra/prisma/order.repository';
 import { OfferLineSnapshot } from '@/modules/order-fulfillment/domain/value-objects';
 import { getFunnelContext } from '@/lib/storefront/storefront-data.service';
-import { funnelNextStepIsUpsell } from '@/lib/funnel-next-step';
+import { stepPath } from '@/lib/storefront/next-step-href';
+import { funnelNextStepIsUpsell, lastUpsellInChain } from '@/lib/funnel-next-step';
 import { runCheckoutDrain } from '@/composition/run-checkout-drain';
 import { storefrontCheckoutDepsFromLocals } from '@/composition/storefront-runtime';
 import { IdempotencyKey } from '@/modules/shared-kernel/idempotency-key';
@@ -45,6 +48,18 @@ interface IntentRow {
   handoffDeferred: boolean;
   checkoutSnapshot: unknown;
   pendingUpsellSince?: Date | null;
+  accountId: string | null;
+  bindingSettings: unknown;
+}
+
+// Unbinding the account from the host does not stop a chain that already started.
+async function intentAccountActive(intent: IntentRow): Promise<boolean> {
+  const id = await intentAccountId(intent);
+  return !!id && !!(await getPaymentAccount(id))?.isActive;
+}
+
+function intentProvider(intent: IntentRow): Promise<PaymentProviderPort> {
+  return providerForIntent({ provider: intent.provider, accountId: intent.accountId, bindingSettings: intent.bindingSettings as Record<string, string> | null });
 }
 
 const AMBIGUOUS_CHARGE_CODES = new Set(['pending_timeout', 'unknown_outcome']);
@@ -79,9 +94,11 @@ async function resolveNextStepUrl(
   params: { orderId: string; trackingId?: string },
 ): Promise<string | undefined> {
   if (!pageId) return undefined;
+  // Post-checkout steps share the checkout's domains, so the next step stays relative.
+  // No domain on the next page means no URL, same as the storefront CTA.
   const ctx = await getFunnelContext(pageId, funnelId ?? null);
-  const base = ctx.stepUrl;
-  if (!base) return undefined;
+  if (!ctx.nextSlug || ctx.nextHosts.length === 0) return undefined;
+  const base = stepPath(ctx.nextSlug);
   const usp = new URLSearchParams();
   usp.set('orderId', params.orderId);
   if (params.trackingId) usp.set('trackingId', params.trackingId);
@@ -96,6 +113,7 @@ async function loadIntent(saleRef: string): Promise<IntentRow | null> {
     select: {
       id: true, provider: true, status: true, currencyCode: true, providerIntentId: true,
       stripeCustomerId: true, stripePaymentMethodId: true, vaultRef: true, captureDeferred: true, handoffDeferred: true, checkoutSnapshot: true, pendingUpsellSince: true,
+      accountId: true, bindingSettings: true,
     },
   });
   return (row as IntentRow | null) ?? null;
@@ -197,24 +215,38 @@ export async function declineUpsell(input: ShopUpsellInput, locals?: unknown): P
     orderId: input.parentOrderId,
     trackingId: input.trackingId,
   });
-  // Declining the LAST upsell must still finalize the held order:
-  //  - PayPal: capture the deferred order (base + upsells accepted earlier), else the sale is lost.
-  //  - Stripe: fire the held single ecommerce push (base already captured at checkout).
   try {
     const intent = await loadIntent(input.parentOrderId);
-    if (intent && (await isLastUpsell(input.pageId, input.funnelId))) {
-      if (intent.provider === 'PAYPAL' && intent.captureDeferred && intent.status === 'AUTHORIZED') {
-        const cap = await makeConfirmPayPalOrder().captureNow({ saleRef: input.parentOrderId });
-        if (cap.status === 'succeeded') await runCheckoutDrain(getCurrentTenantId(), input.parentOrderId, locals);
-      } else if (intent.handoffDeferred && intent.status === 'CAPTURED') {
-        await triggerMergedHandoff(input.parentOrderId, locals);
-      }
-    }
+    if (intent && (await isLastUpsell(input.pageId, input.funnelId))) await finalizeHeldOrder(intent, input.parentOrderId, locals);
   } catch (err) {
     logger.error('Finalizing held order on decline failed', { error: err, saleRef: input.parentOrderId });
   }
   logger.info('Upsell declined', { saleRef: input.parentOrderId, upsellIndex: input.upsellIndex });
   return { success: true, action: 'declined', nextStepUrl };
+}
+
+// Leaving the upsell chain must finalize the held order:
+//  - PayPal: capture the deferred order (base + upsells accepted earlier), else the sale is lost.
+//  - Stripe: fire the held single ecommerce push (base already captured at checkout).
+async function finalizeHeldOrder(intent: IntentRow, saleRef: string, locals: unknown): Promise<void> {
+  if (intent.provider === 'PAYPAL' && intent.captureDeferred && intent.status === 'AUTHORIZED') {
+    const cap = await makeConfirmPayPalOrder().captureNow({ saleRef });
+    if (cap.status === 'succeeded') await runCheckoutDrain(getCurrentTenantId(), saleRef, locals);
+  } else if (intent.handoffDeferred && intent.status === 'CAPTURED') {
+    await triggerMergedHandoff(saleRef, locals);
+  }
+}
+
+// A deactivated account takes no new charges: the rest of the chain is skipped, the held order is
+// finalized now and the buyer goes to the step after the last upsell.
+async function skipUpsellChain(input: ShopUpsellInput, intent: IntentRow, locals: unknown): Promise<ShopUpsellDto> {
+  const saleRef = input.parentOrderId;
+  const lastPageId = input.pageId ? await lastUpsellInChain(input.pageId, input.funnelId).catch(() => input.pageId) : undefined;
+  const nextStepUrl = await resolveNextStepUrl(lastPageId, input.funnelId, { orderId: saleRef, trackingId: input.trackingId });
+  await finalizeHeldOrder(intent, saleRef, locals).catch((err) =>
+    logger.error('Finalizing held order on skipped upsell failed', { error: err, saleRef }));
+  logger.warn('Upsell skipped: payment account inactive', { saleRef, upsellIndex: input.upsellIndex, accountId: intent.accountId });
+  return { success: true, action: 'skipped', nextStepUrl };
 }
 
 export async function acceptUpsell(input: ShopUpsellInput, locals: unknown, request?: CheckoutRequestInfo): Promise<ShopUpsellDto> {
@@ -228,6 +260,7 @@ export async function acceptUpsell(input: ShopUpsellInput, locals: unknown, requ
 
   const intent = await loadIntent(saleRef);
   if (!intent) return { success: false, error: 'Order not found', nextStepUrl };
+  if (!(await intentAccountActive(intent))) return skipUpsellChain(input, intent, locals);
 
   // Server-authoritative price from the catalog — never trust the client-sent amount.
   const currency = intent.currencyCode;
@@ -240,7 +273,7 @@ export async function acceptUpsell(input: ShopUpsellInput, locals: unknown, requ
   const line: ResolvedLine = { externalRef, title: view.title || 'Upsell', quantity, unitMinor, lineMinor: unitMinor * quantity, currency };
   const addedItem = { externalRef, title: line.title, quantity, unitPriceMinor: unitMinor };
 
-  const provider = await resolvePaymentProvider(intent.provider);
+  const provider = await intentProvider(intent);
   if (provider.patchOrderAmount) return acceptPaypalUpsell({ intent, input, saleRef, upsellIndex, line, addedItem, nextStepUrl, locals, provider });
   if (provider.chargeOffSession) return acceptOffSessionUpsell({ intent, input, saleRef, upsellIndex, line, addedItem, nextStepUrl, locals, provider, request });
   return { success: false, error: 'Upsell not available for this payment method', nextStepUrl };
@@ -286,13 +319,13 @@ async function acceptOffSessionUpsell(p: {
     currencyCode: line.currency,
     idempotencyKey,
     saleRef,
-    context: {
+    context: await withStoreBrand({
       ...buildPaymentRequestContext({ slug: ready.provider, saleRef, snapshot: snapshot as never }),
       lines: [{ sku: line.externalRef, title: line.title, quantity: line.quantity, unitPriceMinor: line.unitMinor, currencyCode: line.currency }],
       clientIp: request?.clientIp,
       userAgent: request?.userAgent,
       notifyUrl: request ? new URL(`/api/shop/payment/webhook/${ready.provider.toLowerCase()}`, request.origin).toString() : undefined,
-    },
+    }, (snapshot as { host?: string | null } | null)?.host),
   });
   if (result.status !== 'CAPTURED' || !result.capture) {
     const code = result.error?.code;
@@ -363,14 +396,14 @@ async function startHostedUpsell(p: {
     captureMethod: 'automatic',
     idempotencyKey: sessionRef,
     saleRef: sessionRef,
-    context: {
+    context: await withStoreBrand({
       ...buildPaymentRequestContext({ slug: intent.provider, saleRef: sessionRef, snapshot: (intent.checkoutSnapshot ?? undefined) as never }),
       lines: [{ sku: line.externalRef, title: line.title, quantity: line.quantity, unitPriceMinor: line.unitMinor, currencyCode: line.currency }],
       returnUrl: returnUrl.toString(),
       notifyUrl: new URL(`/api/shop/payment/webhook/${slug}`, request.origin).toString(),
       clientIp: request.clientIp,
       userAgent: request.userAgent,
-    },
+    }, (intent.checkoutSnapshot as { host?: string | null } | null)?.host),
   });
   if (created.clientHandle.kind !== 'redirect_url') return null;
 
@@ -389,7 +422,7 @@ export async function finalizeHostedUpsell(saleRef: string, upsellIndex: number,
   return finalizeHostedUpsellWith<IntentRow>({
     loadIntent,
     recordedCharge,
-    queryStatus: async (intent, sessionRef, hint) => (await resolvePaymentProvider(intent.provider)).getIntent(sessionRef, hint),
+    queryStatus: async (intent, sessionRef, hint) => (await intentProvider(intent)).getIntent(sessionRef, hint),
     recordCharge: async (intent, entry, capture) => {
       await recordUpsellCharge({ saleRef, intent, upsellIndex, line: entry.line, capture, pageId: entry.pageId, funnelId: entry.funnelId, locals, stopIfRecorded: true });
     },

@@ -91,6 +91,16 @@ model User {
   @@map("users")
 }
 
+model UserTotp {
+  id         String   @id @default(cuid())
+  userId     String   @unique
+  secretEnc  String
+  enrolledAt DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@map("user_totp")
+}
+
 model Membership {
   id        String   @id @default(cuid())
   tenantId  String
@@ -138,6 +148,7 @@ model Invitation {
 model ApiKey {
   id          String    @id @default(cuid())
   tenantId    String
+  userId      String?
   name        String?
   prefix      String
   keyHash     String    @unique
@@ -149,6 +160,7 @@ model ApiKey {
   updatedAt   DateTime  @updatedAt
 
   @@index([tenantId])
+  @@index([tenantId, userId])
   @@map("api_keys")
 }
 
@@ -193,11 +205,14 @@ model Page {
   settings            Json?
   meta                Json?
   planContent         Json?
+  lockedAt            DateTime?
+  lockedById          String?
   createdAt           DateTime    @default(now())
   updatedAt           DateTime    @updatedAt
   assets              PageAsset[]
+  domains             PageDomain[]
 
-  @@unique([tenantId, slug])
+  @@index([tenantId, slug])
   @@index([tenantId])
   @@map("pages")
 }
@@ -237,6 +252,7 @@ model Funnel {
   tenantId             String
   name                 String
   description          String?
+  tags                 String[] @default([])
   steps                Json     @default("[]")
   transitions          Json     @default("[]")
   publishState         String   @default("draft")
@@ -315,16 +331,22 @@ model FunnelScript {
 }
 
 model Template {
-  id         String   @id @default(cuid())
-  tenantId   String
-  scope      String
-  body       Json
-  slots      Json     @default("[]")
-  visibility String   @default("tenant")
-  metadata   Json     @default("{}")
-  createdAt  DateTime @default(now())
+  id           String   @id @default(cuid())
+  tenantId     String
+  scope        String
+  name         String   @default("")
+  pageType     String   @default("CUSTOM")
+  defaultSlug  String?
+  sourcePageId String?
+  createdById  String?
+  body         Json
+  slots        Json     @default("[]")
+  visibility   String   @default("tenant")
+  metadata     Json     @default("{}")
+  createdAt    DateTime @default(now())
 
   @@index([tenantId])
+  @@index([tenantId, scope, createdAt])
   @@map("templates")
 }
 
@@ -431,6 +453,10 @@ model PaymentIntent {
   // Stripe merged upsells: base is captured at checkout (separate charges per upsell), but the single
   // ecommerce push is HELD until the upsell chain ends so one merged order is pushed (not one per charge).
   handoffDeferred       Boolean       @default(false)
+  // Payment account that created this intent (no FK: accounts referenced here cannot be deleted)
+  // and the domain binding settings snapshotted at creation.
+  accountId        String?
+  bindingSettings  Json?
   createdAt        DateTime      @default(now())
   updatedAt        DateTime      @updatedAt
   refunds          Transaction[]
@@ -439,7 +465,44 @@ model PaymentIntent {
   @@unique([tenantId, saleRef])
   @@index([status, updatedAt])
   @@index([pendingUpsellSince])
+  @@index([accountId])
+  @@index([tenantId, createdAt])
   @@map("payment_intents")
+}
+
+model PaymentAccount {
+  id          String                 @id @default(cuid())
+  tenantId    String
+  provider    String
+  name        String
+  // Encrypted JSON of the provider credentials.
+  credentials String
+  settings    Json?
+  isActive    Boolean                @default(true)
+  createdAt   DateTime               @default(now())
+  updatedAt   DateTime               @updatedAt
+  bindings    DomainPaymentAccount[]
+
+  @@unique([tenantId, name])
+  @@index([tenantId, provider])
+  @@map("payment_accounts")
+}
+
+model DomainPaymentAccount {
+  id        String         @id @default(cuid())
+  tenantId  String
+  domainId  String
+  domain    Domain         @relation(fields: [domainId], references: [id], onDelete: Cascade)
+  accountId String
+  account   PaymentAccount @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  provider  String
+  settings  Json?
+  createdAt DateTime       @default(now())
+  updatedAt DateTime       @updatedAt
+
+  @@unique([domainId, provider])
+  @@index([accountId])
+  @@map("domain_payment_accounts")
 }
 
 model Transaction {
@@ -493,18 +556,40 @@ model Order {
   trackingUrl     String?
   refunds         Json        @default("[]")
   backendOrderRef String?
+  // The backend's human order number (Shopify/Picocart name without '#', WooCommerce number), learned
+  // by the fulfillment sync. ERP exports (e.g. a WooCommerce-emulating ERP) key orders by it. Null is
+  // not asked yet, "" means the backend answered without one. Only a narrow conditional write sets it.
+  backendOrderNumber String?
   attribution     Json?
   note            String?
   contactChannel    String?
   contactNormalized String?
   hashedIdentity    String?
   address           Json?
+  paymentProvider   String?
+  tags              String[]    @default([])
   createdAt       DateTime    @default(now())
   updatedAt       DateTime    @updatedAt
 
   @@unique([tenantId, saleRef])
   @@index([tenantId, status])
+  @@index([tenantId, paymentProvider])
+  @@index([tenantId, updatedAt, id])
+  @@index([tags], type: Gin)
+  @@index([tenantId, customerEmail, createdAt])
+  @@index([attribution(ops: JsonbPathOps)], type: Gin)
   @@map("orders")
+}
+
+model OrderTag {
+  id        String   @id @default(cuid())
+  tenantId  String
+  tag       String
+  key       String
+  createdAt DateTime @default(now())
+
+  @@unique([tenantId, key])
+  @@map("order_tags")
 }
 
 model MessageTemplate {
@@ -547,6 +632,7 @@ model Dispatch {
   templateKey       String
   templateVersionId String
   senderIdentityId  String
+  senderHost        String?
   status            String
   attemptCount      Int       @default(0)
   providerSlug      String?
@@ -669,6 +755,7 @@ model AdAccountConnection {
   tenantId             String
   platform             String
   externalAccountId    String
+  displayName          String?
   status               String
   accessToken          Json
   refreshToken         Json
@@ -679,6 +766,7 @@ model AdAccountConnection {
   reportingTimezone    String?
   reportingCurrency    String?
   lastInsightsSyncAt   DateTime?
+  credentialKind       String                    @default("OAUTH")
   destinations         AdConversionDestination[]
   createdAt            DateTime                  @default(now())
   updatedAt            DateTime                  @updatedAt
@@ -715,6 +803,7 @@ model Postback {
 
   @@unique([tenantId, destinationId, eventId])
   @@index([tenantId, status, nextAttemptAt])
+  @@index([tenantId, createdAt])
 }
 
 model EventMappingProfile {
@@ -763,12 +852,15 @@ model AdCreative {
   createdAt          DateTime @default(now())
   updatedAt          DateTime @updatedAt
 
-  metrics AdDailyMetric[]
+  metrics        AdDailyMetric[]
+  hourlyMetrics  AdHourlyMetric[]
+  countryMetrics AdDailyCountryMetric[]
 
   @@unique([tenantId, connectionId, externalAdId])
   @@index([tenantId, normalizedPath])
   @@index([tenantId, autoFunnelId])
   @@index([tenantId, manualFunnelId])
+  @@index([tenantId, updatedAt])
   @@map("ad_creatives")
 }
 
@@ -798,7 +890,49 @@ model AdDailyMetric {
 
   @@unique([tenantId, creativeId, date])
   @@index([tenantId, date])
+  @@index([tenantId, syncedAt])
   @@map("ad_daily_metrics")
+}
+
+model AdHourlyMetric {
+  id          String     @id
+  tenantId    String
+  creativeId  String
+  creative    AdCreative @relation(fields: [creativeId], references: [id], onDelete: Cascade)
+  // Start of the hour in UTC, converted from the account-local hour the platform reports.
+  hourStart   DateTime
+  currency    String
+  spendMinor  Int
+  impressions Int
+  clicks      Int
+  // Same rule as ad_daily_metrics: null when the platform has no link-click metric (TikTok).
+  linkClicks  Int?
+  syncedAt    DateTime
+
+  @@unique([tenantId, creativeId, hourStart])
+  @@index([tenantId, hourStart])
+  @@map("ad_hourly_metrics")
+}
+
+model AdDailyCountryMetric {
+  id          String     @id
+  tenantId    String
+  creativeId  String
+  creative    AdCreative @relation(fields: [creativeId], references: [id], onDelete: Cascade)
+  // Account-local day, same rule as ad_daily_metrics.
+  date        DateTime   @db.Date
+  // ISO 3166-1 alpha-2, upper case. "ZZ" when the platform reports unknown.
+  country     String
+  currency    String
+  spendMinor  Int
+  impressions Int
+  clicks      Int
+  linkClicks  Int?
+  syncedAt    DateTime
+
+  @@unique([tenantId, creativeId, date, country])
+  @@index([tenantId, date])
+  @@map("ad_daily_country_metrics")
 }
 
 model AdSyncRun {
@@ -814,6 +948,8 @@ model AdSyncRun {
   daysUpserted Int       @default(0)
   truncated    Boolean   @default(false)
   error        String?
+  // First error text of the hourly or country breakdown; the run stays OK when only a breakdown fails.
+  breakdownError String?
 
   @@index([tenantId, connectionId, startedAt])
   @@map("ad_sync_runs")
@@ -846,13 +982,42 @@ model UserActivityEvent {
   url        String?
   referrer   String?
   metadata   Json?
+  // ISO 3166-1 alpha-2, upper case; null when unknown.
+  country    String?
+  // Autonomous system of the visitor's IP (request.cf.asn); null off Workers.
+  asn        Int?
   occurredAt DateTime
   createdAt  DateTime @default(now())
 
   @@index([tenantId, occurredAt])
   @@index([tenantId, visitorId, occurredAt])
   @@index([tenantId, funnelId, occurredAt])
+  @@index([tenantId, createdAt, id])
   @@map("user_activity_events")
+}
+
+model ExternalConversion {
+  id             String    @id @default(cuid())
+  tenantId       String
+  source         String
+  externalId     String
+  eventId        String
+  visitorId      String
+  funnelId       String
+  pageId         String
+  amountMinor    Int
+  currencyCode   String
+  occurredAt     DateTime
+  status         String
+  adsSkipReason  String?
+  adsSentAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@unique([tenantId, source, externalId])
+  @@index([tenantId, updatedAt, id])
+  @@index([tenantId, visitorId])
+  @@map("external_conversions")
 }
 
 // One row per page view. Deliberately not columns on UserActivityEvent: that
@@ -893,6 +1058,26 @@ model PageEngagement {
   @@map("page_engagement")
 }
 
+// Storefront requests for missing pages, one row per host, path and UTC hour. hits counts every
+// request; adHits and crawlerAdHits split the ones carrying an ad click id or campaign parameter
+// by whether they came from a crawler or datacenter network. Written with a single upsert.
+model StorefrontNotFound {
+  id            String   @id @default(cuid())
+  tenantId      String
+  hourStart     DateTime
+  host          String
+  path          String
+  hits          Int      @default(0)
+  adHits        Int      @default(0)
+  crawlerAdHits Int      @default(0)
+  lastSeenAt    DateTime
+  sampleQuery   String?
+
+  @@unique([tenantId, hourStart, host, path])
+  @@index([hourStart])
+  @@map("storefront_not_found")
+}
+
 model MediaAsset {
   id              String   @id
   tenantId        String
@@ -922,8 +1107,35 @@ model Domain {
   tenantId  String
   host      String
   isPrimary Boolean  @default(false)
+  // Per-domain brand: storefront name/logo/favicon and the sender of emails about sales on this
+  // host. A null storeName falls back to the host.
+  storeName  String?
+  logoUrl    String?
+  faviconUrl String?
+  fromEmail String?
+  fromName  String?
+  replyTo   String?
+  // How this domain sends mail: {provider, credentials (encrypted)}. Null uses the tenant-wide
+  // email.config (SaaS platform sending, or a pre-domain OSS setup).
+  emailTransport Json?
+  // IANA zone for dates in this brand's emails; null uses the site time zone.
+  timeZone  String?
+  // true/false overrides the deployment-wide noindex switch for this domain; null follows it.
+  noindex   Boolean?
+  // Static asset subdomain label/host/URL; null falls back to cdn.default_url then 'static'.
+  staticSubdomain String?
+  // Own S3 storage {endpoint,bucket,accessKeyId,secretAccessKey}; incomplete means global.
+  storage   Json?
+  // Storefront pages on this host answer 503 with the message; the bcrypt-hashed password unlocks them.
+  maintenanceEnabled      Boolean @default(false)
+  maintenanceMessage      String?
+  maintenancePasswordHash String?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+  pages     PageDomain[]
+  scripts   GlobalScript[]
+  files     DomainFile[]
+  paymentBindings DomainPaymentAccount[]
 
   // Uniqueness is GLOBAL, not per tenant: host->tenant routing must resolve to exactly one tenant,
   // otherwise a second tenant can claim a bound hostname and misroute storefront traffic.
@@ -940,11 +1152,34 @@ model GlobalScript {
   position  ScriptPosition @default(HEAD)
   enabled   Boolean        @default(true)
   order     Int            @default(0)
+  // The storefront domain the script renders on (each brand keeps its own pixels). Null only for
+  // scripts from before domains existed; `pages:backfill-domains` copies those onto every domain.
+  domainId  String?
+  domain    Domain?        @relation(fields: [domainId], references: [id], onDelete: Cascade)
   createdAt DateTime       @default(now())
   updatedAt DateTime       @updatedAt
 
   @@index([tenantId])
+  @@index([domainId])
   @@map("global_scripts")
+}
+
+model DomainFile {
+  id          String   @id @default(cuid())
+  tenantId    String
+  domainId    String
+  domain      Domain   @relation(fields: [domainId], references: [id], onDelete: Cascade)
+  path        String
+  contentType String
+  content     Bytes
+  size        Int
+  sha256      String
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([domainId, path])
+  @@index([tenantId])
+  @@map("domain_files")
 }
 
 enum DiscountType {
@@ -970,4 +1205,325 @@ model Coupon {
   @@unique([tenantId, code])
   @@index([tenantId])
   @@map("coupons")
+}
+
+model PageDomain {
+  id        String   @id @default(cuid())
+  tenantId  String
+  pageId    String
+  domainId  String
+  slug      String
+  isDefault Boolean  @default(false)
+  createdAt DateTime @default(now())
+  page      Page     @relation(fields: [pageId], references: [id], onDelete: Cascade)
+  domain    Domain   @relation(fields: [domainId], references: [id], onDelete: Cascade)
+
+  @@unique([pageId, domainId])
+  @@unique([domainId, slug])
+  @@index([tenantId])
+  @@map("page_domains")
+}
+
+model ExchangeRate {
+  id        String   @id @default(cuid())
+  tenantId  String
+  date      DateTime @db.Date
+  base      String
+  quote     String
+  rate      Float
+  source    String
+  createdAt DateTime @default(now())
+
+  @@unique([tenantId, date, base, quote])
+  @@index([tenantId, quote, date])
+  @@map("exchange_rates")
+}
+
+model AgentConversation {
+  id         String         @id @default(cuid())
+  tenantId   String
+  userId     String
+  title      String
+  context    Json?
+  origin     String         @default("chat")
+  alertRunId String?
+  // Last automatic memory pass over this conversation's messages.
+  memoryPassAt DateTime?
+  createdAt  DateTime       @default(now())
+  updatedAt  DateTime       @updatedAt
+  messages   AgentMessage[]
+  actions    AgentAction[]
+  goals      AgentGoal[]
+
+  @@unique([tenantId, userId, alertRunId])
+  @@index([tenantId, userId, updatedAt])
+  @@map("agent_conversations")
+}
+
+model AgentMessage {
+  id             String            @id @default(cuid())
+  tenantId       String
+  conversationId String
+  role           String
+  content        String
+  trace          Json?
+  tokensIn       Int               @default(0)
+  tokensOut      Int               @default(0)
+  createdAt      DateTime          @default(now())
+  conversation   AgentConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, conversationId, createdAt])
+  @@map("agent_messages")
+}
+
+model AgentAction {
+  id             String            @id @default(cuid())
+  tenantId       String
+  conversationId String
+  userId         String
+  tool           String
+  title          String
+  args           Json
+  preview        Json?
+  destructive    Boolean           @default(false)
+  // Applied by the assistant under the goal policy, without a card.
+  autoApplied    Boolean           @default(false)
+  status         String
+  result         Json?
+  error          String?
+  expiresAt      DateTime
+  createdAt      DateTime          @default(now())
+  decidedAt      DateTime?
+  conversation   AgentConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, conversationId, createdAt])
+  @@map("agent_actions")
+}
+
+model AgentUsage {
+  id           String   @id @default(cuid())
+  tenantId     String
+  day          DateTime @db.Date
+  source       String
+  turns        Int      @default(0)
+  tokensIn     Int      @default(0)
+  tokensOut    Int      @default(0)
+  watchLlmRuns Int      @default(0)
+  memoryRuns   Int      @default(0)
+
+  @@unique([tenantId, day, source])
+  @@map("agent_usage")
+}
+
+model AgentWatch {
+  id                String          @id @default(cuid())
+  tenantId          String
+  ownerId           String
+  name              String
+  sentence          String
+  spec              Json
+  state             String
+  pausedReason      String?
+  consecutiveErrors Int             @default(0)
+  nextRunAt         DateTime
+  lastRunAt         DateTime?
+  lastAlertAt       DateTime?
+  lockedUntil       DateTime?
+  linkOrigin        String?
+  // Event watches: the last audit_log.seq this watch has processed.
+  eventCursor       BigInt?
+  // Collection (forEach) watches: rotation progress, see ForeachState.
+  foreachState      Json?
+  goalId            String?
+  // 'agent' when the assistant created the watch for a goal; null for watches people saved.
+  managedBy         String?
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+  runs              AgentWatchRun[]
+  keys              AgentWatchKey[]
+  goal              AgentGoal?      @relation(fields: [goalId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, state, nextRunAt])
+  @@index([tenantId, goalId])
+  @@map("agent_watches")
+}
+
+// An ongoing responsibility the assistant looks after with its own watches.
+model AgentGoal {
+  id             String             @id @default(cuid())
+  tenantId       String
+  ownerId        String
+  conversationId String?
+  text           String
+  status         String             @default("active")
+  reviewDueAt    DateTime?
+  reviewReason   String?
+  lastReviewAt   DateTime?
+  lastReviewNote String?
+  // Site day (YYYY-MM-DD) that reviewsOnDay counts triggered reviews for.
+  reviewDay      String?
+  reviewsOnDay   Int                @default(0)
+  reviewState    String             @default("ok")
+  createdAt      DateTime           @default(now())
+  updatedAt      DateTime           @updatedAt
+  conversation   AgentConversation? @relation(fields: [conversationId], references: [id], onDelete: SetNull)
+  watches        AgentWatch[]
+
+  @@index([tenantId, status, reviewDueAt])
+  @@map("agent_goals")
+}
+
+// Core memory: ownerKey 'store' is shared by the store, any other key is that user's personal memory.
+model AgentMemory {
+  id        String   @id @default(cuid())
+  tenantId  String
+  ownerKey  String
+  text      String   @default("")
+  updatedBy String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([tenantId, ownerKey])
+  @@map("agent_memory")
+}
+
+model AgentNote {
+  id          String    @id @default(cuid())
+  tenantId    String
+  title       String
+  summary     String
+  body        String
+  // store | goal | watch | funnel | page
+  scopeType   String    @default("store")
+  scopeId     String?
+  // person | assistant
+  source      String
+  createdById String?
+  updatedById String?
+  stale       Boolean   @default(false)
+  staleReason String?
+  lastReadAt  DateTime?
+  archivedAt  DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([tenantId, scopeType, scopeId])
+  @@index([tenantId, archivedAt, lastReadAt])
+  @@map("agent_notes")
+}
+
+// target is core:<ownerKey> or note:<id>; before/after hold the text or the note as JSON.
+model AgentMemoryRevision {
+  id             String   @id @default(cuid())
+  tenantId       String
+  target         String
+  before         String?
+  after          String?
+  authorId       String?
+  // person | assistant
+  authorKind     String
+  reason         String?
+  conversationId String?
+  createdAt      DateTime @default(now())
+
+  @@index([tenantId, target, createdAt])
+  @@map("agent_memory_revisions")
+}
+
+model AgentMemorySuggestion {
+  id             String   @id @default(cuid())
+  tenantId       String
+  authorId       String?
+  conversationId String?
+  op             Json
+  reason         String?
+  // pending | accepted | dismissed
+  status         String   @default("pending")
+  decidedBy      String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@index([tenantId, status, createdAt])
+  @@map("agent_memory_suggestions")
+}
+
+model AgentSuggestion {
+  id          String   @id @default(cuid())
+  tenantId    String
+  kind        String
+  data        Json
+  dismissedBy Json     @default("[]")
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([tenantId, kind])
+  @@map("agent_suggestions")
+}
+
+// Alert state per entity of an event watch; key is `<entityType>:<entityId ?? entityLabel ?? 'none'>`.
+model AgentWatchKey {
+  id           String     @id @default(cuid())
+  tenantId     String
+  watchId      String
+  key          String
+  state        String
+  firstAlertAt DateTime?
+  lastAlertAt  DateTime?
+  lastSeenAt   DateTime
+  updatedAt    DateTime   @updatedAt
+  watch        AgentWatch @relation(fields: [watchId], references: [id], onDelete: Cascade)
+
+  @@unique([watchId, key])
+  @@index([tenantId, watchId, state])
+  @@index([lastSeenAt])
+  @@map("agent_watch_keys")
+}
+
+model AgentWatchRun {
+  id          String     @id @default(cuid())
+  tenantId    String
+  watchId     String
+  startedAt   DateTime
+  ms          Int
+  outcome     String
+  values      Json?
+  observation Json?
+  error       String?
+  notified    Json?
+  watch       AgentWatch @relation(fields: [watchId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, watchId, startedAt])
+  @@map("agent_watch_runs")
+}
+
+// One row per admin-side change. `seq` is the event cursor; content saves coalesce into one row.
+model AuditLog {
+  id            String   @id @default(cuid())
+  seq           BigInt   @unique @default(autoincrement())
+  tenantId      String
+  occurredAt    DateTime
+  actorKind     String
+  actorUserId   String?
+  apiKeyId      String?
+  agentActionId String?
+  ip            String?
+  userAgent     String?
+  action        String
+  entityType    String
+  entityId      String?
+  entityLabel   String?
+  summary       String
+  changes       Json?
+  context       Json?
+  requestPath   String?
+  coalesceKey   String?
+  // Stamped by the database at insert (the client never sends it): event watches only read rows older than
+  // their lag window by this time, measured against the database's own now().
+  recordedAt    DateTime @default(dbgenerated("now()"))
+
+  @@index([tenantId, occurredAt])
+  @@index([tenantId, entityType, entityId, occurredAt])
+  @@index([tenantId, action, occurredAt])
+  @@index([tenantId, coalesceKey])
+  @@map("audit_log")
 }

@@ -1,6 +1,7 @@
 declare global {
   interface Window {
     __AUTONNEL_LINK_PARAMS__?: Record<string, string>;
+    __AUTONNEL_SIBLING_HOSTS__?: string[];
   }
 }
 
@@ -29,6 +30,30 @@ export const LINK_DATA_ATTR_SELECTOR = LINK_DATA_ATTRS.map((name) => `[${name}]`
 const NON_NAVIGATIONAL_HREF = /^(?:#|mailto:|tel:|sms:|javascript:|data:|blob:)/i;
 const FORWARDABLE_PROTOCOLS = new Set(['http:', 'https:']);
 const ABSOLUTE_HREF = /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i;
+
+// The anid cookie is per host, so a hop onto another of the tenant's own domains has to
+// carry it in the URL. Third-party hosts never get it.
+export interface CrossDomainContext {
+  anid: string;
+  siblingHosts: string[];
+}
+
+export function crossDomainParams(
+  target: URL,
+  baseHref: string,
+  crossDomain: CrossDomainContext | undefined,
+): Record<string, string> {
+  if (!crossDomain?.anid) return {};
+  const host = target.hostname.toLowerCase();
+  let baseHost = '';
+  try {
+    baseHost = new URL(baseHref).hostname.toLowerCase();
+  } catch {
+    return {};
+  }
+  if (host === baseHost || !crossDomain.siblingHosts.includes(host)) return {};
+  return { anid: crossDomain.anid };
+}
 
 export function collectPropagatedParams(
   search: string,
@@ -62,6 +87,7 @@ export function applyParamsToHref(
   href: string,
   params: Record<string, string>,
   baseHref: string,
+  crossDomain?: CrossDomainContext,
 ): string | null {
   const raw = href.trim();
   if (!isPropagatableHref(raw)) return null;
@@ -75,7 +101,8 @@ export function applyParamsToHref(
   if (!FORWARDABLE_PROTOCOLS.has(target.protocol)) return null;
 
   let changed = false;
-  for (const [key, value] of Object.entries(params)) {
+  const all = { ...params, ...crossDomainParams(target, baseHref, crossDomain) };
+  for (const [key, value] of Object.entries(all)) {
     if (target.searchParams.has(key)) continue;
     target.searchParams.set(key, value);
     changed = true;
@@ -101,10 +128,29 @@ export function readExtraLinkParams(): Record<string, string> {
   return params;
 }
 
+function readAnidCookie(): string {
+  const match = document.cookie.match(/(?:^|;\s*)anid=([^;]+)/);
+  if (!match) return '';
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    return '';
+  }
+}
+
+export function readCrossDomainContext(): CrossDomainContext | undefined {
+  if (typeof window === 'undefined') return undefined;
+  const raw = window.__AUTONNEL_SIBLING_HOSTS__;
+  if (!Array.isArray(raw)) return undefined;
+  const siblingHosts = raw.filter((h): h is string => typeof h === 'string' && !!h).map((h) => h.toLowerCase());
+  const anid = readAnidCookie();
+  return anid && siblingHosts.length > 0 ? { anid, siblingHosts } : undefined;
+}
+
 // Entry point for script-driven navigation, where no anchor exists to decorate.
 export function withPropagatedParams(href: string): string {
   if (typeof window === 'undefined') return href;
   const current = window.location.href;
   const params = collectPropagatedParams(window.location.search, readExtraLinkParams());
-  return applyParamsToHref(href, params, current) ?? href;
+  return applyParamsToHref(href, params, current, readCrossDomainContext()) ?? href;
 }

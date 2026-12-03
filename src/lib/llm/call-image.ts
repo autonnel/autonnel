@@ -11,6 +11,7 @@ export interface CallImageOptions {
   inputImageBase64?: string;
   inputImageMimeType?: string;
   userId?: string;
+  pageId?: string;
 }
 
 export async function callImage(options: CallImageOptions): Promise<string> {
@@ -32,5 +33,5 @@ export async function callImage(options: CallImageOptions): Promise<string> {
     row,
   );
   if (!outputs.length) throw new Error('No image generated');
-  return normalizeToS3Url(outputs[0], options.userId);
+  return normalizeToS3Url(outputs[0], options.userId, { pageId: options.pageId });
 }

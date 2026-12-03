@@ -1,7 +1,7 @@
 import type { AstroUserConfig } from 'astro';
 import autonnel from './index';
 import type { AutonnelOptions } from './config';
-import { coreAtAlias, defineCloudflareBaseConfig, tailwindCoreSource, type CloudflareBaseOptions } from './cloudflare-base';
+import { coreAtAlias, defineCloudflareBaseConfig, tailwindCoreSource, tailwindPluginSources, type CloudflareBaseOptions } from './cloudflare-base';
 
 export { coreAtAlias, defineCloudflareBaseConfig, tailwindCoreSource, type CloudflareBaseOptions } from './cloudflare-base';
 
@@ -12,7 +12,7 @@ export function defineAutonnelCloudflareConfig(opts: AutonnelCloudflareOptions):
   return defineCloudflareBaseConfig({
     root,
     integrations: [autonnel(autonnelOptions), ...(integrations ?? [])],
-    vitePlugins: [tailwindCoreSource(), coreAtAlias(), ...(vitePlugins ?? [])],
+    vitePlugins: [tailwindCoreSource(), tailwindPluginSources((autonnelOptions.plugins ?? []).flatMap((p) => p.tailwindSources ?? [])), coreAtAlias(), ...(vitePlugins ?? [])],
     aliases,
     define,
     nodeOnlyExternals,

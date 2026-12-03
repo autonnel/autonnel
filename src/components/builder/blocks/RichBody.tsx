@@ -1,4 +1,5 @@
 import React, { type ReactNode } from 'react';
+import { sanitizeRichHtml } from '@/lib/html/sanitize-rich-html';
 import ReactMarkdown from 'react-markdown';
 
 const HTML_TAG_RE = /<\/?[a-z][\s\S]*?>/i;
@@ -17,7 +18,7 @@ export function RichBody({
     return <div style={style} className={className}>{value}</div>;
   }
   if (HTML_TAG_RE.test(value)) {
-    return <div style={style} className={className} dangerouslySetInnerHTML={{ __html: value }} />;
+    return <div style={style} className={className} dangerouslySetInnerHTML={{ __html: sanitizeRichHtml(value) }} />;
   }
   return <div style={style} className={className}><ReactMarkdown>{value}</ReactMarkdown></div>;
 }

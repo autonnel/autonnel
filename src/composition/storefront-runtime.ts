@@ -14,7 +14,7 @@ import { ExternalRef } from '@/modules/commerce-gateway/domain/value-objects/ext
 import { PrismaCouponRepository } from '@/modules/coupons/infra/prisma/coupon.repository';
 import { PrismaPublicationReader } from '@/modules/storefront-checkout/infra/prisma/prisma-publication-reader';
 import { publishFunnelForStep } from './funnel-publishing';
-import { buildPaymentRequestContext, snapshotWithReturnTargets, type CheckoutRequestInfo } from './payment-request-context';
+import { buildPaymentRequestContext, withStoreBrand, snapshotWithReturnTargets, type CheckoutRequestInfo } from './payment-request-context';
 import type { CatalogReadPort as GatewayCatalogReadPort, SubmitHandoffCommand } from '@/modules/commerce-gateway/application/ports/inbound';
 import type { SubmitHandoffService } from '@/modules/commerce-gateway/application/submit-handoff.service';
 import type { PurchasableDto } from '@/modules/storefront-checkout/infra/clients/commerce-catalog-client';
@@ -23,8 +23,9 @@ import type { CouponDefinition } from '@/modules/storefront-checkout/domain/serv
 import { assertRedeemableInCartCurrency, couponRatesFor, previewCoupon, toCouponDefinition, type CouponPreview, type CouponRedemptionDeps } from './coupon-redemption';
 import { makeCoupons } from './make-coupons';
 import { makePaymentsCommand, makePaymentsQuery } from './make-payments';
-import type { CheckoutSnapshot } from '@/modules/storefront-checkout/application/checkout-snapshot';
-import { makeCommerceGatewayReadSide, makeSubmitHandoffService, readCurrencyRates } from './make-commerce-gateway';
+import { findTenantDomain } from '../lib/branding/domain-identity';
+import { snapshotBuyerPhone, type CheckoutSnapshot } from '@/modules/storefront-checkout/application/checkout-snapshot';
+import { makeCommerceGatewayReadSide, makeSubmitHandoffService, readCurrencyRates, readSellingMarkets } from './make-commerce-gateway';
 import { PrismaOrderRepository } from '@/modules/order-fulfillment/infra/prisma/order.repository';
 import { getFulfillmentMode } from '@/lib/config/ecommerce';
 import { executeHandoffForSale, submitIndependentUpsell } from './handoff-coordinator';
@@ -94,21 +95,23 @@ function gatewayHandoff(): Promise<SubmitHandoffService> {
   return (submitHandoff ??= makeSubmitHandoffService());
 }
 
-function makePaymentsPort(request?: CheckoutRequestInfo): StorefrontCheckoutDeps['paymentsPort'] {
+export function makePaymentsPort(request?: CheckoutRequestInfo): StorefrontCheckoutDeps['paymentsPort'] {
   return {
-    async create(saleRef, amount, captureMethod, provider, checkoutSnapshot) {
-      const slug = provider ?? 'STRIPE';
+    async create(saleRef, amount, captureMethod, provider, checkoutSnapshot, options) {
+      const domain = await findTenantDomain(request?.host ?? checkoutSnapshot?.host);
       const result = await makePaymentsCommand().create({
+        domainId: domain?.id ?? '',
         saleRef: SaleRef.of(saleRef),
         amount,
         captureMethod,
-        provider: slug,
+        provider,
+        skipCheckoutGuard: options?.skipCheckoutGuard,
         checkoutSnapshot: snapshotWithReturnTargets(checkoutSnapshot, request),
-        context: buildPaymentRequestContext({ slug, saleRef, snapshot: checkoutSnapshot, request }),
+        contextFor: (slug) => withStoreBrand(buildPaymentRequestContext({ slug, saleRef, snapshot: checkoutSnapshot, request }), checkoutSnapshot?.host),
       });
       // PayPal's JS SDK createOrder needs the PayPal order id (providerIntentId); every other provider
       // hands its client handle (Stripe client_secret, hosted-page URL) to the matching widget.
-      return { clientHandle: slug === 'PAYPAL' ? result.providerIntentId : result.clientHandle.value };
+      return { clientHandle: result.provider === 'PAYPAL' ? result.providerIntentId : result.clientHandle.value };
     },
   };
 }
@@ -173,6 +176,7 @@ function makePaymentSnapshotReader(): StorefrontCheckoutDeps['paymentSnapshots']
       const view = await makePaymentsQuery().getCapturedBySaleRef(saleRef);
       if (!view) return null;
       return {
+        provider: view.provider,
         status: view.status,
         capturedAmountMinor: view.capturedAmountMinor,
         currencyCode: view.currencyCode,
@@ -274,6 +278,7 @@ function buyerToCustomer(buyer: CheckoutSnapshot['buyer']): Record<string, unkno
     hashedIdentity: buyer.hashedIdentity,
     shippingAddress: buyer.address,
     email: buyer.channel === 'email' ? buyer.normalized : undefined,
+    phone: snapshotBuyerPhone(buyer),
   };
 }
 
@@ -333,7 +338,7 @@ export function storefrontCheckoutDepsFromLocals(locals?: unknown, request?: Che
     paymentsPort: makePaymentsPort(request),
     catalogPort: makeCatalogPort(market),
     handoffPort: makeHandoffPort(),
-    publicationPort: new PrismaPublicationReader(prisma, (slug) => publishFunnelForStep(prisma, slug)),
+    publicationPort: new PrismaPublicationReader(prisma, (slug, domainId) => publishFunnelForStep(prisma, slug, domainId)),
     eventPublisher: { publish: (events) => Promise.all(events.map((e) => tenantEvents.publish(e))).then(() => undefined) },
     jobQueue: makeJobQueue(cfLocals),
     // TODO: bridge to analytics attribution once sessionId→landing/clickIds lookup exists.
@@ -343,8 +348,9 @@ export function storefrontCheckoutDepsFromLocals(locals?: unknown, request?: Che
     couponGuard: makeCouponGuard(market.currencyCode),
     couponRates: makeCouponRedemptionDeps(market.currencyCode).rates,
     market,
-    resolveMarket: (currency) => marketForCurrency(currency, env),
+    resolveMarket: (currency) => marketForCurrency(currency, readSellingMarkets, env),
     sessionTtlSeconds: 3600,
     maxPriceAgeMs: 300000,
+    defer: cfLocals.cfContext ? (task) => cfLocals.cfContext!.waitUntil(task) : undefined,
   };
 }

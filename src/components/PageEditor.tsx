@@ -10,19 +10,34 @@ import type { UpdatePageInputDto } from '@/contracts/pages';
 import type { PageMeta, Page, PageEditorProps, SaveStatus, SettingsPanelProps } from './page-editor/types';
 import { SaveStatusIndicator } from './page-editor/SaveStatusIndicator';
 import { PreviewDropdown } from './page-editor/PreviewDropdown';
-import { SettingsPanel } from './page-editor/SettingsPanel';
+import { SettingsPanel, classifySettingsSaveError, orderedHosts, savedFromDomains, slugAndDomainsPatch, type SavedSlugDomains } from './page-editor/SettingsPanel';
+import { pickDefaultDomain } from './pages/DomainMultiSelect';
 import { checkHasUnpublishedChanges } from './page-editor/checkHasUnpublishedChanges';
 import { ICON_BACK, ICON_SETTINGS } from './page-editor/icons';
+import { PublishNoticeBar } from './page-editor/PublishNoticeBar';
+import SaveAsTemplateButton from './SaveAsTemplateButton';
+import PageLockButton from './pages/PageLockButton';
 
 const GrapesJSEditor = lazy(() => import('./GrapesJSEditor'));
 
-export default function PageEditor({ page: initialPage }: PageEditorProps) {
+export default function PageEditor({
+  page: initialPage,
+  backHref = '/pages',
+  storefrontHosts = [],
+  availableDomains = [],
+  initialDomainIds = [],
+  initialDefaultDomainId = null,
+  publishNotice = null,
+  canLockPage = false,
+  historyHref = null,
+}: PageEditorProps) {
   const [page, setPage] = useState(initialPage);
   const [pageSettingsOpen, setPageSettingsOpen] = useState(false);
   const [saveStatus, setSaveStatus] = useState<SaveStatus>('saved');
   const [saveErrorMsg, setSaveErrorMsg] = useState('');
   const [isPublishing, setIsPublishing] = useState(false);
   const [isDiscarding, setIsDiscarding] = useState(false);
+  const [showPublishNotice, setShowPublishNotice] = useState(false);
   const [hasUnpublishedChanges, setHasUnpublishedChanges] = useState(() => checkHasUnpublishedChanges(initialPage));
 
   const [meta, setMeta] = useState<PageMeta>({
@@ -32,6 +47,13 @@ export default function PageEditor({ page: initialPage }: PageEditorProps) {
   const [pageName, setPageName] = useState(page.name || '');
   const [slug, setSlug] = useState(page.slug || '');
   const [slugError, setSlugError] = useState('');
+  const [domainIds, setDomainIds] = useState<string[]>(initialDomainIds);
+  const savedSlugDomainsRef = useRef<SavedSlugDomains>({ slug: initialPage.slug || '', domainIds: initialDomainIds, defaultDomainId: initialDefaultDomainId });
+  const [chosenDefault, setChosenDefault] = useState<string | null>(initialDefaultDomainId);
+  const [savedDefaultDomainId, setSavedDefaultDomainId] = useState<string | null>(initialDefaultDomainId);
+  const defaultDomainId = pickDefaultDomain(availableDomains, domainIds, chosenDefault);
+  const [domainError, setDomainError] = useState('');
+  const [hosts, setHosts] = useState<string[]>(storefrontHosts);
   const [settingsSaveState, setSettingsSaveState] = useState<'idle' | 'saving' | 'saved'>('idle');
 
   const [headContent, setHeadContent] = useState((page.settings as any)?.headContent || '');
@@ -181,8 +203,20 @@ export default function PageEditor({ page: initialPage }: PageEditorProps) {
     await flushSave();
   }, [page.editorType, flushSave]);
 
+  const flushBeforeTemplate = useCallback(async () => {
+    if (flushTimeoutRef.current) {
+      clearTimeout(flushTimeoutRef.current);
+      flushTimeoutRef.current = null;
+    }
+    await flushSave();
+    if (Object.keys(pendingSaveRef.current).length > 0) {
+      throw new Error('Could not save your latest changes. Try again.');
+    }
+  }, [flushSave]);
+
   const handleSaveSettings = async () => {
     setSlugError('');
+    setDomainError('');
     setSettingsSaveState('saving');
     const payload: UpdatePageInputDto = { meta };
 
@@ -194,14 +228,12 @@ export default function PageEditor({ page: initialPage }: PageEditorProps) {
       payload.name = pageName.trim();
     }
 
-    if (slug !== page.slug) {
-      if (!slug && slug !== '/') {
-        setSlugError('Slug is required');
-        setSettingsSaveState('idle');
-        return;
-      }
-      payload.slug = slug;
+    if (!slug) {
+      setSlugError('Slug is required');
+      setSettingsSaveState('idle');
+      return;
     }
+    Object.assign(payload, slugAndDomainsPatch(slug, domainIds, defaultDomainId, savedSlugDomainsRef.current));
 
     if (page.editorType !== 'HTML') {
       const currentSettings = page.settings || {};
@@ -211,18 +243,29 @@ export default function PageEditor({ page: initialPage }: PageEditorProps) {
     try {
       const updated = await apiCall('PUT /api/page/:pageId', payload, { params: { pageId: page.id } });
       setPage({ ...page, name: payload.name || page.name, meta, slug: updated.slug, settings: (payload.settings as Page['settings']) || page.settings });
+      savedSlugDomainsRef.current = updated.domains
+        ? savedFromDomains(updated.slug, updated.domains)
+        : { ...savedSlugDomainsRef.current, slug: updated.slug };
+      if (updated.domains) {
+        setDomainIds(savedSlugDomainsRef.current.domainIds);
+        setChosenDefault(savedSlugDomainsRef.current.defaultDomainId);
+        setSavedDefaultDomainId(savedSlugDomainsRef.current.defaultDomainId);
+        setHosts(orderedHosts(updated.domains));
+      }
       setSettingsSaveState('saved');
       setHasUnpublishedChanges(true);
       setTimeout(() => setSettingsSaveState('idle'), 2000);
     } catch (err) {
-      if (err instanceof ApiCallError && err.message.includes('Slug already exists')) {
-        setSlugError('This slug is already used by another page in this site');
+      const classified = err instanceof ApiCallError ? classifySettingsSaveError(err.status, err.message) : null;
+      if (classified) {
+        if (classified.field === 'slug') setSlugError(classified.message);
+        else setDomainError(classified.message);
         setSettingsSaveState('idle');
         return;
       }
       console.error('Save settings error:', err);
       setSettingsSaveState('idle');
-      alert('Failed to save settings');
+      alert(err instanceof ApiCallError ? err.message : 'Failed to save settings');
     }
   };
 
@@ -241,6 +284,7 @@ export default function PageEditor({ page: initialPage }: PageEditorProps) {
         meta,
       });
       setHasUnpublishedChanges(false);
+      setShowPublishNotice(true);
     } catch (err) {
       alert('Failed to publish page');
     } finally {
@@ -308,6 +352,7 @@ export default function PageEditor({ page: initialPage }: PageEditorProps) {
       }));
       if (updated.settings) latestSettingsRef.current = updated.settings as Record<string, unknown>;
       setHasUnpublishedChanges(false);
+      setShowPublishNotice(true);
     } catch (err) {
       alert('Failed to publish page');
     } finally {
@@ -318,7 +363,7 @@ export default function PageEditor({ page: initialPage }: PageEditorProps) {
   const headerLeft = (
     <div className="flex items-center gap-3 min-w-0">
       <DsButton variant="ghost" size="sm" asChild>
-        <a href="/pages" aria-label="Back to pages">{ICON_BACK}</a>
+        <a href={backHref} aria-label="Back">{ICON_BACK}</a>
       </DsButton>
       <span className="font-semibold text-ds-ink text-[13.5px] truncate">{page.name}</span>
       <span className="text-ds-muted text-[12px] font-ds-mono tabular truncate">
@@ -329,6 +374,8 @@ export default function PageEditor({ page: initialPage }: PageEditorProps) {
 
   const settingsPanelProps: SettingsPanelProps = {
     pageName, setPageName, slug, setSlug, slugError, setSlugError,
+    availableDomains, domainIds, setDomainIds: (v: string[]) => { setDomainIds(v); setDomainError(''); }, domainError,
+    defaultDomainId, setDefaultDomainId: (id: string) => { setChosenDefault(id); setDomainError(''); }, savedDefaultDomainId,
     meta, setMeta,
     showCustomScripts: page.editorType !== 'HTML',
     headContent, setHeadContent, bodyScripts, setBodyScripts,
@@ -350,6 +397,10 @@ export default function PageEditor({ page: initialPage }: PageEditorProps) {
     </>
   );
 
+  const publishNoticeBar = publishNotice && showPublishNotice
+    ? <PublishNoticeBar notice={publishNotice} onDismiss={() => setShowPublishNotice(false)} />
+    : null;
+
   const pageSettingsDrawer = (
     <DsDrawer
       open={pageSettingsOpen}
@@ -368,15 +419,22 @@ export default function PageEditor({ page: initialPage }: PageEditorProps) {
           {headerLeft}
           <div className="flex items-center gap-2">
             <SaveStatusIndicator saveStatus={saveStatus} saveErrorMsg={saveErrorMsg} onRetry={handleManualSave} />
+            {canLockPage && <PageLockButton pageId={page.id} locked={false} size="toolbar" beforeLock={flushBeforeTemplate} />}
+            {historyHref && (
+              <DsButton size="sm" asChild>
+                <a href={historyHref} className="no-underline">History</a>
+              </DsButton>
+            )}
             <DsButton size="sm" leftIcon={ICON_SETTINGS} onClick={() => setPageSettingsOpen(true)}>
               Page Settings
             </DsButton>
-            <PreviewDropdown slug={page.slug} canDiscard={canDiscard} discarding={isDiscarding} onDiscard={handleDiscard} />
+            <PreviewDropdown slug={page.slug} pageId={page.id} storefrontHosts={hosts} canDiscard={canDiscard} discarding={isDiscarding} onDiscard={handleDiscard} />
             <DsButton variant="primary" size="sm" onClick={handlePublishHtml} disabled={isPublishing}>
               {publishLabel(isPublishing ? 'Publishing...' : 'Publish')}
             </DsButton>
           </div>
         </header>
+        {publishNoticeBar}
 
         <div className="flex-1 overflow-hidden">
           <Suspense fallback={
@@ -420,12 +478,20 @@ export default function PageEditor({ page: initialPage }: PageEditorProps) {
         {headerLeft}
         <div className="flex items-center gap-2">
           <SaveStatusIndicator saveStatus={saveStatus} saveErrorMsg={saveErrorMsg} onRetry={handleManualSave} />
-          <PreviewDropdown slug={page.slug} canDiscard={canDiscard} discarding={isDiscarding} onDiscard={handleDiscard} />
+          <SaveAsTemplateButton pageId={page.id} pageName={page.name} beforeSave={flushBeforeTemplate} size="toolbar" />
+          {canLockPage && <PageLockButton pageId={page.id} locked={false} size="toolbar" beforeLock={flushBeforeTemplate} />}
+          {historyHref && (
+            <DsButton size="sm" asChild>
+              <a href={historyHref} className="no-underline">History</a>
+            </DsButton>
+          )}
+          <PreviewDropdown slug={page.slug} pageId={page.id} storefrontHosts={hosts} canDiscard={canDiscard} discarding={isDiscarding} onDiscard={handleDiscard} />
           <DsButton variant="primary" size="sm" onClick={handlePublish} disabled={isPublishing}>
             {publishLabel(isPublishing ? 'Publishing...' : 'Publish')}
           </DsButton>
         </div>
       </header>
+      {publishNoticeBar}
 
       <div className="flex-1 overflow-hidden relative">
         <EditorWrapper

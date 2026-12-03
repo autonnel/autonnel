@@ -12,6 +12,7 @@ type Row = {
   position: ScriptPosition;
   enabled: boolean;
   order: number;
+  domainId: string | null;
 };
 
 function toDomain(row: Row): GlobalScript {
@@ -23,14 +24,15 @@ function toDomain(row: Row): GlobalScript {
     position: row.position,
     enabled: row.enabled,
     order: row.order,
+    domainId: row.domainId ?? null,
   });
 }
 
 export class PrismaGlobalScriptRepository implements GlobalScriptRepository {
   constructor(private readonly db: Client) {}
 
-  async list(): Promise<GlobalScript[]> {
-    const rows = await this.db.globalScript.findMany({ orderBy: [{ order: 'asc' }, { createdAt: 'asc' }] });
+  async list(domainId: string): Promise<GlobalScript[]> {
+    const rows = await this.db.globalScript.findMany({ where: { domainId }, orderBy: [{ order: 'asc' }, { createdAt: 'asc' }] });
     return rows.map((r: Row) => toDomain(r));
   }
 
@@ -47,6 +49,7 @@ export class PrismaGlobalScriptRepository implements GlobalScriptRepository {
         position: script.position,
         enabled: script.enabled,
         order: script.order,
+        domainId: script.domainId,
       } as never,
     });
     return toDomain(row as Row);

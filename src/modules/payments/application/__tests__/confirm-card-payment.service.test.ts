@@ -34,7 +34,7 @@ describe('ConfirmCardPaymentService', () => {
   it('succeeded → marks intent captured and publishes payment.captured once with the saleRef', async () => {
     const intent = makeIntent();
     const d = makeDeps(intent, async () => ({ status: 'CAPTURED', capture: captureProviderResult() }));
-    const svc = new ConfirmCardPaymentService({ providerFor: async () => d.provider as never, intentRepo: d.intentRepo as never, events: d.events as never });
+    const svc = new ConfirmCardPaymentService({ providerForIntent: async () => d.provider as never, intentRepo: d.intentRepo as never, events: d.events as never });
 
     const out = await svc.confirm({ saleRef: 'sale_1', paymentMethodId: 'pm_card_visa' });
 
@@ -50,7 +50,7 @@ describe('ConfirmCardPaymentService', () => {
   it('requires_action → returns clientSecret and does NOT publish', async () => {
     const intent = makeIntent();
     const d = makeDeps(intent, async () => ({ status: 'REQUIRES_ACTION', clientSecret: 'pi_1_secret_x' }));
-    const svc = new ConfirmCardPaymentService({ providerFor: async () => d.provider as never, intentRepo: d.intentRepo as never, events: d.events as never });
+    const svc = new ConfirmCardPaymentService({ providerForIntent: async () => d.provider as never, intentRepo: d.intentRepo as never, events: d.events as never });
 
     const out = await svc.confirm({ saleRef: 'sale_1', paymentMethodId: 'pm_card_3ds' });
 
@@ -63,7 +63,7 @@ describe('ConfirmCardPaymentService', () => {
     const intent = makeIntent();
     intent.markCaptured(CaptureResult.of({ providerChargeId: 'ch_1', capturedAmount: Money.of(1999, 'USD'), capturedAt: new Date() }));
     const d = makeDeps(intent, async () => ({ status: 'CAPTURED', capture: captureProviderResult() }));
-    const svc = new ConfirmCardPaymentService({ providerFor: async () => d.provider as never, intentRepo: d.intentRepo as never, events: d.events as never });
+    const svc = new ConfirmCardPaymentService({ providerForIntent: async () => d.provider as never, intentRepo: d.intentRepo as never, events: d.events as never });
 
     const out = await svc.confirm({ saleRef: 'sale_1', paymentMethodId: 'pm_card_visa' });
 
@@ -75,7 +75,7 @@ describe('ConfirmCardPaymentService', () => {
   it('failed → marks intent failed, returns error, does NOT publish', async () => {
     const intent = makeIntent();
     const d = makeDeps(intent, async () => ({ status: 'FAILED', error: { code: 'card_declined', message: 'Your card was declined.' } }));
-    const svc = new ConfirmCardPaymentService({ providerFor: async () => d.provider as never, intentRepo: d.intentRepo as never, events: d.events as never });
+    const svc = new ConfirmCardPaymentService({ providerForIntent: async () => d.provider as never, intentRepo: d.intentRepo as never, events: d.events as never });
 
     const out = await svc.confirm({ saleRef: 'sale_1', paymentMethodId: 'pm_card_chargeDeclined' });
 

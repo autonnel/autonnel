@@ -11,15 +11,15 @@ export interface RenderFunnelStepDeps {
   newSessionId: () => string;
   tenantId: string;
   // Throws for a currency the checkout cannot sell in, which fails the session start.
-  resolveMarket: (currency: string | null) => SessionMarket;
+  resolveMarket: (currency: string | null) => Promise<SessionMarket>;
   ttlSeconds: number;
 }
 
 export class RenderFunnelStepService implements FunnelHttpPort {
   constructor(private readonly deps: RenderFunnelStepDeps) {}
 
-  async renderStep(stepSlug: string, sessionCookie: string | null): Promise<RenderStepResult> {
-    const snapshot = await this.deps.snapshots.loadByStepSlug(stepSlug);
+  async renderStep(stepSlug: string, host: string, sessionCookie: string | null): Promise<RenderStepResult> {
+    const snapshot = await this.deps.snapshots.loadByStepSlug(stepSlug, host);
     if (!snapshot) throw new Error(`Funnel step not found: ${stepSlug}`);
 
     let session: FunnelSession | null = null;
@@ -30,6 +30,7 @@ export class RenderFunnelStepService implements FunnelHttpPort {
     if (!session) {
       const sessionId = this.deps.newSessionId();
       const attr = await this.deps.attribution.read(sessionId);
+      const market = await this.deps.resolveMarket(snapshot.pageCurrencyByStep[stepSlug] ?? null);
       session = FunnelSession.start({
         sessionId,
         tenantId: this.deps.tenantId,
@@ -37,7 +38,7 @@ export class RenderFunnelStepService implements FunnelHttpPort {
         stepSlugs: snapshot.stepSlugs.map((s) => StepSlug.of(s)),
         attribution: attr ? AttributionSnapshot.create({ ...attr, sessionId }) : AttributionSnapshot.empty(sessionId),
         entryStep: StepSlug.of(stepSlug),
-        market: this.deps.resolveMarket(snapshot.pageCurrencyByStep[stepSlug] ?? null),
+        market,
       });
       await this.deps.sessions.store(session, this.deps.ttlSeconds);
     } else {

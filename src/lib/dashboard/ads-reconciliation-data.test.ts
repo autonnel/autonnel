@@ -8,6 +8,10 @@ vi.mock('./ads-reconciliation-queries', () => ({
   queryUnassignedCreatives: vi.fn(),
   queryCreativeDetailsByFunnel: vi.fn(),
   queryOnsiteCheckoutsByFunnel: vi.fn(),
+  queryOnsiteLandingStepsByFunnel: vi.fn(async () => []),
+  queryPaymentAttemptsByFunnel: vi.fn(async () => []),
+  queryHourlyCoveredConnections: vi.fn(async () => new Set()),
+  queryHourlyCreativeMetrics: vi.fn(async () => []),
 }));
 
 // loadAdReconciliation also reaches getBasePrisma() directly (adAccountConnection.findMany,
@@ -33,9 +37,11 @@ import {
   queryUnassignedCreatives,
   queryCreativeDetailsByFunnel,
   queryOnsiteCheckoutsByFunnel,
+  queryHourlyCoveredConnections,
+  queryHourlyCreativeMetrics,
   type UnassignedCreativeRow,
 } from './ads-reconciliation-queries';
-import { assembleReconciliation, loadAdReconciliation } from './ads-reconciliation-data';
+import { applyHourlyRecut, assembleReconciliation, landingLayoutFromSteps, loadAdReconciliation, scopeToDomainFunnels } from './ads-reconciliation-data';
 
 const ctx = {
   siteTimezone: 'UTC',
@@ -642,5 +648,209 @@ describe('assembleReconciliation timezone alignment', () => {
       tzCtx,
     );
     expect(vm.currencyGroups[0].rows[0].onsiteClicks).toBe(77);
+  });
+});
+
+describe('scopeToDomainFunnels', () => {
+  const metric = (funnelId: string | null, currency: string, spendMinor: number) => ({
+    funnelId, platform: 'META', connectionId: 'conn-1', currency, spendMinor, impressions: 0, clicks: 0,
+    linkClicks: null, conversions: 0, initiateCheckout: null, conversionValueMinor: 0,
+  });
+  const creative = (creativeId: string, candidateFunnelIds: string[]): UnassignedCreativeRow => ({
+    creativeId, platform: 'META', name: creativeId, destinationUrl: null, normalizedPath: null,
+    matchState: candidateFunnelIds.length > 1 ? 'AMBIGUOUS' : 'UNMATCHED', spendMinor: 100, currency: 'USD', candidateFunnelIds,
+  });
+
+  it('keeps only the domain funnels and reports unattributable spend per currency', () => {
+    const scoped = scopeToDomainFunnels(
+      [
+        metric('funnel-a', 'USD', 1000),
+        metric('funnel-b', 'USD', 2000),
+        metric(null, 'USD', 300),
+        metric(null, 'EUR', 400),
+        metric(null, 'EUR', 50),
+      ],
+      [creative('c1', ['funnel-a', 'funnel-b']), creative('c2', ['funnel-b', 'funnel-c']), creative('c3', [])],
+      ['funnel-a'],
+    );
+    expect(scoped.platform.map((r) => r.funnelId)).toEqual(['funnel-a']);
+    expect(scoped.unassigned.map((u) => u.creativeId)).toEqual(['c1']);
+    expect(scoped.excludedSpend).toEqual([
+      { currency: 'EUR', spendMinor: 450 },
+      { currency: 'USD', spendMinor: 300 },
+    ]);
+  });
+
+  it('loadAdReconciliation exposes the excluded spend only under a domain filter', async () => {
+    vi.mocked(queryPlatformMetrics).mockResolvedValue([metric('funnel-a', 'USD', 1000), metric(null, 'USD', 300)]);
+    vi.mocked(queryOnsiteClicksByFunnel).mockResolvedValue([]);
+    vi.mocked(queryOnsiteCheckoutsByFunnel).mockResolvedValue([]);
+    vi.mocked(queryOnsiteOrdersByFunnel).mockResolvedValue([]);
+    vi.mocked(queryFailedPostbackCounts).mockResolvedValue([]);
+    vi.mocked(queryUnassignedCreatives).mockResolvedValue([]);
+    vi.mocked(queryCreativeDetailsByFunnel).mockResolvedValue([]);
+    const range = { start: new Date('2026-01-01T00:00:00Z'), end: new Date('2026-01-08T00:00:00Z') };
+
+    const all = await loadAdReconciliation(range);
+    expect(all.domainExcludedSpend).toBeUndefined();
+    expect(all.currencyGroups[0].unattributedSpendMinor).toBe(300);
+
+    const scoped = await loadAdReconciliation({ ...range, domainFunnelIds: ['funnel-a'] });
+    expect(scoped.domainExcludedSpend).toEqual([{ currency: 'USD', spendMinor: 300 }]);
+    expect(scoped.currencyGroups[0].unattributedSpendMinor).toBe(0);
+    expect(scoped.currencyGroups[0].totals.spendMinor).toBe(1000);
+  });
+});
+
+describe('landingLayoutFromSteps', () => {
+  const types = new Map([
+    ['ty', 'THANKYOU'],
+    ['err', 'ERROR'],
+    ['pre', 'CUSTOM'],
+    ['promo', 'CUSTOM'],
+    ['co', 'CHECKOUT'],
+  ]);
+
+  it('takes the first and last landing pages wherever they sit in the step list', () => {
+    expect(landingLayoutFromSteps('f', ['ty', 'err', 'pre', 'co', 'promo'], types)).toEqual({
+      funnelId: 'f',
+      notFirstPageIds: ['ty', 'err', 'co', 'promo'],
+      lastPageId: 'promo',
+    });
+  });
+
+  it('has no Promote step with a single landing page, and no layout without one', () => {
+    expect(landingLayoutFromSteps('f', ['ty', 'pre', 'co'], types)?.lastPageId).toBeNull();
+    expect(landingLayoutFromSteps('f', ['co', 'ty'], types)).toBeNull();
+  });
+});
+
+describe('assembleReconciliation landing steps and payments', () => {
+  it('fills Preview, Promote and payment figures per funnel and totals them once per currency', () => {
+    const row = {
+      funnelId: 'funnel-a',
+      platform: 'META',
+      connectionId: 'conn-1',
+      currency: 'USD',
+      spendMinor: 100,
+      impressions: 1,
+      clicks: 1,
+      linkClicks: 1,
+      conversions: 0,
+      initiateCheckout: null,
+      conversionValueMinor: 0,
+    };
+    const vm = assembleReconciliation(
+      {
+        platform: [row, { ...row, connectionId: 'conn-1b' }],
+        onsiteClicks: new Map(),
+        onsiteOrders: [],
+        failedPostbacks: new Map(),
+        unassigned: [],
+        landingLayouts: new Map([['funnel-a', { funnelId: 'funnel-a', notFirstPageIds: ['b'], lastPageId: 'b' }]]),
+        landing: new Map([['funnel-a', { preview: 40, promote: 10 }]]),
+        payments: new Map([['funnel-a', { attempts: 5, succeeded: 4 }]]),
+      },
+      ctx,
+    );
+    const group = vm.currencyGroups[0];
+    expect(group.rows[0]).toMatchObject({ onsitePreview: 40, onsitePromote: 10, paymentAttempts: 5, paymentSucceeded: 4 });
+    expect(group.totals).toMatchObject({ onsitePreview: 40, onsitePromote: 10, paymentAttempts: 5, paymentSucceeded: 4 });
+  });
+
+  it('leaves Preview and Promote empty for a funnel without landing pages', () => {
+    const vm = assembleReconciliation(
+      {
+        platform: [
+          {
+            funnelId: 'funnel-a',
+            platform: 'META',
+            connectionId: 'conn-1',
+            currency: 'USD',
+            spendMinor: 100,
+            impressions: 1,
+            clicks: 1,
+            linkClicks: 1,
+            conversions: 0,
+            initiateCheckout: null,
+            conversionValueMinor: 0,
+          },
+        ],
+        onsiteClicks: new Map(),
+        onsiteOrders: [],
+        failedPostbacks: new Map(),
+        unassigned: [],
+      },
+      ctx,
+    );
+    expect(vm.currencyGroups[0].rows[0]).toMatchObject({ onsitePreview: null, onsitePromote: null, paymentAttempts: 0 });
+  });
+});
+
+describe('applyHourlyRecut', () => {
+  const rows = [
+    { connectionId: 'c1', key: 'a', spendMinor: 100, impressions: 10, clicks: 5, linkClicks: 4 },
+    { connectionId: 'c1', key: 'b', spendMinor: 50, impressions: 5, clicks: 2, linkClicks: null },
+    { connectionId: 'c2', key: 'a', spendMinor: 70, impressions: 7, clicks: 3, linkClicks: 3 },
+  ];
+
+  it('replaces covered rows with their hourly sums, zero when no hours fall on the picked days', () => {
+    const out = applyHourlyRecut(
+      rows,
+      (r) => r.key,
+      new Map([['a', { spendMinor: 80, impressions: 8, clicks: 4, linkClicks: 3 }]]),
+      new Set(['c1']),
+    );
+    expect(out[0]).toMatchObject({ spendMinor: 80, impressions: 8, clicks: 4, linkClicks: 3 });
+    expect(out[1]).toMatchObject({ spendMinor: 0, impressions: 0, clicks: 0, linkClicks: null });
+    expect(out[2]).toBe(rows[2]);
+  });
+});
+
+describe('loadAdReconciliation with a picked timezone', () => {
+  beforeEach(() => {
+    vi.mocked(queryPlatformMetrics).mockResolvedValue([
+      {
+        funnelId: 'funnel-a',
+        platform: 'META',
+        connectionId: 'conn-1',
+        currency: 'USD',
+        spendMinor: 1000,
+        impressions: 100,
+        clicks: 10,
+        linkClicks: 8,
+        conversions: 2,
+        initiateCheckout: null,
+        conversionValueMinor: 500,
+      },
+    ]);
+    vi.mocked(queryOnsiteClicksByFunnel).mockResolvedValue([]);
+    vi.mocked(queryOnsiteCheckoutsByFunnel).mockResolvedValue([]);
+    vi.mocked(queryOnsiteOrdersByFunnel).mockResolvedValue([]);
+    vi.mocked(queryFailedPostbackCounts).mockResolvedValue([]);
+    vi.mocked(queryUnassignedCreatives).mockResolvedValue([]);
+    vi.mocked(queryCreativeDetailsByFunnel).mockResolvedValue([]);
+  });
+
+  it('leaves spend on account days and checks no coverage without a picked timezone', async () => {
+    vi.mocked(queryHourlyCoveredConnections).mockClear();
+    const vm = await loadAdReconciliation({ start: new Date('2026-01-01T00:00:00Z'), end: new Date('2026-01-02T00:00:00Z') });
+    expect(vm.currencyGroups[0].rows[0]).toMatchObject({ spendMinor: 1000, spendRecut: false });
+    expect(vi.mocked(queryHourlyCoveredConnections).mock.calls[0]?.[2] ?? []).toEqual([]);
+  });
+
+  it('cuts the hourly window on the picked timezone day bounds', async () => {
+    vi.mocked(queryHourlyCoveredConnections).mockResolvedValueOnce(new Set(['conn-1']));
+    vi.mocked(queryHourlyCreativeMetrics).mockResolvedValueOnce([]);
+    await loadAdReconciliation({
+      start: new Date('2026-01-01T00:00:00Z'),
+      end: new Date('2026-01-02T00:00:00Z'),
+      startDateStr: '2026-01-01',
+      endDateStr: '2026-01-01',
+      timezone: 'Etc/GMT+10',
+    });
+    const [from, to] = vi.mocked(queryHourlyCreativeMetrics).mock.calls.at(-1) ?? [];
+    expect((from as Date).toISOString()).toBe('2026-01-01T10:00:00.000Z');
+    expect((to as Date).toISOString()).toBe('2026-01-02T10:00:00.000Z');
   });
 });

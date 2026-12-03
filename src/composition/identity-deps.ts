@@ -5,7 +5,7 @@ import { getTenantPrisma } from '@/modules/platform/infra/prisma-tenant-extensio
 import { getRuntimeEnv } from '@/lib/runtime/env';
 import { resolveSessionSecret } from '@/lib/services/session-secret';
 
-export function resolveIdentityDeps(_context: APIContext): IdentityDeps {
+export function resolveIdentityDeps(_context?: APIContext): IdentityDeps {
   const env = getRuntimeEnv();
   return {
     rawPrisma: getBasePrisma(),

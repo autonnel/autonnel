@@ -24,9 +24,12 @@ export interface ConversionTriggerPort {
     funnelId: string;
     eventTimeMs: number;
     value?: Money;
+    sourceUrl?: string;
     consentLevel: ConsentLevel;
     contactHandle?: { emailSha256?: string; phoneSha256?: string };
-  }): Promise<{ enqueuedPostbacks: number }>;
+    eventIdOverride?: string;
+    requireFunnelBinding?: boolean;
+  }): Promise<{ enqueuedPostbacks: number; skipReason?: 'no-funnel' | 'unbound-funnel' | 'no-mapping' }>;
 }
 
 export interface AdConnectionCommandPort {

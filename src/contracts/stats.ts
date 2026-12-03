@@ -34,6 +34,7 @@ export interface StatsResponseDto {
     startDate: string;
     endDate: string;
     timezone: string;
+    clickIdOnly: boolean;
   };
 }
 

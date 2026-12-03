@@ -1,30 +1,19 @@
-import pLimit from 'p-limit';
 import { ApiError, defineRoute } from '@/lib/api/define-route';
-import { makeLiveStorefrontCatalogReadSide } from '@/composition/make-commerce-gateway';
+import { makeLiveStorefrontCatalogReadSide, readSellingMarkets } from '@/composition/make-commerce-gateway';
 import { marketForCurrency, UnsupportedCurrencyError } from '@/composition/checkout-market';
 import { createLogger } from '@/lib/logger';
+import { normalizeCountry } from '@/lib/geo/request-country';
 
-// A public URL must not amplify into unbounded outbound calls against the commerce provider.
-export const MAX_PRODUCT_IDS = 50;
-export const PRODUCT_LOOKUP_CONCURRENCY = 6;
+import { lookupShopProducts, MAX_PRODUCT_IDS } from '@/composition/shop-product-lookup';
+export { MAX_PRODUCT_IDS, PRODUCT_LOOKUP_CONCURRENCY } from '@/composition/shop-product-lookup';
 import { getDefaultCurrencyCode, toShopProductDto } from '@/lib/storefront/shop-catalog.mapper';
 import type { StorefrontCatalogReadPort } from '@/modules/commerce-gateway/application/ports/inbound';
 import type { ShopProductDto, ShopProductListDto, ShopProductSingleDto } from '@/contracts/shop';
 
 const logger = createLogger('ShopProducts');
 
-// The country becomes part of the live-catalog cache key, so it must not be free-form
-// client input: an arbitrary Accept-Language region would mint an unbounded number of cache
-// keys, each costing its own full upstream catalog fetch. Only well-formed ISO-3166 alpha-2
-// codes are honoured; anything else falls back to the default market.
-const COUNTRY_CODE = /^[A-Z]{2}$/;
-
-function normalizeCountry(raw: string | null): string | null {
-  if (!raw) return null;
-  const upper = raw.trim().toUpperCase();
-  return COUNTRY_CODE.test(upper) ? upper : null;
-}
-
+// The country becomes part of the live-catalog cache key, so only well-formed ISO-3166
+// alpha-2 codes are honoured (see normalizeCountry); anything else falls back to the default market.
 function countryFromRequest(request: Request): string {
   // cf-ipcountry is set by the edge and is not client-controllable behind Cloudflare.
   const cf = normalizeCountry(request.headers.get('cf-ipcountry'));
@@ -46,9 +35,9 @@ function resolveCurrency(regionId: string | null, skipPricing: boolean): string 
   return regionId.toUpperCase();
 }
 
-function countryForCurrency(currencyCode: string): string {
+async function countryForCurrency(currencyCode: string): Promise<string> {
   try {
-    return marketForCurrency(currencyCode).countryCode;
+    return (await marketForCurrency(currencyCode, readSellingMarkets)).countryCode;
   } catch (error) {
     if (error instanceof UnsupportedCurrencyError) throw new ApiError(400, error.message);
     throw error;
@@ -71,7 +60,7 @@ export const GET = defineRoute(
     const offset = Number.isFinite(offsetParam) && offsetParam >= 0 ? offsetParam : 0;
 
     const currencyCode = resolveCurrency(regionId, skipPricing);
-    const countryCode = currencyCode ? countryForCurrency(currencyCode) : countryFromRequest(request);
+    const countryCode = currencyCode ? await countryForCurrency(currencyCode) : countryFromRequest(request);
     const fallbackCurrency = currencyCode ?? getDefaultCurrencyCode();
     const priceQuery = { currencyCode, countryCode };
 
@@ -100,14 +89,7 @@ export const GET = defineRoute(
           // Logged, never silent: a truncated result would otherwise read as "all unavailable".
           logger.warn('Truncated productIds fan-out', { requested: requested.length, dispatched: ids.length });
         }
-        const gate = pLimit(PRODUCT_LOOKUP_CONCURRENCY);
-        const views = await Promise.all(
-          ids.map((id) => gate(() => read.getByRef(id, priceQuery).catch(() => null))),
-        );
-        return {
-          products: views.filter((v): v is NonNullable<typeof v> => v !== null).map(toDto),
-          regionId,
-        };
+        return { products: await lookupShopProducts(read, ids, priceQuery, fallbackCurrency), regionId };
       }
 
       if (searchQuery) {

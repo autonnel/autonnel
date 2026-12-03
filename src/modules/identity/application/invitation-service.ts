@@ -1,4 +1,5 @@
 import { Invitation, InvitationStatus } from '../domain/invitation';
+import { recordAudit } from '@/lib/audit/record';
 import type {
   InvitationRepositoryPort, InvitationListItem, MembershipRepositoryPort, SecretGeneratorPort,
   DomainEventPublisherPort, NotificationPort, ClockPort,
@@ -25,6 +26,14 @@ export class InvitationService {
     await this.invitations.save(invitation, tokenHash);
     await this.notify.sendAccountEmail({ to: input.email, templateKey: 'account.invitation', vars: { token: plaintextToken } });
     await this.events.publish({ type: 'InvitationCreated', payload: { invitationId: invitation.id } });
+    recordAudit({
+      action: 'invitation.created',
+      entityType: 'invitation',
+      entityId: invitation.id,
+      entityLabel: input.email,
+      summary: `Invited ${input.email}`,
+      changes: [{ field: 'roleIds', before: null, after: input.invitedRoleIds.join(', ') }],
+    });
     return { id: invitation.id, plaintextToken };
   }
 
@@ -33,9 +42,17 @@ export class InvitationService {
   }
 
   async revoke(id: string): Promise<void> {
+    const email = (await this.invitations.listByTenant()).find((i) => i.id === id)?.email ?? null;
     const ok = await this.invitations.revokeById(id);
     if (!ok) throw new Error('Invitation not found or not pending');
     await this.events.publish({ type: 'InvitationRevoked', payload: { invitationId: id } });
+    recordAudit({
+      action: 'invitation.revoked',
+      entityType: 'invitation',
+      entityId: id,
+      entityLabel: email,
+      summary: `Revoked the invitation${email ? ` for ${email}` : ''}`,
+    });
   }
 
   // Returns the roles of the invitation the token actually identifies. The caller must not
@@ -48,6 +65,13 @@ export class InvitationService {
     found.invitation.accept(input.acceptingEmail, this.clock.now());
     await this.invitations.save(found.invitation, tokenHash);
     await this.events.publish({ type: 'InvitationAccepted', payload: { invitationId: found.invitation.id, userId: input.acceptingUserId } });
+    recordAudit({
+      action: 'invitation.accepted',
+      entityType: 'invitation',
+      entityId: found.invitation.id,
+      entityLabel: input.acceptingEmail,
+      summary: `${input.acceptingEmail} accepted the invitation`,
+    });
     return { invitedRoleIds: [...found.invitation.invitedRoleIds] };
   }
 }

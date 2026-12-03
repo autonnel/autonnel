@@ -1,4 +1,4 @@
-import type { BackendCatalogPort, BackendCurrencyRates, CatalogPage } from "../../../application/ports/outbound";
+import type { BackendCatalogPort, BackendCurrencyRates, CatalogPage, SellingMarket } from "../../../application/ports/outbound";
 import { CatalogProductView } from "../../../domain/catalog-projection";
 import { SyncCursor } from "../../../domain/value-objects/sync-cursor";
 import { ExternalRef } from "../../../domain/value-objects/external-ref";
@@ -20,6 +20,7 @@ query Products($cursor: String, $pageSize: Int!, $country: CountryCode!) {
         nodes {
           id title sku inventoryQuantity inventoryPolicy
           inventoryItem { tracked }
+          image { url }
           contextualPricing(context: { country: $country }) {
             price { amount currencyCode }
             compareAtPrice { amount currencyCode }
@@ -70,6 +71,51 @@ function parseCurrencyRates(data: CurrencyRatesResult | null | undefined): Backe
   return parsed;
 }
 
+// `regions` is the 2024-01 shape; picocart implements the same operation.
+const MARKETS_QUERY = `
+query Markets {
+  markets(first: 50) {
+    nodes {
+      enabled
+      primary
+      regions(first: 250) {
+        nodes {
+          ... on MarketRegionCountry { code currency { currencyCode } }
+        }
+      }
+    }
+  }
+}`;
+
+interface MarketsResult {
+  markets?: {
+    nodes?: Array<{
+      enabled?: unknown;
+      primary?: unknown;
+      regions?: { nodes?: Array<{ code?: unknown; currency?: { currencyCode?: unknown } | null } | null> | null } | null;
+    } | null> | null;
+  } | null;
+}
+
+export function parseSellingMarkets(data: MarketsResult | null | undefined): SellingMarket[] {
+  const nodes = data?.markets?.nodes;
+  if (!Array.isArray(nodes)) throw new Error("unexpected markets response shape");
+  const ordered = nodes
+    .filter((m): m is NonNullable<typeof m> => !!m && m.enabled !== false)
+    .sort((a, b) => Number(b.primary === true) - Number(a.primary === true));
+  const byCurrency = new Map<string, string>();
+  for (const market of ordered) {
+    for (const region of market.regions?.nodes ?? []) {
+      const country = region?.code;
+      const currency = region?.currency?.currencyCode;
+      if (typeof country !== "string" || typeof currency !== "string" || !country || !currency) continue;
+      const code = currency.toUpperCase();
+      if (!byCurrency.has(code)) byCurrency.set(code, country.toUpperCase());
+    }
+  }
+  return [...byCurrency].map(([currencyCode, countryCode]) => ({ currencyCode, countryCode }));
+}
+
 interface GraphqlErrorEntry {
   message?: unknown;
   extensions?: { code?: unknown };
@@ -88,6 +134,23 @@ function isSchemaRejectionEntry(e: GraphqlErrorEntry): boolean {
     /Field 'currencyRates' doesn't exist/.test(message) ||
     message === "Unsupported operation: CurrencyRates"
   );
+}
+
+// Missing `read_markets` scope, or a picocart that predates the operation.
+function isMarketsUnavailableEntry(e: GraphqlErrorEntry): boolean {
+  const message = typeof e?.message === "string" ? e.message : "";
+  return (
+    e?.extensions?.code === "ACCESS_DENIED" ||
+    e?.extensions?.code === "undefinedField" ||
+    /read_markets/.test(message) ||
+    message === "Unsupported operation: Markets"
+  );
+}
+
+function isMarketsUnavailable(err: unknown): boolean {
+  if (!(err instanceof BackendError) || err.class !== BackendErrorClass.Validation) return false;
+  const errors = graphqlErrors(err.vendorRaw);
+  return errors.length > 0 && errors.every(isMarketsUnavailableEntry);
 }
 
 function isCurrencyRatesSchemaRejection(err: unknown): boolean {
@@ -145,6 +208,18 @@ export class ShopifyCatalogAdapter implements BackendCatalogPort {
     } catch (err) {
       if (isCurrencyRatesSchemaRejection(err)) return null;
       logger.warn("currencyRates read failed", { error: err });
+      throw err;
+    }
+  }
+
+  async sellingMarkets(): Promise<SellingMarket[] | null> {
+    try {
+      return parseSellingMarkets(await this.client.query<MarketsResult>(MARKETS_QUERY, {}));
+    } catch (err) {
+      if (isMarketsUnavailable(err)) {
+        logger.warn("markets unavailable, selling the default market only", { error: err });
+        return null;
+      }
       throw err;
     }
   }

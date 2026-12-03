@@ -38,6 +38,7 @@ export interface PaymentCapturedFact {
   backendOrderRef?: string;
   attribution?: AttributionSnapshot;
   checkoutLanguage?: string | null;
+  paymentProvider?: string;
 }
 
 export type OrderIdFactory = () => string;
@@ -80,6 +81,7 @@ export class CreateOrderFromPaidSaleService {
       backendOrderRef: fact.backendOrderRef ? BackendOrderRef.of(fact.backendOrderRef) : undefined,
       attribution: fact.attribution,
       checkoutLanguage: fact.checkoutLanguage ?? null,
+      paymentProvider: fact.paymentProvider,
     });
 
     const events = order.pullEvents();

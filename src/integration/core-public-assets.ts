@@ -26,6 +26,20 @@ export function copyCorePublicAssets(corePublicDir: string, clientDir: URL | str
   return copied;
 }
 
+export function listPublicFiles(dir: string): string[] {
+  if (!existsSync(dir)) return [];
+  const files: string[] = [];
+  const walk = (current: string) => {
+    for (const name of readdirSync(current)) {
+      const full = join(current, name);
+      if (statSync(full).isDirectory()) walk(full);
+      else files.push("/" + relative(dir, full).split(sep).join("/"));
+    }
+  };
+  walk(dir);
+  return files.sort();
+}
+
 const CONTENT_TYPES: Record<string, string> = {
   ".css": "text/css; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",

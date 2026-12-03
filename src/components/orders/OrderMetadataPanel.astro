@@ -1,13 +1,16 @@
 ---
+import type { OrderFact } from '@/lib/plugins/types';
+
 interface Props {
   id: string;
   saleRef: string;
   trackingCarrier?: string | null;
   trackingNumber?: string | null;
   backendOrderRef?: string | null;
+  facts?: OrderFact[];
 }
 
-const { id, saleRef, trackingCarrier, trackingNumber, backendOrderRef } = Astro.props;
+const { id, saleRef, trackingCarrier, trackingNumber, backendOrderRef, facts = [] } = Astro.props;
 ---
 
 <div class="rounded-[10px] border border-[#111827] bg-[#1F2937] text-[#D1D5DB] overflow-hidden">
@@ -23,5 +26,15 @@ const { id, saleRef, trackingCarrier, trackingNumber, backendOrderRef } = Astro.
     {backendOrderRef && (
       <div><span class="text-[#9CA3AF]">backend</span> = <span class="text-[#E5E7EB]">{backendOrderRef}</span></div>
     )}
+    {facts.map((f) => (
+      <div>
+        <span class="text-[#9CA3AF]">{f.label}</span> ={' '}
+        {f.href ? (
+          <a href={f.href} target="_blank" rel="noopener" class="text-[#93C5FD] underline">{f.value}</a>
+        ) : (
+          <span class="text-[#E5E7EB]">{f.value}</span>
+        )}
+      </div>
+    ))}
   </div>
 </div>

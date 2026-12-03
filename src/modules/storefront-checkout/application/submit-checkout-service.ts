@@ -33,6 +33,7 @@ export interface SubmitCheckoutInput {
   visitorId?: string | null;
   provider?: PaymentProviderChoice;
   locale?: string | null;
+  host?: string | null;
 }
 
 export class SubmitCheckoutService {
@@ -60,7 +61,7 @@ export class SubmitCheckoutService {
     const saleRef = this.deps.newSaleId();
     input.session.linkSale(saleRef);
 
-    const snapshot = buildCheckoutSnapshot({ lines, buyer, sessionId: input.session.sessionId, visitorId: input.visitorId ?? null, funnelId: input.session.snapshotRef.funnelId, couponCode: input.coupon?.code ?? null, locale: input.locale ?? null });
+    const snapshot = buildCheckoutSnapshot({ lines, buyer, sessionId: input.session.sessionId, visitorId: input.visitorId ?? null, funnelId: input.session.snapshotRef.attributedFunnelId, couponCode: input.coupon?.code ?? null, locale: input.locale ?? null, host: input.host ?? null });
     const { clientHandle } = await this.deps.payments.createIntent(
       saleRef,
       capturedTotal,

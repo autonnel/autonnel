@@ -9,7 +9,9 @@ import { makeMessaging } from './make-messaging';
 import { ChannelType } from '../modules/messaging/domain/value-objects';
 import { PrismaCouponRepository } from '../modules/coupons/infra/prisma/coupon.repository';
 import { buildRecallResumeUrl, type ResumeLinkPrisma } from '../lib/recall/resume-link';
+import { checkoutPaidStatus } from '../lib/recall/checkout-paid-status';
 import { loadStoreIdentity } from '../lib/branding/store-identity';
+import { hostFromUrl } from '../lib/branding/domain-identity';
 import { getConfig } from '../lib/config/get-config';
 import { getCurrentTenantId } from '../lib/tenant/context';
 import { makeEnvelope } from '../modules/shared-kernel';
@@ -53,10 +55,12 @@ export async function createRecallDepsForRequest(_locals?: Locals): Promise<Reca
         // The styled recall designs key the CTA on {{checkoutUrl}} and show the store identity in the
         // header/footer; recall fires with `resumeUrl`, so bridge it and inject branding here.
         const resumeUrl = typeof input.mergeVariables.resumeUrl === 'string' ? input.mergeVariables.resumeUrl : '';
+        // The resume link points at the storefront the buyer abandoned, so it selects the domain identity.
+        const senderHost = hostFromUrl(resumeUrl);
         const variables = {
           ...input.mergeVariables,
           checkoutUrl: input.mergeVariables.checkoutUrl ?? resumeUrl,
-          ...(await loadStoreIdentity()),
+          ...(await loadStoreIdentity(senderHost)),
         };
         const result = await makeMessaging().sendNotification.send({
           channel: input.channel.toUpperCase() as ChannelType,
@@ -66,40 +70,34 @@ export async function createRecallDepsForRequest(_locals?: Locals): Promise<Reca
           idempotencyKey: input.idempotencyKey,
           sourceContext: 'recall',
           locale,
+          senderHost,
         });
         return { dispatchId: result.dispatchId };
       },
     },
     checkoutPaymentStatus: {
-      // checkoutRef is a funnel session id for abandonment-enrolled attempts, or a saleRef for
-      // order-originated manual recalls. Resolve a PaymentIntent by either id and re-check the live
-      // status before each touch fires, so a checkout paid/voided after enrollment is never emailed.
+      // Re-checked live before each touch fires, so a checkout paid after enrollment is never emailed.
       async readPaidStatus(checkoutRef: string): Promise<{ paid: boolean; voided: boolean }> {
-        const intent = await (
+        const intents = await (
           db as unknown as {
-            paymentIntent: { findFirst(args: unknown): Promise<{ status: string } | null> };
+            paymentIntent: { findMany(args: unknown): Promise<Array<{ saleRef: string; status: string }>> };
           }
-        ).paymentIntent.findFirst({
+        ).paymentIntent.findMany({
           where: {
             OR: [
               { saleRef: checkoutRef },
               { checkoutSnapshot: { path: ['sessionId'], equals: checkoutRef } },
             ],
           },
-          select: { status: true },
-          orderBy: { updatedAt: 'desc' },
+          select: { saleRef: true, status: true },
         });
-        if (!intent) return { paid: false, voided: false };
-        return {
-          paid: intent.status === 'CAPTURED',
-          voided: intent.status === 'CANCELED' || intent.status === 'FAILED',
-        };
+        return checkoutPaidStatus(checkoutRef, intents);
       },
     },
     checkoutResume: {
-      async buildResumeLink(checkoutRef: string, params: Record<string, string>): Promise<string> {
+      async buildResumeLink(checkoutRef: string, params: Record<string, string>): Promise<string | null> {
         const url = await buildRecallResumeUrl(db as unknown as ResumeLinkPrisma, checkoutRef, { coupon: params.coupon });
-        return url ?? '';
+        return url;
       },
     },
     commerceRead: {

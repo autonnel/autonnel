@@ -56,7 +56,12 @@
       "types": "./dist/integration/consumer-identity.d.ts",
       "import": "./dist/integration/consumer-identity.js"
     },
+    "./domains": {
+      "types": "./dist/composition/repair-page-default-domains.d.ts",
+      "import": "./dist/composition/repair-page-default-domains.js"
+    },
     "./cf-worker": "./src/cf-worker.ts",
+    "./plugin-runtime": "./src/composition/plugin-runtime.ts",
     "./plugins": "./src/integration/register-plugins.ts",
     "./pages/*": "./src/pages/*",
     "./components/*": "./src/components/*",
@@ -158,6 +163,7 @@
     "@astrojs/cloudflare": "^13.7.0",
     "@astrojs/node": "^10.1.4",
     "@astrojs/react": "^5.0.7",
+    "@cloudflare/puppeteer": "2.0.1",
     "@modelcontextprotocol/server": "^2.0.0",
     "@monaco-editor/react": "^4.7.0",
     "@prisma/adapter-pg": "^7.1.0",
@@ -193,6 +199,7 @@
     "p-limit": "^6.2.0",
     "pg": "^8.16.3",
     "prisma": "^7.1.0",
+    "qrcode-generator": "^1.4.4",
     "react": "^18.2.0",
     "react-dom": "^18.2.0",
     "react-final-form": "^6.5.9",
@@ -201,8 +208,10 @@
     "stripe": "^22.1.0",
     "tailwind-merge": "^3.4.0",
     "tailwindcss": "^4.1.18",
+    "tldts": "7.0.30",
     "uuid": "^13.0.0",
     "workers-ai-provider": "^3.3.1",
+    "xss": "1.0.15",
     "zod": "^4.4.3"
   },
   "devDependencies": {

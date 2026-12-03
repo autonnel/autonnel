@@ -1,6 +1,6 @@
 import { Money } from '@/modules/shared-kernel/money';
 import { IdempotencyKey } from '@/modules/shared-kernel/idempotency-key';
-import type { CheckoutSnapshot } from '../../application/checkout-snapshot';
+import { snapshotBuyerPhone, type CheckoutSnapshot } from '../../application/checkout-snapshot';
 
 export interface HandoffLine {
   variantExternalId: string;
@@ -20,6 +20,7 @@ export interface HandoffPayload {
     hashedIdentity: string;
     shippingAddress: Record<string, unknown>;
     email?: string;
+    phone?: string;
   };
 }
 
@@ -38,6 +39,7 @@ export class HandoffPayloadAssembler {
     // subtotal and what was charged. Carry it through so the backend order reconciles (the gateway
     // validates lineSubtotal - discount === grandTotal). Filtered split-handoffs charge the line
     // subtotal exactly, so this is 0 and no discount is emitted.
+    const phone = snapshotBuyerPhone(snapshot.buyer);
     const discountMinor = lineSubtotal - args.capturedTotal.amountMinor;
     const appliedDiscount =
       snapshot.couponCode && discountMinor > 0
@@ -59,6 +61,7 @@ export class HandoffPayloadAssembler {
         hashedIdentity: snapshot.buyer.hashedIdentity,
         shippingAddress: snapshot.buyer.address,
         ...(snapshot.buyer.channel === 'email' ? { email: snapshot.buyer.normalized } : {}),
+        ...(phone ? { phone } : {}),
       },
     };
   }

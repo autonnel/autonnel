@@ -21,6 +21,20 @@ function routedFetch(routes: Record<string, unknown>) {
 const cfg = (fetchFn: typeof fetch) => ({ clientId: 'cid', clientSecret: 'sec', baseUrl: BASE, webhookId: 'wh_1', fetchFn });
 
 describe('PayPalProviderAdapter', () => {
+  it('createIntent shows the sale domain\'s store name in the PayPal checkout', async () => {
+    let postBody: any;
+    const fetchFn = vi.fn(async (url: string, init?: RequestInit) => {
+      if (String(url).includes('/v1/oauth2/token')) return new Response(JSON.stringify({ access_token: 't' }), { status: 200 });
+      if (init?.method === 'POST') postBody = JSON.parse(String(init.body));
+      return new Response(JSON.stringify({ id: 'o1', links: [{ rel: 'approve', href: 'https://paypal.com/a' }] }), { status: 200 });
+    });
+    const adapter = new PayPalProviderAdapter(cfg(fetchFn as never));
+    await adapter.createIntent({ amountMinor: 100, currencyCode: 'USD', captureMethod: 'automatic', idempotencyKey: 'k', saleRef: 's', context: { buyer: {}, lines: [], brandName: 'Shop B' } });
+    expect(postBody.payment_source.paypal.experience_context.brand_name).toBe('Shop B');
+    await adapter.createIntent({ amountMinor: 100, currencyCode: 'USD', captureMethod: 'automatic', idempotencyKey: 'k2', saleRef: 's2' });
+    expect(postBody.payment_source.paypal.experience_context).not.toHaveProperty('brand_name');
+  });
+
   it('createIntent posts a CAPTURE order that requires immediate payment and returns an approval_url ClientHandle', async () => {
     let postBody: any;
     const fetchFn = vi.fn(async (url: string, init?: RequestInit) => {
@@ -35,6 +49,22 @@ describe('PayPalProviderAdapter', () => {
     expect(out.clientHandle.kind).toBe('approval_url');
     expect(out.clientHandle.value).toBe('https://paypal.com/approve/order_1');
     expect(postBody.payment_source.paypal.experience_context.payment_method_preference).toBe('IMMEDIATE_PAYMENT_REQUIRED');
+  });
+
+  it('createIntent for Card Fields asks for 3DS when required instead of a PayPal wallet source', async () => {
+    let postBody: any;
+    const fetchFn = vi.fn(async (url: string, init?: RequestInit) => {
+      if (String(url).includes('/v1/oauth2/token')) return new Response(JSON.stringify({ access_token: 't' }), { status: 200 });
+      if (init?.method === 'POST') postBody = JSON.parse(String(init.body));
+      return new Response(JSON.stringify({ id: 'o_card', status: 'CREATED', links: [] }), { status: 200 });
+    });
+    const adapter = new PayPalProviderAdapter(cfg(fetchFn as never));
+    const returnUrl = 'https://shop.test/api/shop/payment/return/paypal?saleRef=s';
+    const out = await adapter.createIntent({ amountMinor: 100, currencyCode: 'USD', captureMethod: 'automatic', idempotencyKey: 'k', saleRef: 's', context: { buyer: {}, lines: [], instrument: 'card', returnUrl, brandName: 'Shop B' } });
+    expect(out.providerRef.providerIntentId).toBe('o_card');
+    expect(postBody.payment_source).not.toHaveProperty('paypal');
+    expect(postBody.payment_source.card.attributes.verification.method).toBe('SCA_WHEN_REQUIRED');
+    expect(postBody.payment_source.card.experience_context).toEqual({ return_url: returnUrl, cancel_url: returnUrl });
   });
 
   // Regression: with no injected fetchFn the default must invoke global fetch unbound. Node's fetch
@@ -70,6 +100,33 @@ describe('PayPalProviderAdapter', () => {
     expect(out.providerChargeId).toBe('cap_1');
     expect(out.capturedAmountMinor).toBe(1999);
     expect(out.currencyCode).toBe('USD');
+  });
+
+  function captureFetch(captureStatus: number, captureBody: unknown, orderBody?: unknown) {
+    return vi.fn(async (url: string, init?: RequestInit) => {
+      const u = String(url);
+      if (u.includes('/v1/oauth2/token')) return new Response(JSON.stringify({ access_token: 'tok_1' }), { status: 200 });
+      if (u.endsWith('/capture') && init?.method === 'POST') return new Response(JSON.stringify(captureBody), { status: captureStatus });
+      return new Response(JSON.stringify(orderBody ?? {}), { status: 200 });
+    }) as unknown as typeof fetch;
+  }
+
+  it('capture throws the PayPal error instead of returning a zero-amount capture when PayPal rejects it', async () => {
+    const adapter = new PayPalProviderAdapter(cfg(captureFetch(422, { name: 'UNPROCESSABLE_ENTITY', message: 'The requested action could not be performed', details: [{ issue: 'INSTRUMENT_DECLINED' }] })));
+    await expect(adapter.capture('order_1', 'k1')).rejects.toThrow(/PayPal capture failed \(422\).*INSTRUMENT_DECLINED/);
+  });
+
+  it('capture throws when a successful response carries no capture id', async () => {
+    const adapter = new PayPalProviderAdapter(cfg(captureFetch(201, { status: 'PAYER_ACTION_REQUIRED', purchase_units: [{}] })));
+    await expect(adapter.capture('order_1', 'k1')).rejects.toThrow(/PayPal capture failed/);
+  });
+
+  it('capture returns the existing capture when the order was already captured', async () => {
+    const completed = { status: 'COMPLETED', purchase_units: [{ payments: { captures: [{ id: 'cap_9', amount: { value: '5.00', currency_code: 'USD' }, create_time: '2026-06-04T00:00:00Z' }] } }] };
+    const adapter = new PayPalProviderAdapter(cfg(captureFetch(422, { name: 'UNPROCESSABLE_ENTITY', details: [{ issue: 'ORDER_ALREADY_CAPTURED' }] }, completed)));
+    const out = await adapter.capture('order_1', 'k2');
+    expect(out.providerChargeId).toBe('cap_9');
+    expect(out.capturedAmountMinor).toBe(500);
   });
 
   it('capture extracts the express payer (email, name, shipping address)', async () => {
@@ -110,6 +167,22 @@ describe('PayPalProviderAdapter', () => {
     expect(ops[0].value.currency_code).toBe('USD');
   });
 
+  it('getPayerEmail reads payer.email_address from the order and returns null when absent', async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    const make = (body: unknown) => vi.fn(async (url: string, init?: RequestInit) => {
+      const u = String(url);
+      if (u.includes('/v1/oauth2/token')) return new Response(JSON.stringify({ access_token: 'tok_1' }), { status: 200 });
+      calls.push({ url: u, init });
+      return new Response(JSON.stringify(body), { status: 200 });
+    }) as unknown as typeof fetch;
+    const withEmail = new PayPalProviderAdapter(cfg(make({ payer: { email_address: 'Buyer@Example.com' } })));
+    expect(await withEmail.getPayerEmail('ORDER1')).toBe('Buyer@Example.com');
+    expect(calls[0].url).toContain('/v2/checkout/orders/ORDER1');
+    expect(new Headers(calls[0].init?.headers).get('Authorization')).toBe('Bearer tok_1');
+    const without = new PayPalProviderAdapter(cfg(make({})));
+    expect(await without.getPayerEmail('ORDER1')).toBeNull();
+  });
+
   it('refund posts to the capture refund endpoint and returns a refund ref', async () => {
     const fetchFn = routedFetch({ '/refund': { id: 're_1' } }) as unknown as typeof fetch;
     const adapter = new PayPalProviderAdapter(cfg(fetchFn));
@@ -147,5 +220,60 @@ describe('createPaymentProvider factory', () => {
   });
   it('throws on an unknown PSP slug', () => {
     expect(() => createPaymentProvider('VENMO' as never, {})).toThrow('Unknown PSP');
+  });
+});
+
+describe('PayPalProviderAdapter token cache', () => {
+  function memoryTokenCache() {
+    const store = new Map<string, { token: string; ttl: number }>();
+    return {
+      store,
+      get: vi.fn(async (key: string) => store.get(key)?.token ?? null),
+      set: vi.fn(async (key: string, token: string, ttl: number) => { store.set(key, { token, ttl }); }),
+      delete: vi.fn(async (key: string) => { store.delete(key); }),
+    };
+  }
+
+  function tokenFetch(tokens: string[], orderStatus: (auth: string) => number) {
+    let issued = 0;
+    return vi.fn(async (url: string, init?: RequestInit) => {
+      if (String(url).includes('/v1/oauth2/token')) {
+        return new Response(JSON.stringify({ access_token: tokens[issued++], expires_in: 32400 }), { status: 200 });
+      }
+      const auth = (init?.headers as Record<string, string>).Authorization;
+      const status = orderStatus(auth);
+      return new Response(JSON.stringify(status === 200 ? { status: 'APPROVED' } : { name: 'AUTHENTICATION_FAILURE' }), { status });
+    });
+  }
+
+  const tokenCalls = (fetchFn: ReturnType<typeof vi.fn>) => fetchFn.mock.calls.filter(([u]) => String(u).includes('/v1/oauth2/token')).length;
+
+  it('reuses one token across calls and expires it before PayPal does', async () => {
+    const cache = memoryTokenCache();
+    const fetchFn = tokenFetch(['tok_a'], () => 200);
+    const adapter = new PayPalProviderAdapter({ ...cfg(fetchFn as never), tokenCache: cache });
+    await adapter.getIntent('O-1');
+    await adapter.getIntent('O-2');
+    expect(tokenCalls(fetchFn)).toBe(1);
+    expect([...cache.store.values()]).toEqual([{ token: 'tok_a', ttl: 32100 }]);
+  });
+
+  it('does not share tokens between different credentials', async () => {
+    const cache = memoryTokenCache();
+    const a = new PayPalProviderAdapter({ ...cfg(tokenFetch(['tok_a'], () => 200) as never), tokenCache: cache });
+    const b = new PayPalProviderAdapter({ ...cfg(tokenFetch(['tok_b'], () => 200) as never), clientSecret: 'other', tokenCache: cache });
+    await a.getIntent('O-1');
+    await b.getIntent('O-1');
+    expect(cache.store.size).toBe(2);
+  });
+
+  it('drops a revoked cached token on 401 and retries once with a fresh one', async () => {
+    const cache = memoryTokenCache();
+    const fetchFn = tokenFetch(['tok_old', 'tok_new'], (auth) => (auth === 'Bearer tok_old' ? 401 : 200));
+    const adapter = new PayPalProviderAdapter({ ...cfg(fetchFn as never), tokenCache: cache });
+    const result = await adapter.getIntent('O-1');
+    expect(result).toEqual({ status: 'APPROVED' });
+    expect(tokenCalls(fetchFn)).toBe(2);
+    expect([...cache.store.values()][0].token).toBe('tok_new');
   });
 });

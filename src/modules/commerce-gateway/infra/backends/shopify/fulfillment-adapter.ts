@@ -13,6 +13,13 @@ query OrderFulfillments($id: ID!) {
   }
 }`;
 
+// Picocart routes by operation name and answers `Order` with the full order (incl. name), while its
+// `OrderFulfillments` returns fulfillments only, so the name needs its own operation.
+const ORDER_NAME = `
+query Order($id: ID!) {
+  order(id: $id) { name }
+}`;
+
 interface FulfillmentNode {
   displayStatus: string | null;
   trackingInfo: Array<{ company?: string | null; number?: string | null; url?: string | null }>;
@@ -54,5 +61,12 @@ export class ShopifyFulfillmentAdapter implements BackendFulfillmentReaderPort {
       trackingNumber: tracking?.number ?? undefined,
       trackingUrl: tracking?.url ?? undefined,
     };
+  }
+
+  async readOrderNumber(backendOrderRef: ExternalRef): Promise<string | null> {
+    const data = await this.client.query<{ order: { name?: string | null } | null }>(ORDER_NAME, {
+      id: backendOrderRef.toString(),
+    });
+    return data.order?.name?.trim().replace(/^#/, "") || null;
   }
 }

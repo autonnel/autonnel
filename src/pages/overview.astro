@@ -1,6 +1,8 @@
 ---
 import DashboardLayout from '@/layouts/DashboardLayout.astro';
 import { checkAuth } from '@/lib/auth/middleware';
+import { userHasFeature, FEATURES } from '@/lib/rbac';
+import { landingHrefFor } from '@/lib/dashboard/landing';
 import { loadOverviewData } from '@/lib/dashboard/overview-data';
 import { loadSetupTasks, type SetupTask } from '@/lib/dashboard/setup-tasks';
 import { aggregateIntegrations, countAttention, formatHms, relativeTime } from '@/lib/dashboard/overview-helpers';
@@ -8,19 +10,25 @@ import Stat from '@/components/primitives/ds/Stat';
 import SparkLine from '@/components/primitives/ds/SparkLine';
 import TimeRangeSelector from '@/components/primitives/ds/TimeRangeSelector';
 import Markdown from '@/components/primitives/ds/Markdown';
+import DomainFilter from '@/components/analytics/DomainFilter.astro';
+import { loadDomainFilter } from '@/lib/dashboard/domain-filter-data';
 
 const auth = await checkAuth(Astro);
 if (!auth.authenticated || !auth.user) {
   return Astro.redirect('/login');
+}
+if (!(await userHasFeature(auth.user.id, FEATURES.OVERVIEW))) {
+  return Astro.redirect(await landingHrefFor(auth.user.id));
 }
 
 const rangeParam = Astro.url.searchParams.get('range');
 const range: '24h' | '7d' | '30d' = rangeParam === '7d' || rangeParam === '30d' ? rangeParam : '24h';
 
 const now = new Date();
-let data;
+const domainFilter = await loadDomainFilter(Astro.url);
+let data: Awaited<ReturnType<typeof loadOverviewData>>;
 try {
-  data = await loadOverviewData(now);
+  data = await loadOverviewData(now, { scope: domainFilter.scope });
 } catch {
   data = {
     metrics: {
@@ -83,6 +91,7 @@ function tokenColor(tone: 'ok' | 'bad' | 'muted' | 'highlight') {
   title="Overview"
   activeNav="overview"
 >
+  <DomainFilter slot="header-actions" options={domainFilter.options} selected={domainFilter.scope?.host ?? null} standalone />
   <div slot="header-actions">
     <!-- TODO: when overview-data accepts a timeframe arg, plumb `range` through to loadOverviewData. -->
     <TimeRangeSelector client:load current={range} />
@@ -189,6 +198,9 @@ function tokenColor(tone: 'ok' | 'bad' | 'muted' | 'highlight') {
           sparkline={data.metrics.revenue.sparkline}
           sparklineColor="#6366F1"
         />
+        {data.metrics.revenue.note && (
+          <div class="md:col-span-3 -mt-3 text-[11.5px] text-ds-muted md:text-right">{data.metrics.revenue.note}</div>
+        )}
       </div>
     </div>
 
@@ -211,7 +223,7 @@ function tokenColor(tone: 'ok' | 'bad' | 'muted' | 'highlight') {
           No funnels yet. <a href="/funnels?new=1" class="text-ds-accent">Create your first funnel</a>.
         </div>
       ) : (
-        <div>
+        <div class="overflow-x-auto">
           <table class="w-full border-collapse">
             <thead class="bg-ds-surface2 border-b border-ds-line">
               <tr>
@@ -225,11 +237,11 @@ function tokenColor(tone: 'ok' | 'bad' | 'muted' | 'highlight') {
             <tbody>
               {data.funnels.rows.map((f) => (
                 <tr class="hover:bg-ds-surface2 transition-colors">
-                  <td class="px-4 py-3 text-[13.5px] text-ds-ink border-b border-[#F3F4F6]">
+                  <td class="px-4 py-3 text-[13.5px] text-ds-ink border-b border-[#F3F4F6] w-full max-w-0">
                     <div class="flex items-center gap-2">
                       <span class="inline-block w-[7px] h-[7px] rounded-full shrink-0" style={dotStyle(f.needsRetry ? 'warn' : 'ok')} aria-hidden="true"></span>
                       <div class="min-w-0">
-                        <div class="text-[13.5px] text-ds-ink truncate">{f.name}</div>
+                        <div class="text-[13.5px] text-ds-ink truncate" title={f.name}>{f.name}</div>
                       </div>
                     </div>
                   </td>
@@ -315,7 +327,7 @@ function tokenColor(tone: 'ok' | 'bad' | 'muted' | 'highlight') {
           <div class="text-[12.5px] text-ds-muted mt-0.5">Abandoned carts recovered via recall emails</div>
         </div>
         <a
-          href="/orders?recall=1"
+          href={`/orders?recall=1${domainFilter.scope?.host ? `&domain=${encodeURIComponent(domainFilter.scope.host)}` : ""}`}
           class="inline-flex items-center justify-center font-medium rounded-[7px] h-7 px-2.5 text-[12px] gap-1.5 bg-ds-card border border-ds-line text-ds-ink hover:bg-[#F9FAFB] no-underline"
         >
           View →

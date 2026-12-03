@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { Domain, DomainSet, normalizeHost } from './domain';
+import { Domain, DomainSet, normalizeHost, normalizeDomainIdentity } from './domain';
 
 describe('Domain', () => {
   it('normalizes host to lowercase and trims', () => {
@@ -15,6 +15,23 @@ describe('Domain', () => {
     const d = Domain.create({ tenantId: 't1', host: 'shop.example.com' });
     expect(d.isPrimary).toBe(false);
     expect(d.host).toBe('shop.example.com');
+  });
+});
+
+describe('normalizeDomainIdentity', () => {
+  it('trims values, lowercases emails and maps blanks to null', () => {
+    expect(normalizeDomainIdentity({ storeName: ' Rovina ', fromEmail: ' Hi@Rovina.COM ', fromName: '', replyTo: '  ', logoUrl: undefined })).toEqual({
+      storeName: 'Rovina', logoUrl: null, faviconUrl: null, fromEmail: 'hi@rovina.com', fromName: null, replyTo: null, timeZone: null, noindex: null,
+    });
+  });
+
+  it('rejects a malformed address and a non-https logo', () => {
+    expect(() => normalizeDomainIdentity({ fromEmail: 'not-an-email' })).toThrow(/from email/);
+    expect(() => normalizeDomainIdentity({ replyTo: 'a@b' })).toThrow(/reply-to/);
+    expect(() => normalizeDomainIdentity({ logoUrl: 'http://cdn.example.com/l.png' })).toThrow(/https/);
+    expect(() => normalizeDomainIdentity({ faviconUrl: 'http://cdn.example.com/f.png' })).toThrow(/Favicon URL/);
+    expect(() => normalizeDomainIdentity({ timeZone: 'Mars/Olympus' })).toThrow(/time zone/);
+    expect(normalizeDomainIdentity({ timeZone: ' Europe/Berlin ' }).timeZone).toBe('Europe/Berlin');
   });
 });
 

@@ -17,9 +17,8 @@ export class TikTokAccountDiscoveryAdapter implements AdAccountDiscoveryPort {
   readonly platform = 'TIKTOK';
 
   constructor(
-    // Only available in the bring-your-own-app flow: the hosted relay holds its own app
-    // credentials and never hands them to us, which is why TIKTOK relay is disabled today (see
-    // RELAY_PLATFORMS in ads-apps.ts) -- this adapter is unreachable from that path by construction.
+    // Only available in the bring-your-own-app flow. The hosted relay keeps its app credentials,
+    // so relay grants are discovered from the advertiser_ids returned with the token instead.
     private readonly app: TikTokAppCredentials | undefined,
     // Arrow, not a bare `fetch` reference: called as `this.fetchImpl(...)` a bare reference
     // rebinds `this` and Workers throws "Illegal invocation".
@@ -27,9 +26,10 @@ export class TikTokAccountDiscoveryAdapter implements AdAccountDiscoveryPort {
     private readonly maxAccounts: number = DEFAULT_MAX_ACCOUNTS,
   ) {}
 
-  async listAccounts(input: { accessToken: string }): Promise<DiscoveredAdAccount[]> {
+  async listAccounts(input: { accessToken: string; accountIds?: string[] }): Promise<DiscoveredAdAccount[]> {
     if (!this.app) {
-      throw new Error('TIKTOK account discovery requires the app id and secret');
+      if (input.accountIds?.length) return this.describeAccounts(input.accessToken, input.accountIds);
+      throw new Error('TIKTOK account discovery requires the app id and secret, or the advertiser ids from the grant');
     }
 
     const q = new URLSearchParams({ app_id: this.app.clientId, secret: this.app.clientSecret });
@@ -64,6 +64,37 @@ export class TikTokAccountDiscoveryAdapter implements AdAccountDiscoveryPort {
         currency: null,
         timezone: null,
       });
+    }
+    return accounts;
+  }
+
+  // /advertiser/info/ needs only the token and accepts up to 100 ids per call.
+  private async describeAccounts(accessToken: string, ids: string[]): Promise<DiscoveredAdAccount[]> {
+    const bounded = ids.slice(0, this.maxAccounts);
+    if (ids.length > bounded.length) {
+      logger.warn('TIKTOK grant carried more advertiser ids than the discovery cap; extra accounts were dropped', {
+        total: ids.length,
+        cap: this.maxAccounts,
+      });
+    }
+    const accounts: DiscoveredAdAccount[] = [];
+    for (let i = 0; i < bounded.length; i += 100) {
+      const q = new URLSearchParams({ advertiser_ids: JSON.stringify(bounded.slice(i, i + 100)) });
+      const res = await this.fetchImpl(`${BASE}/advertiser/info/?${q.toString()}`, {
+        headers: { 'Access-Token': accessToken },
+      });
+      if (!res.ok) throw new Error(`TIKTOK advertiser/info ${res.status}`);
+      const json = (await res.json()) as { code?: number; message?: string; data?: { list?: any[] } };
+      if (json.code !== 0) throw new Error(`TIKTOK advertiser/info ${json.code}: ${json.message ?? 'unknown'}`);
+      for (const a of json.data?.list ?? []) {
+        if (!a.advertiser_id) continue;
+        accounts.push({
+          externalAccountId: String(a.advertiser_id),
+          name: a.name ? String(a.name) : null,
+          currency: a.currency ? String(a.currency) : null,
+          timezone: a.timezone ? String(a.timezone) : null,
+        });
+      }
     }
     return accounts;
   }

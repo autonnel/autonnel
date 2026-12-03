@@ -132,7 +132,7 @@ export interface ShopUpsellInput {
 
 export interface ShopUpsellDto {
   success: boolean;
-  action?: "accepted" | "declined" | "redirect";
+  action?: "accepted" | "declined" | "skipped" | "redirect";
   redirectUrl?: string;
   order?: { id: string; orderNumber: string; total: number; currency: string; items: unknown };
   addedItem?: Record<string, unknown>;
@@ -185,6 +185,7 @@ export interface ShopPayPalPaymentDto {
   paypalOrderId?: string;
   redirectUrl?: string;
   message?: string;
+  previousOrderUrl?: string | null;
   error?: string;
 }
 
@@ -212,9 +213,14 @@ export interface ShopPaymentRedirectDto {
   error?: string;
 }
 
+export interface ShopGeoDto {
+  country: string | null;
+}
+
 export interface ShopContracts {
   "GET /api/shop/products": { input: null; output: ShopProductListDto | ShopProductSingleDto };
   "GET /api/shop/regions": { input: null; output: ShopRegionListDto };
+  "GET /api/shop/geo": { input: null; output: ShopGeoDto };
   "GET /api/shop/coupon": { input: null; output: ShopCouponDto };
   "GET /api/shop/order-tracking": { input: null; output: ShopOrderTrackingDto };
   "GET /api/shop/payment-config": { input: null; output: ShopPaymentConfigDto };

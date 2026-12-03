@@ -95,7 +95,7 @@ describe('GET /api/settings/ads', () => {
     expect(byPlatform).toEqual({ META: false, TIKTOK: false, GOOGLE: false, BING_ADS: false });
   });
 
-  it('exposes relayEnabled true only for Meta and Google once a relay url is configured', async () => {
+  it('exposes relayEnabled for every relay platform except Bing once a relay url is configured', async () => {
     h.readConfigKey.mockImplementation(async (spec: { key: string }) => {
       if (spec.key === 'ads.relay.base_url') return 'https://relay.example';
       return undefined;
@@ -103,18 +103,18 @@ describe('GET /api/settings/ads', () => {
     const res = (await callGet()) as Response;
     const body = (await res.json()) as { platforms: Array<{ platform: string; relayEnabled: boolean }> };
     const byPlatform = Object.fromEntries(body.platforms.map((p) => [p.platform, p.relayEnabled]));
-    expect(byPlatform).toEqual({ META: true, TIKTOK: false, GOOGLE: true, BING_ADS: false });
+    expect(byPlatform).toEqual({ META: true, TIKTOK: true, GOOGLE: true, BING_ADS: false });
   });
 
   it('groups connections by canonical platform, tolerating legacy alias strings', async () => {
     h.findManyConnections.mockResolvedValue([
-      { id: 'c1', platform: 'FACEBOOK', externalAccountId: 'act_1', status: 'ACTIVE', reportingTimezone: 'UTC' },
-      { id: 'c2', platform: 'GOOGLE', externalAccountId: 'cust_2', status: 'ACTIVE', reportingTimezone: null },
+      { id: 'c1', platform: 'FACEBOOK', externalAccountId: 'act_1', status: 'ACTIVE', reportingTimezone: 'UTC', credentialKind: 'OAUTH' },
+      { id: 'c2', platform: 'GOOGLE', externalAccountId: 'cust_2', status: 'ACTIVE', reportingTimezone: null, credentialKind: 'TOKEN' },
     ]);
     const res = (await callGet()) as Response;
     const body = (await res.json()) as { platforms: Array<{ platform: string; connections: unknown[] }> };
     const meta = body.platforms.find((p) => p.platform === 'META')!;
-    expect(meta.connections).toEqual([{ id: 'c1', externalAccountId: 'act_1', status: 'ACTIVE', reportingTimezone: 'UTC' }]);
+    expect(meta.connections).toEqual([{ id: 'c1', externalAccountId: 'act_1', status: 'ACTIVE', reportingTimezone: 'UTC', credentialKind: 'OAUTH' }]);
   });
 });
 

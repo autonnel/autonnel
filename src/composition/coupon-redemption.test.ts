@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { ShopifyCatalogAdapter } from '@/modules/commerce-gateway/infra/backends/shopify/catalog-adapter';
 import { ShopifyGraphqlClient } from '@/modules/commerce-gateway/infra/backends/shopify/shopify-graphql-client';
-import { createCurrencyRatesReader } from './make-commerce-gateway';
+import { createTenantCachedReader } from './make-commerce-gateway';
 import { CouponNotRedeemableError } from '@/modules/storefront-checkout/application/submit-checkout-service';
 import { assertRedeemableInCartCurrency, couponRatesFor, previewCoupon, type CouponRecord, type CouponRedemptionDeps } from './coupon-redemption';
 
@@ -108,7 +108,7 @@ describe('picocart resolver failure end to end', () => {
       .mockResolvedValueOnce(new Response(JSON.stringify({ errors: [{ message: 'db down' }] }), { status: 200 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ data: { currencyRates: { baseCurrency: 'EUR', rates: [{ currencyCode: 'USD', rate: 1.1 }] } } }), { status: 200 }));
     const adapter = new ShopifyCatalogAdapter(new ShopifyGraphqlClient({ shopDomain: 's', accessToken: 't', apiVersion: 'v' }, fetchFn), 'US');
-    const read = createCurrencyRatesReader(() => adapter.currencyRates(), 60_000, () => 0);
+    const read = createTenantCachedReader(() => adapter.currencyRates(), 60_000, () => 0);
     const d = deps(fixed10, (cart) => couponRatesFor(() => read('t1'), cart, 'USD'));
 
     // Default-currency cart: a failed read must not fall back to "coupon is in USD".

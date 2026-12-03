@@ -32,7 +32,7 @@ export class ProcessSendJobService {
     private readonly templates: TemplateRepositoryPort,
     private readonly suppressions: SuppressionRepositoryPort,
     private readonly config: TenantConfigPort,
-    private readonly providers: Map<string, MessageDeliveryProviderPort>,
+    private readonly providersFor: (senderHost: string | null) => Promise<Map<string, MessageDeliveryProviderPort>>,
     private readonly events: EventPublisherPort,
     private readonly clock: ClockPort,
   ) {}
@@ -56,7 +56,7 @@ export class ProcessSendJobService {
 
     // Reuse persisted rendered snapshot on retry.
     let rendered = dispatch.rendered;
-    const { senderIdentityId, sender } = await this.config.defaultSender(dispatch.channel);
+    const { senderIdentityId, sender } = await this.config.defaultSender(dispatch.channel, dispatch.senderHost);
     if (!rendered) {
       const template = await this.templates.findByKey(dispatch.templateKey.value);
       let version = template?.currentPublished(dispatch.channel, input.locale)
@@ -67,22 +67,23 @@ export class ProcessSendJobService {
           ?? undefined;
       }
       if (!version) throw new Error(`no template version: ${dispatch.templateKey.value}/${dispatch.channel}`);
-      const base = await this.config.unsubscribeBaseUrl();
+      const base = await this.config.unsubscribeBaseUrl(dispatch.senderHost);
       rendered = this.renderer.render(version, input.variables, {
-        unsubscribeUrl: input.unsubscribeUrl ?? `${base}/${encodeURIComponent(dispatch.recipient.normalized)}`,
+        unsubscribeUrl: input.unsubscribeUrl ?? (base ? `${base}/${encodeURIComponent(dispatch.recipient.normalized)}` : undefined),
       });
       dispatch.attachRendered(rendered, sender);
       (dispatch as any).senderIdentityId = senderIdentityId;
       await this.dispatches.save(dispatch);
     }
 
-    const providerConfig = await this.config.channelProviders(dispatch.channel);
+    const providerConfig = await this.config.channelProviders(dispatch.channel, dispatch.senderHost);
     const order = this.router.route(dispatch.channel, providerConfig);
+    const providers = await this.providersFor(dispatch.senderHost);
 
     let lastError: Error | undefined;
     let lastTransient = false;
     for (const slug of order) {
-      const provider = this.providers.get(slug);
+      const provider = providers.get(slug);
       if (!provider) { lastError = new Error(`provider not wired: ${slug}`); continue; }
       try {
         dispatch.markAttempt();

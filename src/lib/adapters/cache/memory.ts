@@ -100,10 +100,13 @@ class MemoryCacheAdapter implements CacheAdapter {
   }
 }
 
-let singleton: MemoryCacheAdapter | null = null;
+// On globalThis because an installed core can be loaded twice (dist middleware + injected source
+// routes); two instances would mean writes invalidate one cache while reads come from the other.
+const SINGLETON_KEY = Symbol.for('autonnel.cache.memory');
 
 export function getMemoryCache(): MemoryCacheAdapter {
-  return (singleton ??= new MemoryCacheAdapter());
+  const holder = globalThis as typeof globalThis & { [SINGLETON_KEY]?: MemoryCacheAdapter };
+  return (holder[SINGLETON_KEY] ??= new MemoryCacheAdapter());
 }
 
 export { MemoryCacheAdapter };

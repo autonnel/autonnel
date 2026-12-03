@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { apiCall } from '@/lib/api/client';
 import type { ShopProductDto, ShopProductListDto } from '@/contracts/shop';
-import { useCheckoutCurrency, useLivePricing } from '../live-pricing';
+import { useCheckoutCurrency, useLivePricing, useLiveProductsSeed, type LiveProductsSeed } from '../live-pricing';
 import { hasPriceIn, type SelectedItem } from './product-selection-types';
 
 export const CART_LINE_REJECTED_EVENT = 'autonnel:cartLineRejected';
@@ -10,6 +10,7 @@ interface PricedEntity {
   price: number;
   comparePrice?: number | null;
   priceCurrency?: string;
+  thumbnail?: string | null;
 }
 
 function findPriced(item: SelectedItem, products: ShopProductDto[]): PricedEntity | null {
@@ -50,6 +51,8 @@ export function priceSelectionLive(items: SelectedItem[], products: ShopProductD
     if (priced.comparePrice && priced.comparePrice > priced.price) {
       next.comparePrice = (toMinor(priced.comparePrice) * quantity) / 100;
     }
+    // A variant image from the backend wins over the thumbnail snapshotted into the page at edit time.
+    if (item.id !== item.productId && priced.thumbnail) next.thumbnail = priced.thumbnail;
     out.push(next);
   }
   return out;
@@ -62,15 +65,28 @@ export interface LiveSelection {
   live: boolean;
 }
 
+function seededSelection(items: SelectedItem[], currency: string, seed: LiveProductsSeed | null): SelectedItem[] | null {
+  if (!seed || seed.currency.toUpperCase() !== currency) return null;
+  const seeded = new Set(seed.productIds);
+  if (!items.every((i) => !i.productId || seeded.has(i.productId))) return null;
+  return priceSelectionLive(items, seed.products, currency);
+}
+
 export function useLiveSelection(items: SelectedItem[], storedCurrency: string): LiveSelection {
   const live = useLivePricing();
   const currency = useCheckoutCurrency();
+  const seed = useLiveProductsSeed();
   const signature = JSON.stringify(items.map((i) => [i.id, i.productId, i.quantity]));
-  const [state, setState] = useState<{ key: string; items: SelectedItem[] } | null>(null);
   const key = `${currency}|${signature}`;
+  const [state, setState] = useState<{ key: string; items: SelectedItem[] } | null>(() => {
+    if (!live) return null;
+    const seededItems = seededSelection(items, currency, seed);
+    return seededItems ? { key, items: seededItems } : null;
+  });
 
   useEffect(() => {
     if (!live) return;
+    if (state?.key === key) return;
     let stale = false;
     const productIds = [...new Set(items.map((i) => i.productId).filter(Boolean))];
     if (productIds.length === 0) {

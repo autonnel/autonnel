@@ -2,8 +2,14 @@ export interface FunnelDto {
   id: string;
   name: string;
   description: string | null;
+  tags: string[];
   createdAt: string;
   updatedAt: string;
+}
+
+export interface FunnelTagCountDto {
+  tag: string;
+  count: number;
 }
 
 export interface FunnelListDto {
@@ -82,10 +88,11 @@ export interface ExperimentResultsDto {
 
 export interface FunnelContracts {
   'GET /api/funnel': { input: null; output: FunnelListDto };
-  'POST /api/funnel': { input: { name: string; description?: string }; output: FunnelDto };
+  'POST /api/funnel': { input: { name: string; description?: string; tags?: string[] }; output: FunnelDto };
+  'GET /api/funnel/tags': { input: null; output: { tags: FunnelTagCountDto[] } };
   'GET /api/funnel/:funnelId': { input: null; output: FunnelDto };
   'PUT /api/funnel/:funnelId': {
-    input: { name?: string; description?: string | null };
+    input: { name?: string; description?: string | null; tags?: string[] };
     output: FunnelDto;
   };
   'DELETE /api/funnel/:funnelId': { input: null; output: { success: true } };

@@ -1,4 +1,6 @@
 ---
+import { payPalSdkBaseParams, payPalSdkCurrency } from './paypal-sdk-url';
+
 interface PaymentConfig {
   paypal: {
     clientId: string;
@@ -19,7 +21,6 @@ interface Props {
 const { pageType, paymentConfig, googleMapsApiKey = '' } = Astro.props;
 
 const shouldRender = pageType === 'CHECKOUT' || pageType === 'UPSELL';
-const paypalIntent = 'capture';
 const stripeConfig = paymentConfig.providers?.card as { publishableKey?: string } | undefined;
 const hasStripe = !!stripeConfig?.publishableKey;
 ---
@@ -31,8 +32,8 @@ const hasStripe = !!stripeConfig?.publishableKey;
         <script
           is:inline
           define:vars={{
-            paypalSdkBaseParams: `client-id=${paymentConfig.paypal.clientId}&intent=${paypalIntent}${paymentConfig.paypal.merchantId ? `&merchant-id=${paymentConfig.paypal.merchantId}` : ''}${paymentConfig.paypal.enableCardFields ? '&components=buttons,card-fields' : ''}`,
-            paypalConfigCurrency: paymentConfig.paypal.currency || 'USD',
+            paypalSdkBaseParams: payPalSdkBaseParams(paymentConfig.paypal),
+            paypalConfigCurrency: payPalSdkCurrency(paymentConfig.paypal),
           }}
         >
           window.__PAYPAL_SDK_CONFIG__ = { baseParams: paypalSdkBaseParams, currency: paypalConfigCurrency };

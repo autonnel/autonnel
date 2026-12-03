@@ -1,0 +1,24 @@
+---
+import { CLICK_ID_HINT } from '@/lib/dashboard/analytics-helpers';
+
+interface Props {
+  checked: boolean;
+}
+
+const { checked } = Astro.props;
+---
+<div class="flex flex-col gap-1">
+  <span class="text-[11.5px] uppercase tracking-[0.02em] text-ds-muted opacity-0 select-none" aria-hidden="true">Click ID</span>
+  <label class="flex items-center gap-1.5 h-8 text-[12.5px] text-ds-slate" title={CLICK_ID_HINT}>
+    <input type="hidden" name="clid" value="0" />
+    <input
+      type="checkbox"
+      name="clid"
+      value="1"
+      checked={checked}
+      onchange="this.form.submit()"
+      class="rounded border-ds-line"
+    />
+    Click ID &amp; non-DC only
+  </label>
+</div>

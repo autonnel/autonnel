@@ -1,4 +1,5 @@
 ---
+import CopyAdLinkMenu from '@/components/funnel/copy-ad-link-menu';
 import DashboardLayout from '@/layouts/DashboardLayout.astro';
 import { checkAuth } from '@/lib/auth/middleware';
 import { userHasFeature, FEATURES } from '@/lib/rbac';
@@ -7,6 +8,7 @@ import { formatHms } from '@/lib/dashboard/overview-helpers';
 import Stat from '@/components/primitives/ds/Stat';
 import { FunnelCheckoutBanner } from '@/components/funnel';
 import { getTenantPrisma } from '@/modules/platform/infra/prisma-tenant-extension';
+import { auditHistoryHref } from '@/lib/audit/links';
 
 const auth = await checkAuth(Astro);
 if (!auth.authenticated || !auth.user) {
@@ -18,6 +20,7 @@ if (!hasAccess) {
 }
 
 const { funnelId } = Astro.params;
+const historyHref = (await userHasFeature(auth.user.id, FEATURES.SETTINGS_AUDIT)) ? auditHistoryHref('funnel', funnelId!) : null;
 const now = new Date();
 
 let data: Awaited<ReturnType<typeof loadFunnelOverviewData>> = null;
@@ -73,6 +76,7 @@ const diagram = data.diagram;
 
 <DashboardLayout
   title={data.funnel.name}
+  agentContext={{ kind: 'funnel', id: data.funnel.id, label: data.funnel.name }}
   activeNav="funnels"
   breadcrumbs={[
     { label: 'Autonnel', href: '/' },
@@ -80,17 +84,36 @@ const diagram = data.diagram;
     { label: data.funnel.name },
   ]}
 >
-  {data.viewUrl && (
-    <a
-      slot="header-actions"
-      href={data.viewUrl}
-      target="_blank"
-      rel="noopener noreferrer"
-      class="inline-flex items-center justify-center font-medium rounded-[7px] h-8 px-3 text-[13px] gap-2 bg-ds-card border border-ds-line text-ds-ink hover:bg-[#F9FAFB] no-underline"
-    >
-      View funnel
-    </a>
-  )}
+  <div slot="header-actions" class="flex items-center gap-2">
+    {historyHref && (
+      <a
+        href={historyHref}
+        class="inline-flex items-center justify-center font-medium rounded-[7px] h-8 px-3 text-[13px] gap-2 bg-ds-card border border-ds-line text-ds-ink hover:bg-[#F9FAFB] no-underline"
+      >
+        History
+      </a>
+    )}
+    {data.viewUrl ? (
+      <>
+        <CopyAdLinkMenu client:load url={data.viewUrl} />
+        <a
+          href={data.viewUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          class="inline-flex items-center justify-center font-medium rounded-[7px] h-8 px-3 text-[13px] gap-2 bg-ds-card border border-ds-line text-ds-ink hover:bg-[#F9FAFB] no-underline"
+        >
+          View funnel
+        </a>
+      </>
+    ) : (
+      <a
+        href="/pages?tab=domains"
+        class="inline-flex items-center justify-center rounded-[7px] h-8 px-3 text-[13px] text-ds-faint hover:text-ds-ink no-underline"
+      >
+        Bind a domain
+      </a>
+    )}
+  </div>
 
   {!funnelHasCheckoutStep && (
     <FunnelCheckoutBanner hasCheckoutStep={funnelHasCheckoutStep} />

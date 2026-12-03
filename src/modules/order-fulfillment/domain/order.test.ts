@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest";
 import { Money } from "@/modules/shared-kernel/money";
 import { Order } from "./order";
 import { OrderLifecycleState } from "./order-lifecycle-state";
-import { OfferLineSnapshot, CustomerSnapshot, RefundRecordRef } from "./value-objects";
+import { OfferLineSnapshot, CustomerSnapshot, RefundRecordRef, normalizeBackendOrderNumber } from "./value-objects";
 import { TrackingInfo } from "./tracking-info";
 import { FulfillmentStatus } from "./fulfillment-status";
 
@@ -34,6 +34,22 @@ describe("Order.createFromPaidSale", () => {
     expect(order.saleRef).toBe("sale_1");
     const events = order.pullEvents();
     expect(events.map((e) => e.type)).toEqual(["OrderCreated"]);
+  });
+});
+
+describe("Order payment provider", () => {
+  const base = () => ({
+    id: "ord_p",
+    orderNumber: "1002",
+    saleRef: "sale_p",
+    capturedTotal: Money.of(100, "USD"),
+    lines: [],
+    customer: CustomerSnapshot.of({ email: "a@b.co" }),
+  });
+
+  it("records the provider and defaults to null", () => {
+    expect(Order.createFromPaidSale({ ...base(), paymentProvider: "COD" }).paymentProvider).toBe("COD");
+    expect(Order.createFromPaidSale(base()).paymentProvider).toBeNull();
   });
 });
 
@@ -128,5 +144,18 @@ describe("Order.recordRefund", () => {
     );
     expect(changed).toBe(true);
     expect(order.state).toBe(OrderLifecycleState.REFUNDED);
+  });
+});
+
+describe("normalizeBackendOrderNumber", () => {
+  it("strips a leading # and whitespace, and maps a missing number to the empty marker", () => {
+    expect(normalizeBackendOrderNumber("#1015")).toBe("1015");
+    expect(normalizeBackendOrderNumber(" 1015 ")).toBe("1015");
+    expect(normalizeBackendOrderNumber("  ")).toBe("");
+    expect(normalizeBackendOrderNumber(null)).toBe("");
+  });
+
+  it("defaults to unknown on a new order", () => {
+    expect(newPaidOrder().backendOrderNumber).toBeNull();
   });
 });

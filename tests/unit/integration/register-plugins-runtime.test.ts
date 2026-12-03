@@ -111,3 +111,11 @@ describe('registerPlugins runtime parts', () => {
     );
   });
 });
+
+describe('analytics tab id collisions', () => {
+  it('rejects a plugin analytics tab that reuses a core tab id', () => {
+    const p: AutonnelPlugin = { name: 'tabs', version: '1.0.0', uiSlots: { 'analytics.tabs.append': [{ id: 'ads', label: 'Ads', href: '/x' }] } };
+    expect(() => registerPlugins([p], { checkEngines: false })).toThrow(InvalidPluginContractError);
+    expect(() => registerPlugins([p], { checkEngines: false })).toThrow(/collides with a core analytics tab/);
+  });
+});

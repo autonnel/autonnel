@@ -2,6 +2,8 @@ import { AuthSession, SessionStatus } from '../domain/auth-session';
 import { Email } from '../domain/email';
 import { UserStatus } from '../domain/user-account';
 import { AuthorizationService } from '../domain/services/authorization-service';
+import { MembershipStatus } from '../domain/tenant-membership';
+import { runWithContext } from '../infra/als-tenant-context';
 import { DEFAULT_TENANT } from '../../shared-kernel/tenant-id';
 import type { Principal, UserPrincipal } from '../../shared-kernel/principal';
 import type {
@@ -77,6 +79,19 @@ export class AuthenticationService implements AuthenticationPort {
   async logout(sessionToken: string): Promise<void> {
     const claims = await this.signer.verify(sessionToken);
     if (claims) await this.sessions.revoke(claims.sessionId);
+  }
+
+  // Acts as a user outside any request (scheduled watches): the user must be active and hold an
+  // active membership in the tenant, mirroring how API keys resolve their owner.
+  async principalForUser(userId: string, tenantId: string): Promise<UserPrincipal | null> {
+    const user = await this.users.findById(userId);
+    if (!user || user.status !== UserStatus.Active) return null;
+    return runWithContext({ tenantId, principal: null }, async () => {
+      const membership = await this.memberships.findByUserAndTenant(userId, tenantId);
+      if (!membership || membership.status === MembershipStatus.Suspended) return null;
+      const permissions = this.authz.resolve(membership, await this.roles.listByTenant());
+      return { kind: 'user' as const, userId, tenantId, permissions };
+    });
   }
 
   private async chooseActiveTenant(userId: string): Promise<string> {

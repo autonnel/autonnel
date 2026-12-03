@@ -1,9 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { CreditCard } from 'lucide-react';
+import { Lock } from 'lucide-react';
 import { useTranslation } from '../../LanguageContext';
 import { scaledFontSize } from '../../TextField';
 import { getIframeFieldStyle, labelStyle } from './types';
+import PayPalLogo from '@/components/settings/payment/logos/PayPalLogo';
 import type { ShopPayPalPaymentInput } from '@/contracts/shop';
+import { missingCheckoutFields, missingFieldLabels, publishCheckoutFormData } from '@/scripts/checkout-fields';
 
 interface PayPalCardFormProps {
   borderColor: string;
@@ -21,16 +23,6 @@ const CARD_FIELD_IDS = {
 } as const;
 
 const PAYPAL_TIMEOUT_MS = 30000;
-const REQUIRED_CHECKOUT_FIELDS = [
-  ['email', 'Email'],
-  ['firstName', 'First Name'],
-  ['lastName', 'Last Name'],
-  ['phone', 'Phone'],
-  ['address1', 'Address'],
-  ['city', 'City'],
-  ['postalCode', 'Postal Code'],
-] as const;
-
 function rawPayPalError(error: any) {
   try {
     const payload = JSON.stringify(error, Object.getOwnPropertyNames(error));
@@ -94,39 +86,6 @@ function createPaypalCardOrder() {
   });
 }
 
-function getInputValue(name: string) {
-  const element = document.querySelector(`[name="${name}"]`) as HTMLInputElement | HTMLSelectElement | null;
-  return element ? (element.value || '').trim() : '';
-}
-
-function collectCheckoutData() {
-  const email = getInputValue('email');
-  const firstName = getInputValue('firstName');
-  const lastName = getInputValue('lastName');
-  if (!email || !firstName || !lastName) return;
-
-  window.dispatchEvent(new CustomEvent('autonnel:checkoutSubmit', {
-    detail: {
-      email,
-      firstName,
-      lastName,
-      phone: getInputValue('phone'),
-      address1: getInputValue('address1'),
-      address2: getInputValue('address2'),
-      city: getInputValue('city'),
-      state: getInputValue('state'),
-      postalCode: getInputValue('postalCode'),
-      country: getInputValue('country') || 'US',
-    },
-  }));
-}
-
-function missingCheckoutLabels() {
-  return REQUIRED_CHECKOUT_FIELDS
-    .filter(([name]) => !getInputValue(name))
-    .map(([, label]) => label);
-}
-
 function sdkInputStyle() {
   return {
     input: {
@@ -178,17 +137,27 @@ function BrandStrip() {
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 24, padding: '12px 16px', background: '#f9fafb', borderRadius: 8 }}>
       <span style={{ fontSize: scaledFontSize(12), color: '#6b7280' }}>{t('paypalCard.poweredBy')}</span>
-      <strong style={{ color: '#253B80', fontSize: scaledFontSize(18), letterSpacing: '0.2px' }}>PayPal</strong>
+      <PayPalLogo />
       <span style={{ marginLeft: 'auto', fontSize: scaledFontSize(12), color: '#6b7280' }}>{t('paypalCard.secureCheckout')}</span>
     </div>
   );
 }
 
-function GeneralError({ message }: { message?: string }) {
+function GeneralError({ message, onRetry }: { message?: string; onRetry?: () => void }) {
+  const t = useTranslation();
   if (!message) return null;
   return (
     <div style={{ padding: 12, background: '#fef2f2', border: '1px solid #fecaca', borderRadius: 8, marginBottom: 16 }}>
       <p style={{ color: '#dc2626', fontSize: scaledFontSize(14) }}>{message}</p>
+      {onRetry && (
+        <button
+          type="button"
+          onClick={onRetry}
+          style={{ marginTop: 8, padding: '6px 14px', background: 'white', color: '#dc2626', border: '1px solid #fecaca', borderRadius: 6, fontSize: scaledFontSize(14), fontWeight: 600, cursor: 'pointer' }}
+        >
+          {t('paypalCard.retry')}
+        </button>
+      )}
     </div>
   );
 }
@@ -219,7 +188,7 @@ function SubmitButton({
         </>
       ) : (
         <>
-          <CreditCard className="w-4 h-4" />
+          <Lock size={18} strokeWidth={2.5} />
           {text}
         </>
       )}
@@ -239,6 +208,7 @@ export function PayPalCardForm({
   const [processing, setProcessing] = useState(false);
   const [retrying, setRetrying] = useState(false);
   const [sdkVersion, setSdkVersion] = useState(0);
+  const [sdkFailed, setSdkFailed] = useState(false);
   const cardFieldsRef = useRef<any>(null);
   const initializedRef = useRef(false);
   const mountedRef = useRef(true);
@@ -335,8 +305,8 @@ export function PayPalCardForm({
       if (status === 'retrying') setRetrying(true);
       if (status === 'failed') {
         setRetrying(false);
+        setSdkFailed(true);
         setErrors({ general: t('paypalCard.refreshPage') });
-        track('PAYMENT_ERROR', { error: 'PayPal Card Fields SDK failed to load', paymentType: 'paypal-card' });
       }
     };
 
@@ -347,8 +317,11 @@ export function PayPalCardForm({
       if (!window.paypal?.CardFields && !initializedRef.current) {
         console.log('[PayPalCardForm] SDK timeout');
         setRetrying(false);
+        setSdkFailed(true);
         setErrors({ general: t('paypalCard.refreshPage') });
-        track('PAYMENT_ERROR', { error: 'PayPal Card Fields SDK loading timeout', paymentType: 'paypal-card' });
+        window.dispatchEvent(new CustomEvent('autonnel:paymentSdkFailure', {
+          detail: { provider: 'paypal', code: 'sdk_timeout', reason: 'PayPal Card Fields SDK not available after timeout' },
+        }));
       }
     }, PAYPAL_TIMEOUT_MS);
 
@@ -359,12 +332,17 @@ export function PayPalCardForm({
     };
   }, [sdkVersion, t]);
 
+  const handleSdkRetry = () => {
+    setSdkFailed(false);
+    setErrors({});
+    setRetrying(true);
+    setSdkVersion((version) => version + 1);
+    window.dispatchEvent(new Event('autonnel:paypalSdkRetry'));
+  };
+
   const handleButtonClick = () => {
     if (processing) return;
-    const state = (window as any).__CHECKOUT_STATE__;
-    if (state?.customerInfo && state?.shippingAddress) return;
-
-    const missing = missingCheckoutLabels();
+    const missing = missingFieldLabels(missingCheckoutFields());
     if (missing.length === 0) return;
 
     track('PAYPAL_CC_CLICK', { paymentType: 'paypal-card', hasAddress: false });
@@ -384,12 +362,13 @@ export function PayPalCardForm({
       return;
     }
 
-    collectCheckoutData();
+    publishCheckoutFormData();
     const checkoutState = (window as any).__CHECKOUT_STATE__;
     const email = checkoutState?.customerInfo?.email || '';
+    const missingFields = missingCheckoutFields();
 
-    if (!email || !checkoutState?.shippingAddress) {
-      window.dispatchEvent(new CustomEvent('autonnel:formValidationError', { detail: {} }));
+    if (missingFields.length > 0 || !email) {
+      window.dispatchEvent(new CustomEvent('autonnel:formValidationError', { detail: { fields: missingFields } }));
       setErrors({ general: t('validation.fillShippingFields') });
       return;
     }
@@ -425,7 +404,7 @@ export function PayPalCardForm({
       </div>
 
       <BrandStrip />
-      <GeneralError message={errors.general} />
+      <GeneralError message={errors.general} onRetry={sdkFailed && !ready ? handleSdkRetry : undefined} />
       <SubmitButton processing={processing} color={buttonColor} text={buttonText} onClick={handleButtonClick} />
     </form>
   );

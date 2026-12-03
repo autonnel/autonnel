@@ -11,3 +11,24 @@ export class McpRequestError extends Error {
     this.name = "McpRequestError";
   }
 }
+
+export class McpNotFoundError extends McpRequestError {
+  constructor(message: string) {
+    super(message);
+    this.name = "McpNotFoundError";
+  }
+}
+
+export class McpConflictError extends McpRequestError {
+  constructor(message: string) {
+    super(message);
+    this.name = "McpConflictError";
+  }
+}
+
+export class McpPayloadTooLargeError extends McpRequestError {
+  constructor(message: string) {
+    super(message);
+    this.name = "McpPayloadTooLargeError";
+  }
+}

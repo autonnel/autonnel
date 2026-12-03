@@ -1,11 +1,12 @@
 ---
+import '@/lib/adapters/payment/providers';
 import DashboardLayout from '@/layouts/DashboardLayout.astro';
 import { checkAuth } from '@/lib/auth/middleware';
 import { userHasFeature, FEATURES } from '@/lib/rbac';
-import { loadOrdersListData, EMPTY_ORDER_KPI } from '@/lib/dashboard/orders-data';
+import { loadOrdersListData, loadOrderDomainHosts, EMPTY_ORDER_KPI } from '@/lib/dashboard/orders-data';
 import {
-  filterOrderRows,
-  paginate,
+  parseOrderListFilters,
+  orderExportHref,
   pageNumbers,
   statusBadgeClasses,
   formatMoney,
@@ -14,8 +15,14 @@ import { computeDelta, formatNumber, relativeTime } from '@/lib/dashboard/overvi
 import { formatDateTimeInTimezone, timezoneLabel, DEFAULT_TIMEZONE } from '@/lib/constants/timezone';
 import { getSiteTimezone } from '@/lib/config/keys';
 import { cn } from '@/lib/utils';
-import { dsFieldClass } from '@/components/primitives/field-styles';
+import { SearchableSelect } from '@/components/primitives/SearchableSelect';
+import { dsFieldClass, dsSelectClass } from '@/components/primitives/field-styles';
+import { getAllProviders, getPaymentDisplayByProvider } from '@/lib/adapters/payment/registry';
 import Stat from '@/components/primitives/ds/Stat';
+import TagFilter from '@/components/funnels/TagFilter';
+import OrderBulkTags from '@/components/orders/OrderBulkTags';
+import { makeOrderFulfillment } from '@/composition/make-order-fulfillment';
+import { buildOrderFulfillmentDeps } from '@/composition/order-fulfillment-deps';
 
 const auth = await checkAuth(Astro);
 if (!auth.authenticated || !auth.user) {
@@ -27,10 +34,16 @@ if (!hasAccess) {
 }
 
 const url = new URL(Astro.request.url);
-const search = (url.searchParams.get('q') || '').trim();
-const statusParams = url.searchParams.getAll('status').filter(Boolean);
+const filters = parseOrderListFilters(url.searchParams);
+const search = filters.search ?? '';
+const statusParams: string[] = filters.status ?? [];
 const dateFromStr = url.searchParams.get('from') || '';
 const dateToStr = url.searchParams.get('to') || '';
+const domainFilter = filters.domain ?? '';
+const paymentFilter = filters.paymentProvider ?? '';
+const tagFilter = filters.tags ?? [];
+const knownTags = await makeOrderFulfillment(buildOrderFulfillmentDeps(Astro.locals)).orderTags.list().catch(() => [] as string[]);
+const tagOptions = [...knownTags, ...tagFilter.filter((t) => !knownTags.some((k) => k.toLowerCase() === t.toLowerCase()))].map((tag) => ({ tag }));
 const page = Math.max(1, parseInt(url.searchParams.get('page') || '1', 10) || 1);
 const perPage = 30;
 
@@ -38,20 +51,22 @@ const now = new Date();
 const tz = await getSiteTimezone().catch(() => DEFAULT_TIMEZONE);
 let data;
 try {
-  data = await loadOrdersListData(now);
+  data = await loadOrdersListData(now, { filters, page, perPage });
 } catch {
-  data = { rows: [], kpi: EMPTY_ORDER_KPI };
+  data = { rows: [], total: 0, page, totalPages: 1, hasAnyOrders: false, kpi: EMPTY_ORDER_KPI };
 }
-
-const dateFrom = dateFromStr ? new Date(dateFromStr) : null;
-const dateTo = dateToStr ? new Date(dateToStr + 'T23:59:59') : null;
-const filtered = filterOrderRows(data.rows, {
-  status: statusParams.length > 0 ? statusParams : undefined,
-  dateFrom,
-  dateTo,
-  search: search || null,
-});
-const paged = paginate(filtered, page, perPage);
+if (data.total > 0 && page > data.totalPages) {
+  const params = new URLSearchParams(url.searchParams);
+  params.set('page', String(data.totalPages));
+  return Astro.redirect(`/orders?${params.toString()}`);
+}
+const boundHosts = await loadOrderDomainHosts();
+const domainOptions = domainFilter && !boundHosts.includes(domainFilter) ? [...boundHosts, domainFilter] : boundHosts;
+const paymentOptions = getAllProviders().map((p) => ({ value: p.dbProvider, label: p.displayName }));
+if (paymentFilter && !paymentOptions.some((o) => o.value === paymentFilter)) paymentOptions.push({ value: paymentFilter, label: paymentFilter });
+const paymentDisplay = getPaymentDisplayByProvider;
+const exportHref = orderExportHref(filters);
+const paged = { items: data.rows, page: data.page, totalPages: data.totalPages, total: data.total };
 
 const totalDelta = computeDelta(data.kpi.total24h, data.kpi.totalPrev24h);
 const paidDelta = computeDelta(data.kpi.paid24h, data.kpi.paidPrev24h);
@@ -78,7 +93,7 @@ function customerLabel(email: string, name: string | null): { line1: string; lin
 >
   <a
     slot="header-actions"
-    href="/api/order/export?format=csv"
+    href={exportHref}
     class="inline-flex items-center justify-center font-medium rounded-[7px] h-8 px-3 text-[13px] gap-2 bg-ds-card border border-ds-line text-ds-ink hover:bg-[#F9FAFB] no-underline"
   >
     Export CSV
@@ -114,7 +129,7 @@ function customerLabel(email: string, name: string | null): { line1: string; lin
       </div>
     </div>
 
-    {data.rows.length === 0 ? (
+    {!data.hasAnyOrders ? (
       <div class="col-span-12 bg-ds-card border border-ds-line rounded-[10px] shadow-[0_1px_2px_rgba(17,24,39,.04)]">
         <div class="px-6 py-16 flex flex-col items-center text-center gap-3">
           <div class="w-12 h-12 rounded-full bg-ds-surface2 border border-ds-line flex items-center justify-center">
@@ -139,7 +154,7 @@ function customerLabel(email: string, name: string | null): { line1: string; lin
               <span class="font-ds-mono tabular"> {paged.items.length}</span>
             </div>
           </div>
-          <form method="get" action="/orders" class="flex items-center gap-2 shrink-0 flex-wrap">
+          <form method="get" action="/orders" class="flex items-center justify-end gap-2 min-w-0 flex-wrap">
             <input
               type="text"
               name="q"
@@ -183,6 +198,27 @@ function customerLabel(email: string, name: string | null): { line1: string; lin
                 ))}
               </div>
             </div>
+            {domainOptions.length > 0 && (
+              <SearchableSelect
+                client:load
+                name="domain"
+                aria-label="Domain"
+                size="sm"
+                className="w-[200px]"
+                clearable={false}
+                defaultValue={domainFilter ?? ''}
+                options={[{ value: '', label: 'All domains' }, ...domainOptions.map((host) => ({ value: host, label: host }))]}
+              />
+            )}
+            {paymentOptions.length > 0 && (
+              <select name="payment" class={cn(dsSelectClass, "h-8 w-auto")} aria-label="Payment method">
+                <option value="">All payment methods</option>
+                {paymentOptions.map((o) => (
+                  <option value={o.value} selected={paymentFilter === o.value}>{o.label}</option>
+                ))}
+              </select>
+            )}
+            <TagFilter client:load name="tags" options={tagOptions} value={tagFilter} />
             <input
               type="date"
               name="from"
@@ -204,19 +240,32 @@ function customerLabel(email: string, name: string | null): { line1: string; lin
           </form>
         </div>
 
+        <OrderBulkTags client:load suggestions={knownTags} />
         <div class="overflow-x-auto">
           <table class="w-full border-collapse">
             <thead class="bg-ds-surface2 border-b border-ds-line">
               <tr>
+                <th class="pl-4 py-2.5 w-[28px]" onclick="event.stopPropagation()">
+                  <input type="checkbox" data-order-select-all aria-label="Select all orders on this page" class="h-4 w-4 rounded-[4px] cursor-pointer accent-ds-accent" />
+                </th>
                 <th class="px-4 py-2.5 text-[11.5px] uppercase tracking-[0.02em] font-medium text-ds-muted text-left">Status</th>
                 <th class="px-4 py-2.5 text-[11.5px] uppercase tracking-[0.02em] font-medium text-ds-muted text-left">Order #</th>
                 <th class="px-4 py-2.5 text-[11.5px] uppercase tracking-[0.02em] font-medium text-ds-muted text-left">Customer</th>
+                <th class="px-4 py-2.5 text-[11.5px] uppercase tracking-[0.02em] font-medium text-ds-muted text-left">Domain</th>
+                <th class="px-4 py-2.5 text-[11.5px] uppercase tracking-[0.02em] font-medium text-ds-muted text-left">Payment</th>
                 <th class="px-4 py-2.5 text-[11.5px] uppercase tracking-[0.02em] font-medium text-ds-muted text-right">Amount</th>
                 <th class="px-4 py-2.5 text-[11.5px] uppercase tracking-[0.02em] font-medium text-ds-muted text-right">Created</th>
                 <th class="px-4 py-2.5 text-[11.5px] uppercase tracking-[0.02em] font-medium text-ds-muted text-right w-[40px]"></th>
               </tr>
             </thead>
             <tbody>
+              {paged.items.length === 0 && (
+                <tr>
+                  <td colspan="9" class="px-4 py-12 text-center text-[13px] text-ds-muted">
+                    No orders match the current filters.
+                  </td>
+                </tr>
+              )}
               {paged.items.map((row) => {
                 const cust = customerLabel(row.customerEmail, row.customerName);
                 return (
@@ -224,13 +273,23 @@ function customerLabel(email: string, name: string | null): { line1: string; lin
                     class="hover:bg-ds-surface2 transition-colors cursor-pointer"
                     onclick={`window.location.href='/orders/${row.id}'`}
                   >
+                    <td class="pl-4 py-3 border-b border-[#F3F4F6]" onclick="event.stopPropagation()">
+                      <input type="checkbox" data-order-select value={row.id} aria-label={`Select order ${row.orderNumber}`} class="h-4 w-4 rounded-[4px] cursor-pointer accent-ds-accent" />
+                    </td>
                     <td class="px-4 py-3 border-b border-[#F3F4F6]">
                       <span class={`inline-flex items-center gap-1.5 rounded-full border px-2 py-[3px] text-[11.5px] font-medium leading-none ${statusBadgeClasses(row.status)}`}>
                         {row.status.replace('_', ' ')}
                       </span>
                     </td>
-                    <td class="px-4 py-3 text-[13.5px] text-ds-ink border-b border-[#F3F4F6] font-ds-mono tabular">
-                      {row.orderNumber}
+                    <td class="px-4 py-3 text-[13.5px] text-ds-ink border-b border-[#F3F4F6]">
+                      <span class="font-ds-mono tabular">{row.orderNumber}</span>
+                      {row.tags.length > 0 && (
+                        <div class="mt-1 flex flex-wrap gap-1 max-w-[220px]">
+                          {row.tags.map((tag) => (
+                            <span class="inline-flex items-center rounded-full border border-ds-line bg-ds-surface2 px-1.5 py-[1px] text-[11px] leading-[16px] text-ds-muted">{tag}</span>
+                          ))}
+                        </div>
+                      )}
                     </td>
                     <td class="px-4 py-3 text-[13.5px] text-ds-ink border-b border-[#F3F4F6]">
                       <div class="min-w-0">
@@ -239,6 +298,22 @@ function customerLabel(email: string, name: string | null): { line1: string; lin
                           <div class="text-[11.5px] text-ds-muted truncate max-w-[240px]">{cust.line2}</div>
                         )}
                       </div>
+                    </td>
+                    <td class="px-4 py-3 text-[12.5px] border-b border-[#F3F4F6] whitespace-nowrap">
+                      {row.storefrontHost ? (
+                        <span class="text-ds-ink truncate inline-block max-w-[200px] align-bottom" title={row.storefrontHost}>{row.storefrontHost}</span>
+                      ) : (
+                        <span class="text-ds-faint">-</span>
+                      )}
+                    </td>
+                    <td class="px-4 py-3 text-[12.5px] border-b border-[#F3F4F6] whitespace-nowrap">
+                      {paymentDisplay(row.paymentProvider) ? (
+                        <span class={`inline-flex items-center rounded-full border px-2 py-[3px] text-[11.5px] font-medium leading-none ${paymentDisplay(row.paymentProvider)?.badgeClass}`}>
+                          {paymentDisplay(row.paymentProvider)?.label}
+                        </span>
+                      ) : (
+                        <span class="text-ds-faint">-</span>
+                      )}
                     </td>
                     <td class="px-4 py-3 text-[13.5px] text-ds-ink border-b border-[#F3F4F6] text-right font-ds-mono tabular">
                       {formatMoney(row.total, row.currency)}
@@ -322,6 +397,14 @@ function customerLabel(email: string, name: string | null): { line1: string; lin
   </div>
 
   <script>
+    document.querySelectorAll<HTMLInputElement>('[data-order-select-all]').forEach((all) => {
+      all.addEventListener('change', () => {
+        document.querySelectorAll<HTMLInputElement>('input[data-order-select]').forEach((box) => {
+          box.checked = all.checked;
+        });
+      });
+    });
+
     document.querySelectorAll<HTMLElement>('[data-status-filter]').forEach((root) => {
       const trigger = root.querySelector<HTMLButtonElement>('[data-status-trigger]');
       const panel = root.querySelector<HTMLElement>('[data-status-panel]');

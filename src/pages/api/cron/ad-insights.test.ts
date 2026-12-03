@@ -3,7 +3,10 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const h = vi.hoisted(() => ({
   readEnv: vi.fn((_key: string) => undefined as string | undefined),
   syncAll: vi.fn(async () => ({ connections: 2, ok: 2, failed: 0, skipped: 0 })),
-  makeAcquisitionAds: vi.fn(async () => ({ syncInsights: { syncAll: h.syncAll } })),
+  makeAcquisitionAds: vi.fn(async () => ({
+    syncInsights: { syncAll: h.syncAll, syncConnection: vi.fn() },
+    rediscoverAccounts: { rediscover: vi.fn(async () => ({ grants: 0, failedGrants: 0, newConnectionIds: [] })) },
+  })),
 }));
 
 vi.mock('@/lib/runtime/env', async (importOriginal) => {

@@ -1,10 +1,12 @@
 ---
 import DashboardLayout from '@/layouts/DashboardLayout.astro';
+import { RangeFormFields, WINDOW_PRESETS } from '@/components/analytics/RangeFields';
 import { checkAuth } from '@/lib/auth/middleware';
 import { userHasFeature, FEATURES } from '@/lib/rbac';
 import { loadFunnelOptions, loadTrafficSources } from '@/lib/dashboard/analytics-data';
-import { resolveAnalyticsWindow, trafficSourceLabel } from '@/lib/dashboard/analytics-helpers';
-import { loadInterestRows, loadPrimaryStorefrontHost } from '@/lib/dashboard/interest-data';
+import { parseClickIdOnly, resolveAnalyticsWindow, trafficSourceLabel } from '@/lib/dashboard/analytics-helpers';
+import { loadInterestRows } from '@/lib/dashboard/interest-data';
+import { loadPageEntryUrls } from '@/lib/storefront/sibling-hosts';
 import {
   QUADRANTS,
   QUADRANT_LABEL,
@@ -19,10 +21,13 @@ import {
 import { TIMEZONE_OPTIONS } from '@/lib/constants/timezone';
 import { getSiteTimezone } from '@/lib/config/keys';
 import { cn } from '@/lib/utils';
+import { SearchableSelect } from '@/components/primitives/SearchableSelect';
 import { createLogger } from '@/lib/logger';
-import { dsSelectClass, dsFieldClass } from '@/components/primitives/field-styles';
-import AnalyticsTabs from '@/components/analytics/AnalyticsTabs.astro';
+import { dsSelectClass } from '@/components/primitives/field-styles';
 import InterestBands from '@/components/analytics/InterestBands.astro';
+import DomainFilter from '@/components/analytics/DomainFilter.astro';
+import ClickIdFilter from '@/components/analytics/ClickIdFilter.astro';
+import { loadDomainFilter } from '@/lib/dashboard/domain-filter-data';
 
 // Fixed categorical order (worst -> best): BOUNCED reads as the bad outcome, ENGAGED as the
 // good one, so a reader can scan the bar without consulting the legend on every row. Validated
@@ -53,6 +58,9 @@ const pageTypeFilter = (url.searchParams.get('pageType') || '').trim().toUpperCa
 // Default on: the question is where the people who did NOT buy lost interest,
 // and a buyer necessarily reached the payment form.
 const excludeBuyers = url.searchParams.get('buyers') !== 'include';
+const clickIdOnly = parseClickIdOnly(url.searchParams);
+const domainFilter = await loadDomainFilter(url);
+const domainScope = domainFilter.scope;
 
 const siteTimezone = await getSiteTimezone().catch(() => undefined);
 const timeWindow = resolveAnalyticsWindow({
@@ -62,9 +70,9 @@ const timeWindow = resolveAnalyticsWindow({
   tz: url.searchParams.get('tz') || siteTimezone,
 });
 
-const [funnelOptions, trafficSources, allRows, storefrontHost] = await Promise.all([
-  loadFunnelOptions().catch(() => []),
-  loadTrafficSources({ funnelId: funnelId || null, window: timeWindow }).catch(() => []),
+const [funnelOptions, trafficSources, allRows] = await Promise.all([
+  loadFunnelOptions(domainScope ? { funnelIds: domainScope.funnelIds, keep: funnelId } : null).catch(() => []),
+  loadTrafficSources({ funnelId: funnelId || null, window: timeWindow, host: domainScope?.host ?? null, clickIdOnly }).catch(() => []),
   // Returns null, not [], on failure: an empty array here would render the
   // "nothing was measured in this range" copy, which asserts a cause that a
   // query error makes false.
@@ -72,12 +80,13 @@ const [funnelOptions, trafficSources, allRows, storefrontHost] = await Promise.a
     funnelId: funnelId || null,
     source: sourceFilter || null,
     excludeBuyers,
+    clickIdOnly,
     window: timeWindow,
+    scope: domainScope,
   }).catch((err) => {
     logger.error('interest rows failed to load', { error: err });
     return null;
   }),
-  loadPrimaryStorefrontHost().catch(() => null),
 ]);
 
 const loadFailed = allRows === null;
@@ -91,9 +100,11 @@ const rows = pageTypeFilter
   : loadedRows;
 const filteredToNothing = !loadFailed && loadedRows.length > 0 && rows.length === 0;
 
-function bandUrl(slug: string | null, pct: number): string | null {
-  if (!storefrontHost || !slug) return null;
-  return `https://${storefrontHost}/${slug.replace(/^\/+/, '')}?_ad=${pct}`;
+// Each page opens on its own domain and per-domain slug, not on the primary domain.
+const pageUrls = await loadPageEntryUrls([...new Set(rows.map((r) => r.pageId))], domainScope?.host ?? null).catch(() => new Map<string, string>());
+function bandUrl(pageId: string, pct: number): string | null {
+  const base = pageUrls.get(pageId);
+  return base ? `${base}?_ad=${pct}` : null;
 }
 
 const sourceOptions = trafficSources.map((t) => ({ value: t.source, label: t.label }));
@@ -110,22 +121,25 @@ const BUYERS_HINT =
 const FOOTNOTE = `Deep means getting past the first ${DEEP_SCREENS} screens, measured against each page's own height wherever the visitor's beacon reported what share of the page one screen covers, and against a fixed ${DEEP_PCT}% of the page for the visits that did not report it. Scaling by screens is what makes the same colour mean the same thing on a one-screen checkout and a fifty-screen landing page; long means staying ${Math.round(LONG_MS / 1000)} seconds or more. Time counts foreground only, wherever the beacon reports it: it starts when the tracker loads (not at navigation) and stops while the tab is backgrounded. UV here does not match Overview: buyers are excluded by default, a visitor is counted only once their leave beacon arrived, and this table holds nothing from before it was deployed.`;
 ---
 
-<DashboardLayout title="Analytics - Interest" activeNav="analytics">
+<DashboardLayout title="Analytics - Interest" activeNav="analytics.interest">
   <div class="grid grid-cols-12 gap-5">
-    <AnalyticsTabs active="interest" query={url.search} />
-
     <div class="col-span-12 bg-ds-card border border-ds-line rounded-[10px] shadow-[0_1px_2px_rgba(17,24,39,.04)] px-6 py-4">
       <form method="get" action="/analytics/interest" class="flex items-end justify-between gap-4 flex-wrap">
-        <input type="hidden" name="range" id="if-range" value={presetRange} />
         <div class="flex items-end gap-3 flex-wrap">
+          <DomainFilter options={domainFilter.options} selected={domainScope?.host ?? null} />
           <div class="flex flex-col gap-1">
             <label class="text-[11.5px] uppercase tracking-[0.02em] text-ds-muted">Funnel</label>
-            <select name="funnel" onchange="this.form.submit()" class={cn(dsSelectClass, "h-8 min-w-[160px]")}>
-              <option value="">All funnels</option>
-              {funnelOptions.map((f) => (
-                <option value={f.id} selected={funnelId === f.id}>{f.name}</option>
-              ))}
-            </select>
+            <SearchableSelect
+              client:load
+              name="funnel"
+              aria-label="Funnel"
+              size="sm"
+              className="w-[220px]"
+              clearable={false}
+              submitOnChange
+              defaultValue={funnelId ?? ''}
+              options={[{ value: '', label: 'All funnels' }, ...funnelOptions.map((f) => ({ value: f.id, label: f.name }))]}
+            />
           </div>
           <div class="flex flex-col gap-1">
             <label class="text-[11.5px] uppercase tracking-[0.02em] text-ds-muted">Source</label>
@@ -145,38 +159,14 @@ const FOOTNOTE = `Deep means getting past the first ${DEEP_SCREENS} screens, mea
               ))}
             </select>
           </div>
-          <div class="flex flex-col gap-1">
-            <label class="text-[11.5px] uppercase tracking-[0.02em] text-ds-muted">Quick range</label>
-            <div class="inline-flex rounded-[7px] border border-ds-line overflow-hidden h-8">
-              {(['24h', '7d', '30d'] as const).map((r, i) => (
-                <button
-                  type="button"
-                  data-range={r}
-                  class={cn(
-                    "if-preset px-3 text-[12.5px] font-medium",
-                    i > 0 && "border-l border-ds-line",
-                    timeWindow.range === r ? "bg-ds-ink text-ds-card" : "bg-ds-card text-ds-slate hover:bg-[#F9FAFB]",
-                  )}
-                >{r}</button>
-              ))}
-            </div>
-          </div>
-          <div class="flex flex-col gap-1">
-            <label class="text-[11.5px] uppercase tracking-[0.02em] text-ds-muted">From</label>
-            <input type="date" name="start" id="if-start" value={customStart} class={cn(dsFieldClass, "h-8 w-[140px]")} />
-          </div>
-          <div class="flex flex-col gap-1">
-            <label class="text-[11.5px] uppercase tracking-[0.02em] text-ds-muted">To</label>
-            <input type="date" name="end" id="if-end" value={customEnd} class={cn(dsFieldClass, "h-8 w-[140px]")} />
-          </div>
-          <div class="flex flex-col gap-1">
-            <label class="text-[11.5px] uppercase tracking-[0.02em] text-ds-muted">Timezone</label>
-            <select name="tz" onchange="this.form.submit()" class={cn(dsSelectClass, "h-8 min-w-[110px]")}>
-              {TIMEZONE_OPTIONS.map((o) => (
-                <option value={o.value} selected={timeWindow.tz === o.value}>{o.label}</option>
-              ))}
-            </select>
-          </div>
+          <RangeFormFields
+            client:load
+            presets={WINDOW_PRESETS}
+            range={presetRange}
+            start={customStart}
+            end={customEnd}
+            timezone={{ value: timeWindow.tz, options: TIMEZONE_OPTIONS }}
+          />
           <div class="flex flex-col gap-1">
             <label class="text-[11.5px] uppercase tracking-[0.02em] text-ds-muted opacity-0 select-none">Buyers</label>
             <label class="flex items-center gap-1.5 h-8 text-[12.5px] text-ds-slate" title={BUYERS_HINT}>
@@ -184,6 +174,7 @@ const FOOTNOTE = `Deep means getting past the first ${DEEP_SCREENS} screens, mea
               Include buyers
             </label>
           </div>
+          <ClickIdFilter checked={clickIdOnly} />
           <button
             type="submit"
             class="inline-flex items-center justify-center font-medium rounded-[7px] h-8 px-4 text-[13px] bg-ds-ink border border-ds-ink text-ds-card hover:bg-[#1F2937]"
@@ -193,7 +184,7 @@ const FOOTNOTE = `Deep means getting past the first ${DEEP_SCREENS} screens, mea
         </div>
         <div class="text-right">
           <div class="text-[12.5px] text-ds-muted">Showing</div>
-          <div class="text-[14px] font-semibold text-ds-ink mt-0.5">{timeWindow.label}</div>
+          <div class="text-[14px] font-semibold text-ds-ink mt-0.5">{domainScope && `${domainScope.host} · `}{clickIdOnly && 'Click ID & non-DC only · '}{timeWindow.label}</div>
         </div>
       </form>
     </div>
@@ -306,22 +297,6 @@ const FOOTNOTE = `Deep means getting past the first ${DEEP_SCREENS} screens, mea
     </div>
   </div>
 
-  <script>
-    document.querySelectorAll('.if-preset').forEach((el) => {
-      el.addEventListener('click', () => {
-        const btn = el as HTMLElement;
-        const form = btn.closest('form') as HTMLFormElement | null;
-        if (!form) return;
-        const start = form.querySelector('#if-start') as HTMLInputElement | null;
-        const end = form.querySelector('#if-end') as HTMLInputElement | null;
-        const range = form.querySelector('#if-range') as HTMLInputElement | null;
-        if (start) start.value = '';
-        if (end) end.value = '';
-        if (range) range.value = btn.dataset.range || '';
-        form.submit();
-      });
-    });
-  </script>
 
   <script is:inline>
     document.querySelectorAll('[data-interest-row]').forEach(function (row) {

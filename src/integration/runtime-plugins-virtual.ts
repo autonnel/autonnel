@@ -8,9 +8,20 @@ const PASSTHROUGH = 'export const onRequest = (_context, next) => next();\n';
 // Imported as a middleware (request path) and by cf-worker (scheduled path). Without a plugins
 // module it must not register anything: a consumer that registers plugins itself (autonnel-saas)
 // would have its registry wiped by an empty registration.
-export function generateRuntimePluginsModuleSource(registerPluginsPath: string, pluginsModulePath?: string): string {
-  if (!pluginsModulePath) return PASSTHROUGH;
+export type BuiltinAssets = { modulePath: string; paths: string[] };
+
+function builtinAssetsSource(assets?: BuiltinAssets): string[] {
+  if (!assets) return [];
   return [
+    `import { setBuiltinAssetPaths } from ${JSON.stringify(assets.modulePath)};`,
+    `setBuiltinAssetPaths(${JSON.stringify(assets.paths)});`,
+  ];
+}
+
+export function generateRuntimePluginsModuleSource(registerPluginsPath: string, pluginsModulePath?: string, builtinAssets?: BuiltinAssets): string {
+  if (!pluginsModulePath) return [...builtinAssetsSource(builtinAssets), PASSTHROUGH].join('\n');
+  return [
+    ...builtinAssetsSource(builtinAssets),
     `import { registerPlugins } from ${JSON.stringify(registerPluginsPath)};`,
     `import * as pluginsModule from ${JSON.stringify(pluginsModulePath)};`,
     `if (typeof pluginsModule.createPlugins !== 'function') {`,
@@ -25,14 +36,14 @@ export function generateRuntimePluginsModuleSource(registerPluginsPath: string, 
 
 export const RUNTIME_PLUGINS_MODULE_ID = VIRTUAL_ID;
 
-export function runtimePluginsVitePlugin(registerPluginsPath: string, pluginsModulePath?: string) {
+export function runtimePluginsVitePlugin(registerPluginsPath: string, pluginsModulePath?: string, builtinAssets?: BuiltinAssets) {
   return {
     name: 'autonnel:runtime-plugins',
     resolveId(id: string) {
       return id === VIRTUAL_ID ? RESOLVED_ID : null;
     },
     load(id: string) {
-      return id === RESOLVED_ID ? generateRuntimePluginsModuleSource(registerPluginsPath, pluginsModulePath) : null;
+      return id === RESOLVED_ID ? generateRuntimePluginsModuleSource(registerPluginsPath, pluginsModulePath, builtinAssets) : null;
     },
   };
 }

@@ -1,3 +1,4 @@
+import { withConfigAuditGroup } from '@/lib/config/config-audit';
 import { defineRoute, ApiError } from '@/lib/api/define-route';
 import {
   ConfigKeys,
@@ -27,7 +28,7 @@ export const GET = defineRoute('GET /api/settings/ai-conversion-analysis', { fea
   };
 });
 
-export const PUT = defineRoute('PUT /api/settings/ai-conversion-analysis', { feature: 'SETTINGS_AI_CONVERSION_ANALYSIS' }, async ({ input }) => {
+export const PUT = defineRoute('PUT /api/settings/ai-conversion-analysis', { feature: 'SETTINGS_AI_CONVERSION_ANALYSIS' }, async ({ input }) => withConfigAuditGroup('AI conversion analysis', async () => {
   const body = input ?? {};
   const ops: Array<Promise<unknown>> = [];
 
@@ -52,12 +53,12 @@ export const PUT = defineRoute('PUT /api/settings/ai-conversion-analysis', { fea
 
   await Promise.all(ops);
   return { ok: true } as const;
-});
+}));
 
-export const DELETE = defineRoute('DELETE /api/settings/ai-conversion-analysis', { feature: 'SETTINGS_AI_CONVERSION_ANALYSIS' }, async () => {
+export const DELETE = defineRoute('DELETE /api/settings/ai-conversion-analysis', { feature: 'SETTINGS_AI_CONVERSION_ANALYSIS' }, async () => withConfigAuditGroup('AI conversion analysis', async () => {
   await Promise.all([
     deleteConfig(ConfigKeys.NOTIFICATIONS_CONVERSION_ANALYSIS_PROMPT.key),
     deleteConfig(ConfigKeys.NOTIFICATIONS_CONVERSION_ANALYSIS_FREQUENCY_MINUTES.key),
   ]);
   return { success: true } as const;
-});
+}));

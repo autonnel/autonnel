@@ -7,7 +7,7 @@ const log = createLogger("Cron:sweep");
 const lockTtlByName = new Map(CRON_JOBS.map((j) => [j.name, j.lockTtlSeconds]));
 const intervalByName = new Map(CRON_JOBS.map((j) => [j.name, j.intervalMs]));
 
-function lockKey(name: string): string {
+export function cronLockKey(name: string): string {
   return `cron:lock:${name}`;
 }
 
@@ -53,7 +53,7 @@ export async function runSweep<T>(
 
   let locked = false;
   if (ttl) {
-    locked = await cache.acquireLock(lockKey(name), ttl);
+    locked = await cache.acquireLock(cronLockKey(name), ttl);
     if (!locked) {
       log.info("cron sweep skipped (locked by concurrent tick)", { sweep: name });
       return undefined;
@@ -76,7 +76,7 @@ export async function runSweep<T>(
     log.error("cron sweep failed", { sweep: name, error: err });
     return undefined;
   } finally {
-    if (locked) await cache.releaseLock(lockKey(name));
+    if (locked) await cache.releaseLock(cronLockKey(name));
   }
 }
 

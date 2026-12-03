@@ -11,16 +11,10 @@ import {
   setCache,
   getCache,
   buildPageCacheKeyById,
-  buildPageCacheKeyBySlug,
   buildFunnelCacheKey,
   buildDomainCacheKey,
   buildTrackingParamsCacheKey,
-  setRedirectInCache,
-  getRedirectFromCache,
-  invalidateRedirectCache,
-  setPageInCache,
   getPageFromCacheById,
-  getPageFromCacheBySlug,
   invalidatePageCache,
   setFunnelInCache,
   getFunnelFromCache,
@@ -40,7 +34,6 @@ beforeEach(() => {
 describe('cache module — key builders', () => {
   it('buildPageCacheKey* derives ID and slug keys per tenant', () => {
     expect(buildPageCacheKeyById('t1', 'p1')).toBe('page:t1:id:p1');
-    expect(buildPageCacheKeyBySlug('t1', '/x')).toBe('page:t1:slug:/x');
   });
 
   it('builds funnel / domain / tracking keys', () => {
@@ -51,14 +44,7 @@ describe('cache module — key builders', () => {
 });
 
 describe('cache module — typed helpers', () => {
-  it('redirect cache set/get/invalidate', async () => {
-    await setRedirectInCache('go', { funnelId: 'f', pageId: 'p' } as any);
-    expect(await getRedirectFromCache('go')).toBeTruthy();
-    await invalidateRedirectCache('go');
-    expect(await getRedirectFromCache('go')).toBeNull();
-  });
-
-  it('page cache stores by both id and slug', async () => {
+  it('invalidatePageCache drops the id key', async () => {
     const data = {
       id: 'p1',
       tenantId: 't1',
@@ -71,10 +57,9 @@ describe('cache module — typed helpers', () => {
       settings: {},
       meta: {},
     };
-    await setPageInCache(data);
+    await getCache().set(buildPageCacheKeyById('t1', 'p1'), data);
     expect(await getPageFromCacheById('t1', 'p1')).toEqual(data);
-    expect(await getPageFromCacheBySlug('t1', '/x')).toEqual(data);
-    await invalidatePageCache('t1', 'p1', '/x');
+    await invalidatePageCache('t1', 'p1');
     expect(await getPageFromCacheById('t1', 'p1')).toBeNull();
   });
 

@@ -1,4 +1,12 @@
 import { describe, it, expect, vi } from "vitest";
+const access = vi.hoisted(() => ({
+  current: { mcpEnabled: true, restEnabled: true, instructions: "", toolNotes: {} as Record<string, string> },
+}));
+vi.mock("@/lib/agent-access/config", async (orig) => ({
+  ...(await orig<typeof import("@/lib/agent-access/config")>()),
+  getAgentAccess: async () => access.current,
+}));
+
 
 const state = vi.hoisted(() => ({ authScope: [] as string[], writeAccess: true }));
 
@@ -93,26 +101,58 @@ async function readJson(res: Response) {
 }
 
 describe("tool catalog", () => {
-  it("registers exactly the 20 documented tools", () => {
+  it("registers exactly the documented tools", () => {
     expect(allToolDefinitions().map((t) => t.name).sort()).toEqual(
       [
+        "add_domain",
         "add_funnel_page",
         "create_funnel",
         "create_page",
         "deliver_order",
+        "delete_domain_file",
         "delete_funnel",
+        "delete_template",
+        "get_ad_spend",
+        "get_domain_file",
+        "get_domain_settings",
         "get_funnel",
         "get_page",
+        "get_page_links",
+        "get_payment_health",
+        "get_postback_health",
         "get_stats",
+        "get_system_health",
         "get_template",
+        "list_audit_log",
+        "list_dispatches",
+        "list_domain_files",
+        "list_domains",
         "list_funnels",
+        "list_live_links",
+        "list_live_pages",
+        "list_not_found_hits",
         "list_orders",
         "list_pages",
         "list_products",
         "list_templates",
+        "probe_url",
+        "put_domain_file",
+        "query_metric",
+        "remove_domain",
         "remove_funnel_page",
+        "render_page",
         "replace_funnel_page",
+        "save_page_as_template",
+        "send_domain_test_email",
+        "set_domain_email_provider",
+        "set_domain_payment_account",
+        "set_domain_storage",
         "set_funnel_step_slug",
+        "set_order_tags",
+        "sync_ad_objects",
+        "sync_ad_spend",
+        "sync_orders",
+        "update_domain",
         "update_funnel",
         "update_page",
         "upload_media",
@@ -177,7 +217,7 @@ describe("POST /api/mcp tools/list and tools/call over the wire", () => {
     expect(listRes.status).toBe(200);
     const listBody = await readJson(listRes);
     const names = (listBody.result.tools as { name: string }[]).map((t) => t.name).sort();
-    expect(names).toEqual(["deliver_order", "list_orders"].sort());
+    expect(names).toEqual(["deliver_order", "get_payment_health", "list_orders", "set_order_tags", "sync_orders"].sort());
   });
 
   it("calls list_orders and returns the JSON payload in result.content[0].text", async () => {
@@ -247,5 +287,30 @@ describe("POST /api/mcp tools/list and tools/call over the wire", () => {
     expect(callBody.error).toBeDefined();
     expect(typeof callBody.error.code).toBe("number");
     expect(callBody.error.message).toEqual(expect.stringContaining("does_not_exist"));
+  });
+});
+
+describe("operator instructions over MCP", () => {
+  it("sends the general instructions on initialize and appends a tool note in tools/list", async () => {
+    state.authScope = ["ORDERS"];
+    access.current = { mcpEnabled: true, restEnabled: true, instructions: "House rules", toolNotes: { list_orders: "Note" } };
+    try {
+      const init = await readJson((await POST(rpc(INIT))) as Response);
+      expect(init.result.instructions).toBe("House rules");
+      const list = await readJson(
+        (await POST(rpc({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }))) as Response,
+      );
+      const tools = list.result.tools as { name: string; description: string }[];
+      expect(tools.find((t) => t.name === "list_orders")!.description).toMatch(/\n\nOperator instructions: Note$/);
+      expect(tools.find((t) => t.name === "sync_orders")!.description).not.toContain("Operator instructions");
+    } finally {
+      access.current = { mcpEnabled: true, restEnabled: true, instructions: "", toolNotes: {} };
+    }
+  });
+
+  it("omits instructions on initialize when none are set", async () => {
+    state.authScope = ["ORDERS"];
+    const init = await readJson((await POST(rpc(INIT))) as Response);
+    expect(init.result.instructions).toBeUndefined();
   });
 });

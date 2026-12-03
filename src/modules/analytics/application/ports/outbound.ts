@@ -9,6 +9,8 @@ export interface ActivityEventRow {
   referrer: string | null;
   metadata: Record<string, unknown> | null;
   occurredAt: Date;
+  country: string | null;
+  asn: number | null;
 }
 
 export interface ActivityEventStorePort {

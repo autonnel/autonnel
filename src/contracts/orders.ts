@@ -8,6 +8,7 @@ export interface OrderListItemDto {
   customerEmail: string;
   customerName: string | null;
   trackingNumber: string | null;
+  storefrontHost: string | null;
   createdAt: string;
 }
 
@@ -44,7 +45,13 @@ export interface OrderEmailDto {
   status: string;
   attemptCount: number;
   lastError: string | null;
+  senderHost: string | null;
   createdAt: string;
+}
+
+export interface OrderEmailBodyDto extends OrderEmailDto {
+  html: string | null;
+  text: string | null;
 }
 
 export interface OrderVisitDto {
@@ -69,7 +76,8 @@ export interface OrderDetailDto {
   trackingUrl: string | null;
   backendOrderRef: string | null;
   note: string | null;
-  attribution: { firstSeenUrl?: string; sessionId?: string; visitorId?: string } | null;
+  attribution: { firstSeenUrl?: string; sessionId?: string; visitorId?: string; storefrontHost?: string } | null;
+  storefrontHost: string | null;
   refunds: OrderRefundDto[];
   refundedMinor: number;
   createdAt: string;
@@ -111,6 +119,18 @@ export interface OrdersContracts {
   "GET /api/order": { input: null; output: OrderListDto };
   "GET /api/order/:orderId": { input: null; output: OrderDetailBundleDto };
 
+  "GET /api/order/tags": { input: null; output: { tags: string[] } };
+  "PUT /api/order/:orderId/tags": {
+    input: { tags: string[] };
+    output: { tags: string[] };
+  };
+  "POST /api/order/tags/bulk": {
+    input: { orderIds: string[]; add?: string[]; remove?: string[] };
+    output: {
+      updated: string[];
+      skipped: Array<{ id: string; reason: "TOO_MANY_TAGS" | "NOT_FOUND" }>;
+    };
+  };
   "PUT /api/order/:orderId/note": {
     input: { note: string | null };
     output: { note: string | null };
@@ -153,6 +173,8 @@ export interface OrdersContracts {
     input: null;
     output: { emails: OrderEmailDto[]; total: number; page: number; limit: number; totalPages: number };
   };
+
+  "GET /api/order/emails/:id": { input: null; output: OrderEmailBodyDto };
 
   "GET /api/transaction": { input: null; output: TransactionListDto };
   "GET /api/transaction/:id": { input: null; output: TransactionDto };

@@ -1,4 +1,5 @@
 import { getTenantPrisma } from '@/modules/platform/infra/prisma-tenant-extension';
+import { revenueByCurrency, type CurrencyAmount } from './currency-totals';
 import { DB_TO_FUNNEL_PAGE_TYPE } from '@/components/funnel/types';
 import {
   aggregateMethodStats,
@@ -22,6 +23,7 @@ import {
   queryVisitorSourceRows,
   queryAttributedOrders,
   queryMethodChargesByVisitor,
+  queryOrderRows,
 } from './funnel-stats-queries';
 import { customEventNameOf } from '@/lib/analytics/custom-event-name';
 import { createLogger } from '@/lib/logger';
@@ -37,9 +39,9 @@ function safe<T>(p: Promise<T>, fallback: T): Promise<T> {
 }
 
 function bucketSeries(
-  orders: Array<{ createdAt: Date; capturedTotal: number }>,
+  orders: Array<{ createdAt: Date }>,
   window: AnalyticsWindow,
-  valueOf: (o: { createdAt: Date; capturedTotal: number }) => number,
+  valueOf: () => number,
 ): number[] {
   const buckets = new Array<number>(window.bucketCount).fill(0);
   const startMs = window.start.getTime();
@@ -47,7 +49,7 @@ function bucketSeries(
     const offset = o.createdAt.getTime() - startMs;
     if (offset < 0) continue;
     const idx = Math.floor(offset / window.bucketMs);
-    if (idx >= 0 && idx < window.bucketCount) buckets[idx] += valueOf(o);
+    if (idx >= 0 && idx < window.bucketCount) buckets[idx] += valueOf();
   }
   return buckets;
 }
@@ -88,6 +90,9 @@ export interface AnalyticsKpiSparks extends AnalyticsKpi {
   visitsSparkline: number[];
   ordersSparkline: number[];
   revenueSparkline: number[];
+  // revenue24h / revenuePrev24h / revenueSparkline are in this currency only; null with no orders.
+  revenueCurrency: string | null;
+  revenueOtherCurrencies: CurrencyAmount[];
 }
 
 interface OrderKpiRow {
@@ -97,46 +102,37 @@ interface OrderKpiRow {
   currencyCode: string;
 }
 
-async function loadRecentOrders(start: Date, end: Date): Promise<OrderKpiRow[]> {
-  const db = getTenantPrisma();
-  return safe(
-    db.order.findMany({
-      where: { createdAt: { gte: start, lt: end } },
-      select: { createdAt: true, status: true, capturedTotal: true, currencyCode: true },
-    }) as Promise<OrderKpiRow[]>,
-    [],
-  );
-}
-
 export async function loadAnalyticsKpi(opts: {
   funnelId?: string | null;
   window: AnalyticsWindow;
   visitorIds?: string[] | null;
+  host?: string | null;
+  clickIdOnly?: boolean;
 }): Promise<AnalyticsKpiSparks> {
   const funnelId = opts.funnelId ?? null;
   const visitorIds = opts.visitorIds ?? null;
+  const host = opts.host ?? null;
+  const clickIdOnly = opts.clickIdOnly ?? false;
   const { window } = opts;
 
   // No funnel selected -> count all site visits so the Visits/Conversion KPIs pair with total orders.
   const allTraffic = !funnelId;
 
-  const orders: Array<{ createdAt: Date; status: string; capturedTotal: number }> = funnelId || visitorIds
-    ? (await safe(
-        queryAttributedOrders(funnelId, window.prevStart, window.end, { visitorIds, allTraffic }),
+  const orders: OrderKpiRow[] = funnelId || visitorIds || clickIdOnly
+    ? await safe(
+        queryAttributedOrders(funnelId, window.prevStart, window.end, { visitorIds, allTraffic, host, clickIdOnly }),
         [],
-      )).map((o) => ({
-        createdAt: o.createdAt,
-        status: o.status,
-        capturedTotal: o.capturedTotal,
-      }))
-    : await loadRecentOrders(window.prevStart, window.end);
+      )
+    : await safe(queryOrderRows({ since: window.prevStart, until: window.end, host }), []);
 
   const bucketSeconds = window.bucketMs / 1000;
   const [visits24h, visitsPrev24h, visitsSparkline] = await Promise.all([
-    safe(queryVisitorCount(funnelId, window.start, window.end, allTraffic, visitorIds), 0),
-    safe(queryVisitorCount(funnelId, window.prevStart, window.prevEnd, allTraffic, visitorIds), 0),
+    safe(queryVisitorCount(funnelId, window.start, window.end, allTraffic, visitorIds, host, clickIdOnly), 0),
+    safe(queryVisitorCount(funnelId, window.prevStart, window.prevEnd, allTraffic, visitorIds, host, clickIdOnly), 0),
     safe(
-      queryVisitorBuckets(funnelId, window.start, window.bucketCount, bucketSeconds, allTraffic, visitorIds),
+      queryVisitorBuckets(
+        funnelId, window.start, window.bucketCount, bucketSeconds, allTraffic, visitorIds, host, clickIdOnly,
+      ),
       new Array<number>(window.bucketCount).fill(0),
     ),
   ]);
@@ -153,17 +149,29 @@ export async function loadAnalyticsKpi(opts: {
   });
 
   const ordersSparkline = bucketSeries(orders, window, () => 1);
-  const revenueSparkline = bucketSeries(orders, window, (o) => o.capturedTotal / 100);
+  const revenue = revenueByCurrency({
+    orders: orders.map((o) => ({ currency: o.currencyCode, amountMinor: o.capturedTotal, createdAt: o.createdAt })),
+    start: window.start,
+    end: window.end,
+    prevStart: window.prevStart,
+    prevEnd: window.prevEnd,
+    bucketCount: window.bucketCount,
+    bucketMs: window.bucketMs,
+  });
 
   return {
     ...base,
+    revenue24h: revenue.current,
+    revenuePrev24h: revenue.previous,
+    revenueCurrency: revenue.currency,
+    revenueOtherCurrencies: revenue.others,
     visits24h,
     visitsPrev24h,
     conversionRate24h: conversionRate(base.orders24h, visits24h),
     conversionRatePrev24h: conversionRate(base.ordersPrev24h, visitsPrev24h),
     visitsSparkline,
     ordersSparkline,
-    revenueSparkline,
+    revenueSparkline: revenue.sparkline,
   };
 }
 
@@ -171,10 +179,17 @@ export async function loadFunnelSteps(opts: {
   funnelId?: string | null;
   window: AnalyticsWindow;
   visitorIds?: string[] | null;
+  host?: string | null;
+  clickIdOnly?: boolean;
 }): Promise<FunnelStepRow[]> {
   const { window } = opts;
+  const host = opts.host ?? null;
+  const clickIdOnly = opts.clickIdOnly ?? false;
   const [counts, customRows] = await Promise.all([
-    safe(queryStepVisitorCounts(opts.funnelId ?? null, window.start, window.end, opts.visitorIds ?? null), []),
+    safe(
+      queryStepVisitorCounts(opts.funnelId ?? null, window.start, window.end, opts.visitorIds ?? null, host, clickIdOnly),
+      [],
+    ),
     safe(
       queryCustomEventCountsByStep(
         opts.funnelId ?? null,
@@ -182,6 +197,8 @@ export async function loadFunnelSteps(opts: {
         window.end,
         opts.visitorIds ?? null,
         RENDERABLE_STEP_DB_TYPES,
+        host,
+        clickIdOnly,
       ),
       [],
     ),
@@ -207,13 +224,17 @@ export async function loadMethodStats(opts: {
   funnelId?: string | null;
   window: AnalyticsWindow;
   visitorIds?: string[] | null;
+  host?: string | null;
+  clickIdOnly?: boolean;
 }): Promise<MethodStatsRow[]> {
   const { window } = opts;
   const visitorIds = opts.visitorIds ?? null;
+  const host = opts.host ?? null;
+  const clickIdOnly = opts.clickIdOnly ?? false;
   const db = getTenantPrisma();
 
-  const charges = visitorIds
-    ? await safe(queryMethodChargesByVisitor(window.start, window.end, visitorIds), [])
+  const charges = visitorIds || host || clickIdOnly
+    ? await safe(queryMethodChargesByVisitor(window.start, window.end, visitorIds, host, clickIdOnly), [])
     : await safe(
         db.transaction.findMany({
           where: { type: 'CHARGE', createdAt: { gte: window.start, lt: window.end } },
@@ -234,13 +255,17 @@ export async function loadMethodStats(opts: {
 export async function loadTrafficSources(opts: {
   funnelId?: string | null;
   window: AnalyticsWindow;
+  host?: string | null;
+  clickIdOnly?: boolean;
 }): Promise<TrafficSourceRow[]> {
   const funnelId = opts.funnelId ?? null;
+  const host = opts.host ?? null;
+  const clickIdOnly = opts.clickIdOnly ?? false;
   const { window } = opts;
 
   const [sourceRows, orders] = await Promise.all([
-    safe(queryVisitorSourceRows(funnelId, window.start, window.end), []),
-    safe(queryAttributedOrders(funnelId, window.start, window.end), []),
+    safe(queryVisitorSourceRows(funnelId, window.start, window.end, false, host, clickIdOnly), []),
+    safe(queryAttributedOrders(funnelId, window.start, window.end, { host, clickIdOnly }), []),
   ]);
 
   // sourceRows are ordered occurredAt ASC, so the first row per visitor is their entry source.
@@ -254,6 +279,7 @@ export async function loadTrafficSources(opts: {
   const orderInputs = orders.map((o) => ({
     trafficSource: o.visitorId ? sourceByVisitor.get(o.visitorId) ?? 'UNKNOWN' : 'UNKNOWN',
     totalUSD: o.capturedTotal / 100,
+    currency: o.currencyCode,
     status: o.status,
   }));
 
@@ -269,10 +295,12 @@ export async function loadSourceVisitorIds(opts: {
   source: string;
   start: Date;
   end: Date;
+  host?: string | null;
+  clickIdOnly?: boolean;
 }): Promise<string[]> {
   const funnelId = opts.funnelId ?? null;
   const rows = await safe(
-    queryVisitorSourceRows(funnelId, opts.start, opts.end, !funnelId),
+    queryVisitorSourceRows(funnelId, opts.start, opts.end, !funnelId, opts.host ?? null, opts.clickIdOnly ?? false),
     [],
   );
 
@@ -297,7 +325,11 @@ export interface FunnelOption {
   name: string;
 }
 
-export async function loadFunnelOptions(): Promise<FunnelOption[]> {
+// funnelIds narrows the list to one domain's funnels; the selected funnel stays listed so the
+// form never silently drops a filter that is still applied.
+export async function loadFunnelOptions(
+  scope: { funnelIds: string[]; keep?: string | null } | null = null,
+): Promise<FunnelOption[]> {
   const db = getTenantPrisma();
   const rows = await safe(
     db.funnel.findMany({
@@ -306,5 +338,7 @@ export async function loadFunnelOptions(): Promise<FunnelOption[]> {
     }) as Promise<Array<{ id: string; name: string }>>,
     [],
   );
-  return rows;
+  if (!scope) return rows;
+  const allowed = new Set(scope.funnelIds);
+  return rows.filter((f) => allowed.has(f.id) || f.id === scope.keep);
 }

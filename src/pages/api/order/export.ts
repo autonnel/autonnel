@@ -3,22 +3,11 @@ import { requireFeature, ForbiddenError } from "@/modules/identity/application/p
 import { toFeatureKey } from "@/modules/identity/domain/feature-key";
 import { makeOrderDashboardQuery } from "@/composition/order-fulfillment-deps";
 import { csvCell } from "@/lib/utils/csv";
-import type {
-  OrderListFilters,
-  OrderStatusKey,
-} from "@/modules/order-fulfillment/application/order-dashboard-read-model";
+import { parseOrderListFilters } from "@/lib/dashboard/orders-helpers";
 
 const ORDERS = toFeatureKey("ORDERS");
-const STATUSES: OrderStatusKey[] = [
-  "PENDING",
-  "PAID",
-  "SHIPPED",
-  "DELIVERED",
-  "PARTIALLY_REFUNDED",
-  "REFUNDED",
-];
-const BOM = "﻿";
-const HEADERS = ["Created At", "Order #", "Status", "Customer", "Amount", "Currency", "Tracking #"];
+const BOM = "\uFEFF";
+const HEADERS = ["Created At", "Order #", "Status", "Customer", "Amount", "Currency", "Tracking #", "Domain", "Tags"];
 
 export const GET: APIRoute = async ({ url, locals }) => {
   try {
@@ -32,16 +21,7 @@ export const GET: APIRoute = async ({ url, locals }) => {
     throw err;
   }
 
-  const sp = url.searchParams;
-  const filters: OrderListFilters = {};
-  const status = sp.getAll("status").filter((s): s is OrderStatusKey => STATUSES.includes(s as OrderStatusKey));
-  if (status.length > 0) filters.status = status;
-  const search = sp.get("search") ?? sp.get("q");
-  if (search) filters.search = search;
-  const from = sp.get("from") ?? sp.get("dateFrom");
-  if (from) filters.dateFrom = from;
-  const to = sp.get("to") ?? sp.get("dateTo");
-  if (to) filters.dateTo = to;
+  const filters = parseOrderListFilters(url.searchParams);
 
   const items = await makeOrderDashboardQuery(locals).forExport(filters);
   const rows = items.map((o) =>
@@ -53,6 +33,8 @@ export const GET: APIRoute = async ({ url, locals }) => {
       (o.capturedTotalMinor / 100).toFixed(2),
       o.currencyCode,
       o.trackingNumber ?? "",
+      o.storefrontHost ?? "",
+      (o.tags ?? []).join(", "),
     ].map(csvCell).join(","),
   );
   const csv = BOM + [HEADERS.join(","), ...rows].join("\n");

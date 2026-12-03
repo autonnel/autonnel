@@ -92,6 +92,20 @@ describe('CompleteAdConnectionService.completeFromGrant', () => {
     expect(published[0].type).toBe('AdAccountConnected');
   });
 
+  it('stores the discovered account name, and keeps an existing name on re-authorization', async () => {
+    const accounts: DiscoveredAdAccount[] = [{ externalAccountId: 'act_1', name: 'Brand US', currency: null, timezone: null }];
+    const { svc, saved } = setup(accounts);
+
+    await svc.completeFromGrant({ platform: 'META', grant });
+    const conn = [...saved.values()][0];
+    expect(conn.displayName).toBe('Brand US');
+
+    conn.rename('Renamed locally');
+    accounts[0] = { ...accounts[0], name: 'Brand US (new)' };
+    await svc.completeFromGrant({ platform: 'META', grant });
+    expect([...saved.values()][0].displayName).toBe('Renamed locally');
+  });
+
   it('persists reporting currency/timezone only when discovery returned them', async () => {
     const { savedMeta } = await (async () => {
       const s = setup([

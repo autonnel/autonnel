@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { OAuthStateError } from '@/lib/auth/oauth-state';
 import { NoAdAccountsDiscoveredError } from '@/modules/acquisition-ads/domain/errors';
@@ -23,19 +24,19 @@ vi.mock('@/composition/trigger-ad-insights-backfill', () => ({
 import { ForbiddenError } from '@/modules/identity/published/principal';
 import { GET } from './callback';
 
-function ctx(platform: string, query: Record<string, string>): any {
+function ctx(platform: string, query: Record<string, string>, cookie?: string): any {
   const url = new URL(`https://x.test/api/ads/oauth/${platform}/callback`);
   for (const [k, v] of Object.entries(query)) url.searchParams.set(k, v);
   return {
     params: { platform },
-    request: new Request(url),
+    request: new Request(url, cookie ? { headers: { cookie } } : undefined),
     url,
     locals: {},
   };
 }
 
 beforeEach(() => {
-  h.requireFeature.mockClear();
+  h.requireFeature.mockReset();
   h.getPrincipal.mockClear();
   h.getPrincipal.mockReturnValue({ kind: 'user', userId: 'user-1', tenantId: 'tenant-1' });
   h.complete.mockClear();
@@ -44,6 +45,13 @@ beforeEach(() => {
 });
 
 describe('GET /api/ads/oauth/[platform]/callback', () => {
+  it('accepts a MARKETING-only principal (the Marketing page connect dialog)', async () => {
+    h.requireFeature.mockImplementation((key: string) => { if (key !== 'MARKETING') throw new ForbiddenError(key as never); });
+    const res = await GET(ctx('META', { code: 'c', state: 's' }));
+    expect(res.status).not.toBe(401);
+    expect(res.status).not.toBe(403);
+  });
+
   it('requires the SETTINGS_ADS feature', async () => {
     await GET(ctx('META', { code: 'c', state: 's' }));
     expect(h.requireFeature).toHaveBeenCalledWith('SETTINGS_ADS');
@@ -51,15 +59,15 @@ describe('GET /api/ads/oauth/[platform]/callback', () => {
 
   it('returns a clean 401, not a 500, for an unauthenticated request', async () => {
     h.getPrincipal.mockReturnValue(null);
-    h.requireFeature.mockImplementationOnce(() => { throw new ForbiddenError('SETTINGS_ADS' as never); });
+    h.requireFeature.mockImplementation((key: string) => { throw new ForbiddenError(key as never); });
     const res = await GET(ctx('META', { code: 'c', state: 's' }));
 
     expect(res.status).toBe(401);
     expect(h.makeAcquisitionAds).not.toHaveBeenCalled();
   });
 
-  it('returns a clean 403, not a 500, when the principal lacks the feature', async () => {
-    h.requireFeature.mockImplementationOnce(() => { throw new ForbiddenError('SETTINGS_ADS' as never); });
+  it('returns a clean 403, not a 500, when the principal has neither SETTINGS_ADS nor MARKETING', async () => {
+    h.requireFeature.mockImplementation((key: string) => { throw new ForbiddenError(key as never); });
     const res = await GET(ctx('META', { code: 'c', state: 's' }));
 
     expect(res.status).toBe(403);
@@ -83,6 +91,20 @@ describe('GET /api/ads/oauth/[platform]/callback', () => {
   it('redirects to /settings/ads?connected=<platform> on success', async () => {
     const res = await GET(ctx('META', { code: 'c', state: 's' }));
     expect(res.status).toBe(302);
+    expect(res.headers.get('location')).toBe('/settings/ads?connected=META');
+  });
+
+  it('returns to /marketing when the flow was started there, and clears the return cookie', async () => {
+    const res = await GET(ctx('META', { code: 'c', state: 's' }, 'a=1; autonnel_ads_oauth_return=marketing'));
+    expect(res.headers.get('location')).toBe('/marketing?connected=META');
+    expect(res.headers.get('set-cookie')).toMatch(/^autonnel_ads_oauth_return=;.*Max-Age=0/);
+
+    const failed = await GET(ctx('META', { code: 'c' }, 'autonnel_ads_oauth_return=marketing'));
+    expect(failed.headers.get('location')).toBe('/marketing?error=missing_code_or_state');
+  });
+
+  it('ignores an unknown return cookie value', async () => {
+    const res = await GET(ctx('META', { code: 'c', state: 's' }, 'autonnel_ads_oauth_return=//evil.example'));
     expect(res.headers.get('location')).toBe('/settings/ads?connected=META');
   });
 

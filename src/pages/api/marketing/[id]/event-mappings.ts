@@ -7,6 +7,7 @@ import {
   type InternalTrigger,
   type MappingRule,
 } from '@/modules/acquisition-ads/domain/mapping/event-mapping-profile';
+import { platformEventsFor } from '@/modules/acquisition-ads/domain/mapping/platform-events';
 
 interface UiMapping {
   internalEvent: string;
@@ -19,49 +20,6 @@ const INTERNAL_EVENT_DEFS: Record<InternalTrigger, { label: string; description:
   InitiatePayment: { label: 'Initiate Payment', description: 'Visitor started payment' },
   Purchase: { label: 'Purchase', description: 'Order completed' },
 };
-
-const PLATFORM_EVENTS: Record<'FACEBOOK' | 'TIKTOK', { id: string; label: string }[]> = {
-  FACEBOOK: [
-    { id: 'PageView', label: 'PageView' },
-    { id: 'ViewContent', label: 'ViewContent' },
-    { id: 'AddToCart', label: 'AddToCart' },
-    { id: 'InitiateCheckout', label: 'InitiateCheckout' },
-    { id: 'AddPaymentInfo', label: 'AddPaymentInfo' },
-    { id: 'Purchase', label: 'Purchase' },
-    { id: 'Lead', label: 'Lead' },
-    { id: 'CompleteRegistration', label: 'CompleteRegistration' },
-  ],
-  TIKTOK: [
-    { id: 'ViewContent', label: 'ViewContent' },
-    { id: 'AddToCart', label: 'AddToCart' },
-    { id: 'InitiateCheckout', label: 'InitiateCheckout' },
-    { id: 'AddPaymentInfo', label: 'AddPaymentInfo' },
-    { id: 'PlaceAnOrder', label: 'PlaceAnOrder' },
-    { id: 'CompletePayment', label: 'CompletePayment' },
-    { id: 'ClickButton', label: 'ClickButton' },
-  ],
-};
-
-const PLATFORM_DEFAULTS: Record<'FACEBOOK' | 'TIKTOK', UiMapping[]> = {
-  FACEBOOK: [
-    { internalEvent: 'PageView', platformEvent: 'PageView' },
-    { internalEvent: 'CheckoutView', platformEvent: 'InitiateCheckout' },
-    { internalEvent: 'InitiatePayment', platformEvent: 'AddPaymentInfo' },
-    { internalEvent: 'Purchase', platformEvent: 'Purchase' },
-  ],
-  TIKTOK: [
-    { internalEvent: 'PageView', platformEvent: 'ViewContent' },
-    { internalEvent: 'CheckoutView', platformEvent: 'InitiateCheckout' },
-    { internalEvent: 'InitiatePayment', platformEvent: 'AddPaymentInfo' },
-    { internalEvent: 'Purchase', platformEvent: 'CompletePayment' },
-  ],
-};
-
-function platformKey(platform: string): 'FACEBOOK' | 'TIKTOK' {
-  const p = platform.toUpperCase();
-  if (p === 'TIKTOK') return 'TIKTOK';
-  return 'FACEBOOK';
-}
 
 const TRIGGER_SET = new Set<string>(INTERNAL_TRIGGERS);
 
@@ -77,14 +35,16 @@ export const GET: APIRoute = async ({ params, locals }) => {
   if (!conn) {
     return new Response(JSON.stringify({ error: 'Not found' }), { status: 404, headers: { 'content-type': 'application/json' } });
   }
-  const key = platformKey(conn.platform);
+  const catalog = platformEventsFor(conn.platform);
+  const ownDestinations = new Set(conn.destinations.map((d) => d.id));
 
   const profile = await ads.mappingRepo.findActive();
-  const customMappings: UiMapping[] = profile
-    ? profile.rules
-        .filter((r) => r.enabled)
-        .map((r) => ({ internalEvent: r.trigger, platformEvent: r.platformEventName }))
-    : [];
+  const ownRules = (profile?.rules ?? []).filter((r) => ownDestinations.has(r.destinationId));
+  const customMappings: UiMapping[] = ownRules
+    .filter((r) => r.enabled)
+    .map((r) => ({ internalEvent: r.trigger, platformEvent: r.platformEventName }));
+  const toUi = (m: Partial<Record<InternalTrigger, string>>): UiMapping[] =>
+    INTERNAL_TRIGGERS.filter((t) => m[t]).map((t) => ({ internalEvent: t, platformEvent: m[t]! }));
 
   const internalEvents = INTERNAL_TRIGGERS.map((trigger) => ({
     id: trigger,
@@ -96,9 +56,11 @@ export const GET: APIRoute = async ({ params, locals }) => {
     supported: true,
     mappings: customMappings,
     customMappings,
-    defaults: PLATFORM_DEFAULTS[key],
+    configured: ownRules.length > 0,
+    defaults: toUi(catalog.defaults),
+    suggested: toUi(catalog.suggested),
     internalEvents,
-    platformEvents: PLATFORM_EVENTS[key],
+    platformEvents: catalog.events.map((id) => ({ id, label: id })),
   }), { status: 200, headers: { 'content-type': 'application/json' } });
 };
 
@@ -130,7 +92,7 @@ export const PUT: APIRoute = async ({ params, request, locals }) => {
     return new Response(JSON.stringify({ error: 'connection has no destination' }), { status: 400, headers: { 'content-type': 'application/json' } });
   }
 
-  const rules: MappingRule[] = body.mappings
+  const ownRules: MappingRule[] = body.mappings
     .filter((m) => TRIGGER_SET.has(m.internalEvent) && !!m.platformEvent)
     .map((m) => ({
       trigger: m.internalEvent as InternalTrigger,
@@ -138,6 +100,13 @@ export const PUT: APIRoute = async ({ params, request, locals }) => {
       destinationId: destination.id,
       enabled: true,
     }));
+  // The profile is shared by every connection: keep the other destinations' rules. An emptied list
+  // is stored as a disabled marker so "configured with nothing" stays distinct from "never
+  // configured" (which falls back to the Purchase default).
+  const marker: MappingRule = { trigger: 'Purchase', platformEventName: '', destinationId: destination.id, enabled: false };
+  const ownDestinations = new Set(conn.destinations.map((d) => d.id));
+  const others = ((await ads.mappingRepo.findActive())?.rules ?? []).filter((r) => !ownDestinations.has(r.destinationId));
+  const rules = [...others, ...(ownRules.length > 0 ? ownRules : [marker])];
 
   try {
     const result = await ads.configureMapping.configureMapping({ rules });

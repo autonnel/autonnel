@@ -131,6 +131,20 @@ export function tailwindCoreSource(): VitePlugin {
   };
 }
 
+// Plugin packages are linked from outside the Vite root, so their UI classes are never scanned.
+export function tailwindPluginSources(dirs: string[]): VitePlugin {
+  const globalCss = path.join(CORE_SRC_DIR, 'styles/global.css').replace(/\\/g, '/');
+  const directives = dirs.map((dir) => `@source "${dir.replace(/\\/g, '/')}";`).join('\n');
+  return {
+    name: 'autonnel:tailwind-plugin-sources',
+    enforce: 'pre',
+    transform(code: string, id: string) {
+      if (dirs.length === 0 || id.replace(/\\/g, '/').split('?')[0] !== globalCss) return null;
+      return { code: `${code}\n${directives}\n`, map: null };
+    },
+  };
+}
+
 export async function defineCloudflareBaseConfig(opts: CloudflareBaseOptions): Promise<AstroUserConfig> {
   const externals = [...new Set([...DEFAULT_NODE_ONLY_EXTERNALS, ...(opts.nodeOnlyExternals ?? [])])];
   const require = createRequire(path.join(toDir(opts.root), 'package.json'));

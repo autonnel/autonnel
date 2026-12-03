@@ -1,0 +1,21 @@
+---
+import DashboardLayout from '@/layouts/DashboardLayout.astro';
+import { checkAuth } from '@/lib/auth/middleware';
+import { loadAuditLogPage } from '@/lib/audit/page';
+import AuditLogPanel from '@/components/settings/AuditLogPanel';
+
+const auth = await checkAuth(Astro);
+const page = await loadAuditLogPage(auth, Astro.url.searchParams);
+if ('redirect' in page) {
+  return Astro.redirect(page.redirect);
+}
+---
+
+<DashboardLayout
+  title="Audit log"
+  activeNav="settings.audit-log"
+>
+  <div class="bg-ds-card border border-ds-line rounded-[10px] shadow-[0_1px_2px_rgba(17,24,39,.04)] px-6 py-5">
+    <AuditLogPanel client:load {...page.props} />
+  </div>
+</DashboardLayout>

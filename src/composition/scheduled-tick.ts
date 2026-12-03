@@ -1,5 +1,5 @@
 import { setRuntimeEnv } from "../lib/runtime/env";
-import { runWithTenant, getCurrentTenantId } from "../lib/tenant/context";
+import { runWithTenant, runCollectingAudit, getCurrentTenantId } from "../lib/tenant/context";
 import { DEFAULT_TENANT } from "../modules/shared-kernel";
 import { makePlatform } from "./make-platform";
 import { OutboxDrainService } from "../modules/platform/infra/outbox-event-publisher";
@@ -14,6 +14,7 @@ import { reconcilePendingHostedUpsells, runStripeMergedHandoffSweep } from "./ma
 import { runMessagingRetrySweep } from "./make-messaging";
 import { makeAcquisitionAds } from "./make-acquisition-ads";
 import { createAdsDepsForRequest } from "./make-ads-deps";
+import { runAdInsightsSweep } from "./run-ad-insights-sweep";
 import { registerRecallCron } from "../modules/recall/infra/cron/process-due-touches.cron";
 import { makeRecall } from "./make-recall";
 import { createRecallDepsForCron } from "./make-recall-deps";
@@ -23,6 +24,8 @@ import { registerAllJobHandlers } from "./register-job-handlers";
 import { makeEventDelivery } from "./make-event-delivery";
 import { runMaintenanceSweeps } from "./run-maintenance-sweeps";
 import { runConversionAnalysisSweep } from "./analytics/run-conversion-analysis";
+import { refreshAutoRates } from "../lib/currency/rates";
+import { getCurrencySettings } from "../lib/currency/settings";
 import { runSweep } from "../lib/cron/run-sweep";
 import { runPluginCrons } from "./plugin-runtime";
 
@@ -37,7 +40,8 @@ async function runCommerceSweeps(): Promise<void> {
 // `trigger` is the cron expression of the invocation (undefined for manual runs).
 export async function runScheduled(env: Record<string, unknown>, trigger?: string): Promise<void> {
   setRuntimeEnv(env);
-  await runWithTenant(DEFAULT_TENANT, async () => {
+  const tickStartedAt = Date.now();
+  await runWithTenant(DEFAULT_TENANT, () => runCollectingAudit({ kind: "cron" }, async () => {
     registerAllJobHandlers();
     const { pollPendingJobs, eventPublisher } = makePlatform();
     void eventPublisher;
@@ -81,8 +85,14 @@ export async function runScheduled(env: Record<string, unknown>, trigger?: strin
     // only other driver, and it depends on the operator wiring one up themselves.
     await runSweep("ads.insights", async () => {
       const ads = await makeAcquisitionAds(await createAdsDepsForRequest());
-      const swept = await ads.syncInsights.syncAll();
+      const swept = await runAdInsightsSweep(ads);
       if (swept.connections) log.info("ads.insights swept", { ...swept });
+    });
+
+    await runSweep("currency.rates", async () => {
+      if ((await getCurrencySettings()).mode !== "auto") return;
+      const { written } = await refreshAutoRates();
+      if (written) log.info("currency.rates refreshed", { written });
     });
 
     const drained = await runSweep("outbox.drain", () =>
@@ -115,14 +125,24 @@ export async function runScheduled(env: Record<string, unknown>, trigger?: strin
 
     // Async video generation rides on the generic jobs.poll sweep above (Job.defer re-queues each poll).
 
-    const pluginCronsRan = await runPluginCrons(trigger);
-    if (pluginCronsRan) log.info("plugin crons swept", { ran: pluginCronsRan });
+    try {
+      const pluginCronsRan = await runPluginCrons(trigger);
+      if (pluginCronsRan) log.info("plugin crons swept", { ran: pluginCronsRan });
+    } catch (error) {
+      log.error("plugin crons failed", { error });
+    }
+
+    await runSweep("agent.watches", async () => {
+      const { runAgentWatchesTick } = await import("./run-agent-watches");
+      const swept = await runAgentWatchesTick({ startedAt: tickStartedAt });
+      if (swept.claimed || swept.markedDue || swept.reviewed || swept.suggested || swept.memoryPasses) log.info("agent.watches swept", swept);
+    });
 
     await runSweep("maintenance.jobs", async () => {
       const swept = await runMaintenanceSweeps();
-      if (swept.jobs || swept.dispatch || swept.engagement) log.info("maintenance cleanup swept", swept);
+      if (swept.jobs || swept.dispatch || swept.engagement || swept.watchRuns || swept.watchKeys || swept.auditLog) log.info("maintenance cleanup swept", swept);
     });
 
     log.info("scheduled tick complete", { jobsRan: ran ?? 0, outboxDrained: drained ?? 0 });
-  });
+  }));
 }

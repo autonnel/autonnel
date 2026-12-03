@@ -56,12 +56,20 @@ export class PrismaOrderRepository implements OrderRepositoryPort {
   // write that itself carries a refund state may touch it. updateMany's WHERE is the atomic guard.
   async save(order: Order): Promise<void> {
     const row = toPrisma(order, getCurrentTenantId());
-    const { id, tenantId: _tenantId, ...rest } = row;
+    // backendOrderNumber is owned by recordBackendOrderNumber; a stale aggregate must not clear it.
+    const { id, tenantId: _tenantId, backendOrderNumber: _backendOrderNumber, ...rest } = row;
     const guard = isRefundState(order.state) ? { id } : { id, status: { notIn: REFUND_STATES } };
     // cast at the write seam: OrderRow.status is a plain string and refunds/attribution are unknown.
     const updated = await this.db.order.updateMany({ where: guard as never, data: { ...rest } as never });
     if (updated.count > 0) return;
     const existing = await this.db.order.findFirst({ where: { id }, select: { id: true } });
     if (!existing) await this.db.order.create({ data: { id, ...rest } as never });
+  }
+
+  async recordBackendOrderNumber(orderId: string, backendOrderNumber: string): Promise<void> {
+    await this.db.order.updateMany({
+      where: { id: orderId, tenantId: getCurrentTenantId(), backendOrderNumber: null },
+      data: { backendOrderNumber },
+    });
   }
 }

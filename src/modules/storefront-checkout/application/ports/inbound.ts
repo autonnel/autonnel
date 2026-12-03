@@ -8,7 +8,7 @@ export interface RenderStepResult {
 }
 
 export interface FunnelHttpPort {
-  renderStep(stepSlug: string, sessionCookie: string | null): Promise<RenderStepResult>;
+  renderStep(stepSlug: string, host: string, sessionCookie: string | null): Promise<RenderStepResult>;
 }
 
 export interface SubmitCheckoutResult {

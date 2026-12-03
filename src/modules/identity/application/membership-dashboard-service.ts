@@ -1,4 +1,5 @@
 import { LastOwnerGuard } from '../domain/services/last-owner-guard';
+import { recordAudit } from '@/lib/audit/record';
 import type { MembershipRepositoryPort, DomainEventPublisherPort } from './ports/outbound';
 
 export class MembershipDashboardService {
@@ -17,5 +18,6 @@ export class MembershipDashboardService {
     membership.suspend();
     await this.memberships.save(membership);
     await this.events.publish({ type: 'MembershipSuspended', payload: { userId: input.userId } });
+    recordAudit({ action: 'membership.suspended', entityType: 'user', entityId: input.userId, summary: 'Suspended a member' });
   }
 }

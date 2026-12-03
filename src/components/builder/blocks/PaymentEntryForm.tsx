@@ -6,10 +6,11 @@ import { PayPalButton } from './payment/PayPalButton';
 import { PayPalCardForm } from './payment/PayPalCardForm';
 import { StripeCardForm } from './payment/StripeCardForm';
 import { RedirectPayButton } from './payment/RedirectPayButton';
+import { PreviewCheckoutDisabled, isCheckoutPreview } from './payment/PreviewCheckoutDisabled';
 import { redirectProviders, type RedirectProviderOption } from './payment/checkout-buyer-form';
-import { SectionTitle, titleIconField } from '../SectionTitle';
+import { SectionTitle, titleCheckField } from '../SectionTitle';
 import { createTextField, scaledFontSize } from '../TextField';
-import { useTranslation } from '../LanguageContext';
+import { useLanguage, useTranslation } from '../LanguageContext';
 import type { PaymentMethodType } from './payment/types';
 
 export type { PaymentEntryFormProps } from './payment/types';
@@ -33,7 +34,7 @@ const METHOD_TRACKING_NAME: Record<string, string> = {
 
 export function PaymentEntryForm({
   sectionTitle = { text: 'Payment Information', color: '#1a1a1a', fontSize: 16 },
-  titleIcon = 'checkmark',
+  titleCheck = false,
   showPayPalOption = true,
   buttonText = 'Complete Order',
   buttonColor = '#3b82f6',
@@ -45,7 +46,9 @@ export function PaymentEntryForm({
   puck,
 }: RenderProps) {
   const t = useTranslation();
+  const lang = useLanguage();
   const isEditorMode = !!puck?.isEditing;
+  const isPreview = !isEditorMode && isCheckoutPreview();
 
   const [configLoading, setConfigLoading] = useState(true);
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethodType>('paypal');
@@ -80,7 +83,7 @@ export function PaymentEntryForm({
         cfg?.providers?.card?.publishableKey || cfg?.card?.publishableKey
       );
 
-      const redirectOptions = redirectProviders(cfg);
+      const redirectOptions = redirectProviders(cfg, lang);
 
       if (hasPayPal || hasPayPalCardFields || hasStripe || redirectOptions.length > 0) {
         const paymentFailed = new URLSearchParams(window.location.search).get('payment_error') === '1';
@@ -148,7 +151,7 @@ export function PaymentEntryForm({
       style={{ background: backgroundColor, borderRadius, padding }}
       className="autonnel-payment-form"
     >
-      <SectionTitle title={sectionTitle ?? ''} titleIcon={titleIcon} />
+      <SectionTitle title={sectionTitle ?? ''} check={titleCheck} />
 
       {configLoading && (
         <div style={{ padding: 32, textAlign: 'center' }}>
@@ -221,35 +224,41 @@ export function PaymentEntryForm({
             borderColor={borderColor}
           />
 
-          {paymentMethod === 'paypal' && (
-            <PayPalButton onProcessingChange={handleProcessingChange} />
-          )}
-          {paymentMethod === 'paypal-card' && (
-            <PayPalCardForm
-              borderColor={borderColor}
-              buttonColor={buttonColor}
-              buttonText={buttonText}
-              onProcessingChange={handleProcessingChange}
-            />
-          )}
-          {paymentMethod === 'card' && (
-            <StripeCardForm
-              borderColor={borderColor}
-              buttonColor={buttonColor}
-              buttonText={buttonText}
-              onProcessingChange={handleProcessingChange}
-            />
-          )}
+          {isPreview ? (
+            <PreviewCheckoutDisabled />
+          ) : (
+            <>
+              {paymentMethod === 'paypal' && (
+                <PayPalButton onProcessingChange={handleProcessingChange} />
+              )}
+              {paymentMethod === 'paypal-card' && (
+                <PayPalCardForm
+                  borderColor={borderColor}
+                  buttonColor={buttonColor}
+                  buttonText={buttonText}
+                  onProcessingChange={handleProcessingChange}
+                />
+              )}
+              {paymentMethod === 'card' && (
+                <StripeCardForm
+                  borderColor={borderColor}
+                  buttonColor={buttonColor}
+                  buttonText={buttonText}
+                  onProcessingChange={handleProcessingChange}
+                />
+              )}
 
-          {redirectOptions.filter((o) => o.method === paymentMethod).map((o) => (
-            <RedirectPayButton
-              key={o.method}
-              provider={o.provider}
-              buttonColor={buttonColor}
-              buttonText={buttonText}
-              onProcessingChange={handleProcessingChange}
-            />
-          ))}
+              {redirectOptions.filter((o) => o.method === paymentMethod).map((o) => (
+                <RedirectPayButton
+                  key={o.method}
+                  provider={o.provider}
+                  buttonColor={buttonColor}
+                  buttonText={o.buttonText || buttonText}
+                  onProcessingChange={handleProcessingChange}
+                />
+              ))}
+            </>
+          )}
 
           <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
 
@@ -301,7 +310,7 @@ export const PaymentEntryFormConfig = {
       defaultColor: '#1a1a1a',
       defaultFontSize: 16,
     }),
-    titleIcon: titleIconField,
+    titleCheck: titleCheckField,
     showPayPalOption: {
       type: 'radio' as const,
       label: 'Show PayPal Option',
@@ -327,7 +336,7 @@ export const PaymentEntryFormConfig = {
   },
   defaultProps: {
     sectionTitle: { text: 'Payment Information', color: '#1a1a1a', fontSize: 16 },
-    titleIcon: 'checkmark' as const,
+    titleCheck: false,
     showPayPalOption: true,
     buttonText: 'Complete Order',
     buttonColor: '#3b82f6',

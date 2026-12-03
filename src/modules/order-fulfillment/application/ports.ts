@@ -24,6 +24,8 @@ export interface OrderRepositoryPort {
    */
   findPaidWithBackendRef(limit: number, after?: OrderCursor, createdAfter?: Date): Promise<PaidOrdersPage>;
   save(order: Order): Promise<void>;
+  // Narrow conditional write: sets the number only while it is still unset, touching no other field.
+  recordBackendOrderNumber(orderId: string, backendOrderNumber: string): Promise<void>;
 }
 
 export interface BackendFulfillmentResult {
@@ -33,6 +35,7 @@ export interface BackendFulfillmentResult {
 
 export interface BackendFulfillmentReaderPort {
   readFulfillment(backendOrderRef: string): Promise<BackendFulfillmentResult>;
+  readOrderNumber?(backendOrderRef: string): Promise<string | null>;
 }
 
 export type LifecycleTemplateKey =
@@ -48,6 +51,7 @@ export interface SendNotificationInput {
   mergeVariables: Record<string, unknown>;
   idempotencyKey: string;
   locale?: string;
+  senderHost?: string | null;
 }
 
 export interface MessagingPort {
@@ -63,7 +67,7 @@ export interface BrandingInfo {
 }
 
 export interface BrandingInfoPort {
-  load(): Promise<BrandingInfo>;
+  load(host?: string | null): Promise<BrandingInfo>;
 }
 
 export interface JobSchedulerPort {

@@ -11,7 +11,7 @@ const h = vi.hoisted(() => ({
 
 vi.mock('@/lib/auth/middleware', () => ({ checkAuth: h.checkAuth }));
 vi.mock('@/lib/rbac', () => ({
-  FEATURES: { ANALYTICS: 'analytics', SETTINGS_ADS: 'settings_ads', PERMISSIONS: 'permissions' },
+  FEATURES: { MARKETING: 'marketing', SETTINGS_ADS: 'settings_ads', PERMISSIONS: 'permissions' },
   userHasFeature: h.userHasFeature,
   canAccessPermissionsPageAsync: h.canAccessPermissionsPageAsync,
 }));
@@ -61,7 +61,7 @@ describe('POST /api/ads/sync', () => {
     expect(beginManualAdInsightsSync).not.toHaveBeenCalled();
   });
 
-  it('rejects a request without either ANALYTICS or SETTINGS_ADS', async () => {
+  it('rejects a request without either MARKETING or SETTINGS_ADS', async () => {
     userHasFeature.mockResolvedValue(false);
     const res = await POST(ctx());
     expect(res.status).toBe(403);

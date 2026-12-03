@@ -1,5 +1,9 @@
 import { makePlatform } from "../../composition/make-platform";
 import { getCurrentTenantId } from "../tenant/context";
+import { createLogger } from "../logger";
+import { isAuditedConfigKey, recordConfigChange, type StoredConfigEntry } from "./config-audit";
+
+const log = createLogger("Config");
 
 // Short-TTL read-through cache. getConfig is called many times per request (every typed accessor
 // in keys.ts), each doing 2 serial DB reads (tenant + global). The TTL is far shorter than any
@@ -24,19 +28,42 @@ export async function getConfig<T = unknown>(key: string, envFallback?: T): Prom
   return (value as T) ?? envFallback;
 }
 
-export async function setConfig(key: string, value: unknown): Promise<void> {
-  const { setConfig: svc } = makePlatform();
-  await svc.set(key, value);
+// The before value is read from the store, not the memo, so the audit entry shows what was replaced.
+async function writeConfig(key: string, value: unknown): Promise<void> {
+  const platform = makePlatform();
+  const audited = isAuditedConfigKey(key);
+  let before: StoredConfigEntry | null = null;
+  if (audited) {
+    try {
+      before = await platform.readConfigEntry(key);
+    } catch (error) {
+      log.warn("config before value not read", { key, error });
+    }
+  }
+  await platform.setConfig.set(key, value);
   _configMemo.delete(memoKey(key));
+  if (audited) recordConfigChange(key, before, value);
+}
+
+// Cache-free read of this tenant's stored value, for recording what a write replaces; null when unset or unreadable.
+export async function readStoredConfig(key: string): Promise<unknown> {
+  try {
+    return (await makePlatform().readConfigEntry(key))?.value ?? null;
+  } catch (error) {
+    log.warn("config before value not read", { key, error });
+    return null;
+  }
+}
+
+export async function setConfig(key: string, value: unknown): Promise<void> {
+  await writeConfig(key, value);
 }
 
 // The platform config store is write-through with no row delete; clearing a key to null
 // reads back as "unset" (getConfig falls through to envFallback), which is the behavior
 // every caller of deleteConfig relies on.
 export async function deleteConfig(key: string): Promise<void> {
-  const { setConfig: svc } = makePlatform();
-  await svc.set(key, null);
-  _configMemo.delete(memoKey(key));
+  await writeConfig(key, null);
 }
 
 // Read-modify-write of a nested path inside a JSON config document. Done in JS (not

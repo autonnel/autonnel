@@ -1,8 +1,10 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { render, fireEvent } from '@testing-library/react';
 import React from 'react';
 import { ShippingAddressForm, type ShippingAddressFormProps } from '@/components/builder/blocks/ShippingAddressForm';
 import { LanguageProvider } from '@/components/builder/LanguageContext';
+
+vi.mock('@/lib/api/client', () => ({ apiCall: vi.fn(async () => ({ country: null })) }));
 
 // Glow checkout passes these; useGoogleAutocomplete=false auto-expands the detailed
 // address on mount, which is the state the user screenshotted (was a gray inset panel
@@ -59,7 +61,7 @@ describe('ShippingAddressForm expanded (design-fidelity props)', () => {
 
   it('contact + address fields share the themed 46px / 9px / warm styling', () => {
     const { container } = renderForm();
-    for (const name of ['email', 'firstName', 'lastName', 'phone', 'address1', 'city', 'postalCode']) {
+    for (const name of ['email', 'firstName', 'lastName', 'phoneNational', 'address1', 'city', 'postalCode']) {
       const el = container.querySelector(`[name="${name}"]`) as HTMLElement;
       expect(el, name).toBeTruthy();
       expect(el.style.height, name).toBe('46px');

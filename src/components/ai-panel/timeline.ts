@@ -13,6 +13,8 @@ export interface ToolSegment {
   removed?: number;
   unit?: string;
   errorMessage?: string;
+  summary?: string;
+  ms?: number;
 }
 
 export type Segment = TextSegment | ToolSegment;
@@ -24,7 +26,7 @@ export interface AssistantTimeline {
 export type TimelineEvent =
   | { type: 'text-delta'; delta: string }
   | { type: 'tool-call'; toolName: string; input: unknown; label: string }
-  | { type: 'tool-result'; toolName: string; added?: number; removed?: number; unit?: string }
+  | { type: 'tool-result'; toolName: string; added?: number; removed?: number; unit?: string; summary?: string; ms?: number }
   | { type: 'tool-error'; toolName: string; error: string };
 
 export function applyTimelineEvent(
@@ -66,6 +68,8 @@ export function applyTimelineEvent(
         added: event.added,
         removed: event.removed,
         unit: event.unit,
+        ...(event.summary !== undefined ? { summary: event.summary } : {}),
+        ...(event.ms !== undefined ? { ms: event.ms } : {}),
       };
     } else {
       next[idx] = {

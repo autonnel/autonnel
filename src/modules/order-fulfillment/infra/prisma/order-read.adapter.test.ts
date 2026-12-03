@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { PrismaOrderReadAdapter } from "./order-read.adapter";
+import { PrismaOrderReadAdapter, buildOrderListWhere } from "./order-read.adapter";
+import { orderStorefrontHost } from "../../application/order-dashboard-read-model";
 import type { OrderRow } from "./order-mapper";
 
 function row(over: Partial<OrderRow & { createdAt: Date }> = {}): OrderRow & { createdAt: Date } {
@@ -23,11 +24,13 @@ function row(over: Partial<OrderRow & { createdAt: Date }> = {}): OrderRow & { c
     trackingUrl: "u",
     refunds: [{ transactionId: "t1", amountMinor: 500 }],
     backendOrderRef: "gid://o/1",
+    backendOrderNumber: null,
     attribution: { sessionId: "sess_1" },
     note: "vip",
     contactChannel: "email",
     contactNormalized: "a@b.co",
     hashedIdentity: "h_1",
+    paymentProvider: null,
     address: { line1: "1 St", city: "X", countryCode: "US", postalCode: "00000" },
     createdAt: new Date("2026-01-02T00:00:00.000Z"),
     ...over,
@@ -95,5 +98,107 @@ describe("PrismaOrderReadAdapter", () => {
     await adapter.list({ filters: { status: ["PAID", "SHIPPED"], search: "ann" }, page: 1, limit: 10 });
     expect(capturedWhere).toMatchObject({ status: { in: ["PAID", "SHIPPED"] } });
     expect((capturedWhere as unknown as { OR: unknown[] }).OR).toHaveLength(2);
+  });
+
+  it("filters by tags with hasSome alongside the other filters", () => {
+    const where = buildOrderListWhere({ tags: ["VIP"], status: ["PAID"] });
+    expect(where).toMatchObject({ tags: { hasSome: ["VIP"] }, status: { in: ["PAID"] } });
+    expect(buildOrderListWhere({ tags: [] })).not.toHaveProperty("tags");
+  });
+
+  it("returns tags on list items and detail, empty when the row has none", async () => {
+    const tagged = { ...row(), tags: ["VIP", "late"] } as never;
+    const adapter = new PrismaOrderReadAdapter(fakeDb([tagged]) as never);
+    expect((await adapter.list({ filters: {}, page: 1, limit: 10 })).items[0].tags).toEqual(["VIP", "late"]);
+    expect((await adapter.detail("ord_1"))?.tags).toEqual(["VIP", "late"]);
+    const bare = new PrismaOrderReadAdapter(fakeDb([row()]) as never);
+    expect((await bare.list({ filters: {}, page: 1, limit: 10 })).items[0].tags).toEqual([]);
+  });
+
+  it("exposes the recorded storefront host on list items and detail", async () => {
+    const adapter = new PrismaOrderReadAdapter(
+      fakeDb([row({ attribution: { sessionId: "s", storefrontHost: "brand-a.com", firstSeenUrl: "https://lp.brand-b.com/x" } })]) as never,
+    );
+    const page = await adapter.list({ filters: {}, page: 1, limit: 30 });
+    expect(page.items[0].storefrontHost).toBe("brand-a.com");
+    expect((await adapter.detail("ord_1"))!.storefrontHost).toBe("brand-a.com");
+  });
+
+  it("falls back to the first-seen URL host for older orders, else null", async () => {
+    const legacy = new PrismaOrderReadAdapter(
+      fakeDb([row({ attribution: { sessionId: "s", firstSeenUrl: "https://Shop.Brand-B.com/lp?utm_source=x" } })]) as never,
+    );
+    expect((await legacy.list({ filters: {}, page: 1, limit: 30 })).items[0].storefrontHost).toBe("shop.brand-b.com");
+
+    const none = new PrismaOrderReadAdapter(fakeDb([row({ attribution: null })]) as never);
+    expect((await none.list({ filters: {}, page: 1, limit: 30 })).items[0].storefrontHost).toBeNull();
+    expect((await none.detail("ord_1"))!.storefrontHost).toBeNull();
+  });
+
+  it("filters by storefront host with a JSON path clause on both count and page queries", async () => {
+    const seen: unknown[] = [];
+    const db = {
+      order: {
+        findMany: async (args: { where: unknown }) => {
+          seen.push(args.where);
+          return [] as never;
+        },
+        findUnique: async () => null,
+        count: async (args: { where: unknown }) => {
+          seen.push(args.where);
+          return 42;
+        },
+      },
+    };
+    const adapter = new PrismaOrderReadAdapter(db as never);
+    const page = await adapter.list({ filters: { domain: "Brand-A.com", status: ["PAID"] }, page: 2, limit: 10 });
+    expect(page.total).toBe(42);
+    expect(page.totalPages).toBe(5);
+    expect(seen).toHaveLength(2);
+    for (const where of seen) {
+      expect(where).toEqual({
+        status: { in: ["PAID"] },
+        attribution: { path: ["storefrontHost"], equals: "brand-a.com" },
+      });
+    }
+    await adapter.forExport({ domain: "brand-a.com" });
+    expect(seen[2]).toEqual({ attribution: { path: ["storefrontHost"], equals: "brand-a.com" } });
+  });
+});
+
+describe("buildOrderListWhere", () => {
+  it("omits the attribution clause for a missing or blank domain", () => {
+    expect(buildOrderListWhere({})).toEqual({});
+    expect(buildOrderListWhere({ domain: "   " })).toEqual({});
+  });
+
+  it("combines domain with search and date range", () => {
+    const where = buildOrderListWhere({ domain: "a.com", search: "ann", dateFrom: "2026-01-01" });
+    expect(where.attribution).toEqual({ path: ["storefrontHost"], equals: "a.com" });
+    expect(where.OR).toHaveLength(2);
+    expect(where.createdAt).toEqual({ gte: new Date("2026-01-01") });
+  });
+});
+
+describe("payment provider", () => {
+  it("filters by provider", () => {
+    expect(buildOrderListWhere({ paymentProvider: "STRIPE" })).toMatchObject({ paymentProvider: { in: ["STRIPE", "stripe"] } });
+    expect(buildOrderListWhere({})).not.toHaveProperty("paymentProvider");
+  });
+
+  it("projects the provider on list items", async () => {
+    const adapter = new PrismaOrderReadAdapter(fakeDb([row({ paymentProvider: "COD" })]) as never);
+    const page = await adapter.list({ filters: {}, page: 1, limit: 10 });
+    expect(page.items[0].paymentProvider).toBe("COD");
+  });
+});
+
+describe("orderStorefrontHost", () => {
+  it("prefers storefrontHost, then the first-seen URL host, else null", () => {
+    expect(orderStorefrontHost({ storefrontHost: "A.com", firstSeenUrl: "https://b.com" })).toBe("a.com");
+    expect(orderStorefrontHost({ firstSeenUrl: "https://b.com/p" })).toBe("b.com");
+    expect(orderStorefrontHost({ firstSeenUrl: "not a url" })).toBeNull();
+    expect(orderStorefrontHost({ sessionId: "s" } as never)).toBeNull();
+    expect(orderStorefrontHost(null)).toBeNull();
   });
 });

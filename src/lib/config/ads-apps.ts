@@ -57,14 +57,14 @@ export async function getAdsOAuthApp(platform: string): Promise<AdsOAuthApp | nu
 // available once an operator configures ConfigKeys.ADS_RELAY_BASE_URL.
 
 // Relay platform slugs differ from our canonical platform names.
-// TIKTOK is deliberately disabled: the relay's current TikTok authorization targets the creator
-// content API (tiktok.com/v2/auth/authorize, user.info/video/comment scopes), not the Ads Marketing
-// API, so its token cannot read ad insights. Flip `enabled` when the relay ships an Ads endpoint;
-// the contract is unchanged, so nothing else needs to move.
+// TIKTOK uses the relay's Marketing API endpoint (`tiktok-ads`), not its `tiktok` endpoint: the
+// latter is TikTok Accounts (creator content) authorization and its token cannot read ad accounts.
+// The relay must pass the token response's `advertiser_ids` through, since account discovery
+// cannot call oauth2/advertiser/get without the relay app's secret.
 export const RELAY_PLATFORMS: Record<AdsAppPlatform, { slug: string; enabled: boolean }> = {
   META: { slug: 'facebook', enabled: true },
   GOOGLE: { slug: 'google', enabled: true },
-  TIKTOK: { slug: 'tiktok', enabled: false },
+  TIKTOK: { slug: 'tiktok-ads', enabled: true },
   BING_ADS: { slug: '', enabled: false },
 };
 

@@ -14,6 +14,9 @@ declare namespace App {
 
     isStorefront?: boolean;
 
+    // Cloudflare request properties (asn, country, ...) of the original request, when the runtime provides them.
+    requestCf?: Record<string, unknown> | null;
+
     principal?: import('./modules/shared-kernel/principal').Principal | null;
   }
 }

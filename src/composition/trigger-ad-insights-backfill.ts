@@ -29,7 +29,8 @@ export function triggerFirstConnectBackfill(locals: unknown, platform: string, c
         const ads = await makeAcquisitionAds(await createAdsDepsForRequest());
         for (const connectionId of connectionIds) {
           try {
-            const result = await ads.syncInsights.syncConnection({ connectionId, windowDays: BACKFILL_DAYS });
+            // Daily only: breakdowns per account here would hold up the next account's backfill.
+            const result = await ads.syncInsights.syncConnection({ connectionId, windowDays: BACKFILL_DAYS, breakdowns: false });
             if (result.status === 'FAILED') {
               log.error('first-connect backfill failed for one connection', {
                 connectionId,

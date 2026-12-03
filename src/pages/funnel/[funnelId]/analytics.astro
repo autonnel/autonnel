@@ -1,4 +1,5 @@
 ---
+import CopyAdLinkMenu from '@/components/funnel/copy-ad-link-menu';
 import DashboardLayout from '@/layouts/DashboardLayout.astro';
 import { checkAuth } from '@/lib/auth/middleware';
 import { userHasFeature, FEATURES } from '@/lib/rbac';
@@ -85,6 +86,7 @@ const activeTab = 'analytics';
 
 <DashboardLayout
   title={funnel.name}
+  agentContext={{ kind: 'funnel', id: funnel.id, label: funnel.name }}
   activeNav="funnels.funnels"
   breadcrumbs={[
     { label: 'Autonnel', href: '/' },
@@ -94,7 +96,8 @@ const activeTab = 'analytics';
   ]}
 >
   <div slot="header-actions" class="flex items-center gap-2">
-    {viewUrl && (
+    {viewUrl && <CopyAdLinkMenu client:load url={viewUrl} />}
+    {viewUrl ? (
       <a
         href={viewUrl}
         target="_blank"
@@ -102,6 +105,13 @@ const activeTab = 'analytics';
         class="inline-flex items-center justify-center font-medium rounded-[7px] h-8 px-3 text-[13px] gap-2 bg-ds-card border border-ds-line text-ds-ink hover:bg-[#F9FAFB] no-underline"
       >
         View
+      </a>
+    ) : (
+      <a
+        href="/pages?tab=domains"
+        class="inline-flex items-center justify-center rounded-[7px] h-8 px-3 text-[13px] text-ds-faint hover:text-ds-ink no-underline"
+      >
+        Bind a domain
       </a>
     )}
     <AnalystPanelLauncher
@@ -143,7 +153,7 @@ const activeTab = 'analytics';
           client:load
           currency={group.currency}
           rows={group.rows}
-          unattributedHref="/analytics/ads"
+          unattributedHref="/marketing/ads"
         />
       ))}
     </div>

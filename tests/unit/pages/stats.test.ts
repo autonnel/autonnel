@@ -204,7 +204,7 @@ describe('deriveTrafficSource / aggregateTrafficSources', () => {
     const fb = rows.find((r) => r.source === 'FACEBOOK')!;
     expect(fb.visits).toBe(2);
     expect(fb.orders).toBe(1);
-    expect(fb.revenue).toBe(100);
+    expect(fb.revenue).toEqual([{ currency: 'USD', amount: 100 }]);
     expect(fb.label).toBe('Facebook');
 
     const tt = rows.find((r) => r.source === 'TIKTOK')!;

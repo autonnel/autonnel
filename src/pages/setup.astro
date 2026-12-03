@@ -2,7 +2,7 @@
 import AuthLayout from '@/layouts/AuthLayout.astro';
 import { checkAuth } from '@/lib/auth/middleware';
 import { resolveSetupState } from '@/lib/auth/setup-state';
-import { getBrandingName, readConfigKey, ConfigKeys } from '@/lib/config/keys';
+import { readConfigKey, ConfigKeys } from '@/lib/config/keys';
 import { TIMEZONE_OPTIONS, DEFAULT_TIMEZONE } from '@/lib/constants/timezone';
 import { cn } from '@/lib/utils';
 import { dsFieldClass } from '@/components/primitives/field-styles';
@@ -19,7 +19,6 @@ if (!state.needsAccount) {
 }
 
 const needsAccount = state.needsAccount;
-const brandingName = (await getBrandingName()) ?? '';
 const configuredTimezone = await readConfigKey<string>(ConfigKeys.LOCALIZATION_TIMEZONE);
 const timezone = configuredTimezone || DEFAULT_TIMEZONE;
 // No explicit timezone yet: let the browser preselect its own UTC offset.
@@ -34,7 +33,7 @@ const autodetectTimezone = !configuredTimezone;
         <p class="text-[12px] text-ds-muted mb-6">
           {needsAccount
             ? "Let's set up your site. This only takes a minute."
-            : 'A couple of details before you start.'}
+            : 'One detail before you start.'}
         </p>
 
         <form id="setup-form" class="flex flex-col gap-6">
@@ -63,18 +62,6 @@ const autodetectTimezone = !configuredTimezone;
           <section class="flex flex-col gap-3">
             <header class="flex items-center gap-2">
               <span class="w-5 h-5 rounded-full bg-ds-ink text-ds-card text-[11px] font-semibold inline-flex items-center justify-center">{needsAccount ? 2 : 1}</span>
-              <h2 class="text-[13px] font-semibold text-ds-ink">Site name</h2>
-            </header>
-            <p class="text-[12px] text-ds-muted -mt-1">Shown to customers on storefront pages and transactional emails.</p>
-            <label class="flex flex-col gap-1">
-              <span class="text-[12px] text-ds-muted">Name</span>
-              <input required maxlength="60" name="brandingName" value={brandingName} class={cn(dsFieldClass)} />
-            </label>
-          </section>
-
-          <section class="flex flex-col gap-3">
-            <header class="flex items-center gap-2">
-              <span class="w-5 h-5 rounded-full bg-ds-ink text-ds-card text-[11px] font-semibold inline-flex items-center justify-center">{needsAccount ? 3 : 2}</span>
               <h2 class="text-[13px] font-semibold text-ds-ink">Timezone</h2>
             </header>
             <p class="text-[12px] text-ds-muted -mt-1">Default timezone for stats, orders and admin timestamps.</p>
@@ -154,7 +141,6 @@ const autodetectTimezone = !configuredTimezone;
         body: JSON.stringify({
           username: data.get('username') ?? undefined,
           password: password ?? undefined,
-          brandingName: data.get('brandingName'),
           timezone: data.get('timezone'),
         }),
       });

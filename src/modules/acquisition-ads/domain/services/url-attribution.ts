@@ -1,11 +1,14 @@
-// Ads are attributed to a funnel by the PATH of their destination URL only. The host is never
-// trusted: an operator may point any number of domains at the same installation.
+// Ads are attributed to a funnel by their destination URL. Slugs are unique per domain, so the
+// (host, path) pair is matched against the pages attached to that host first; a bare path is only
+// trusted when exactly one page in the tenant serves it (tracker redirects, unknown hosts).
 
 export type MatchState = 'MATCHED' | 'AMBIGUOUS' | 'UNMATCHED';
 
 export interface PageRef {
   id: string;
   slug: string;
+  /** Hosts the page is attached to (PageDomain). */
+  hosts?: string[];
 }
 
 export interface FunnelRef {
@@ -14,7 +17,8 @@ export interface FunnelRef {
 }
 
 export interface PageIndex {
-  pageIdByPath: Map<string, string>;
+  pageIdByHostPath: Map<string, string>;
+  pageIdsByPath: Map<string, Set<string>>;
   funnelIdsByPageId: Map<string, string[]>;
 }
 
@@ -56,16 +60,35 @@ export function normalizePath(rawUrl: string | null | undefined): string | null 
   return withoutTrailing === '' ? '/' : withoutTrailing;
 }
 
+export function normalizeHost(rawUrl: string | null | undefined): string | null {
+  const trimmed = rawUrl?.trim();
+  if (!trimmed || !/^([a-z][a-z0-9+.-]*:)?\/\//i.test(trimmed)) return null;
+  try {
+    return new URL(trimmed, 'https://placeholder.invalid').host.toLowerCase() || null;
+  } catch {
+    return null;
+  }
+}
+
+function hostPathKey(host: string, path: string): string {
+  return `${host.toLowerCase()}${path}`;
+}
+
 function pathForSlug(slug: string): string {
   const normalized = normalizePath(slug.startsWith('/') ? slug : `/${slug}`);
   return normalized ?? '/';
 }
 
 export function buildPageIndex(pages: PageRef[], funnels: FunnelRef[]): PageIndex {
-  const pageIdByPath = new Map<string, string>();
+  const pageIdByHostPath = new Map<string, string>();
+  const pageIdsByPath = new Map<string, Set<string>>();
   for (const page of pages) {
     if (!page.slug) continue;
-    pageIdByPath.set(pathForSlug(page.slug), page.id);
+    const path = pathForSlug(page.slug);
+    const ids = pageIdsByPath.get(path) ?? new Set<string>();
+    ids.add(page.id);
+    pageIdsByPath.set(path, ids);
+    for (const host of page.hosts ?? []) pageIdByHostPath.set(hostPathKey(host, path), page.id);
   }
 
   const funnelIdsByPageId = new Map<string, string[]>();
@@ -82,7 +105,16 @@ export function buildPageIndex(pages: PageRef[], funnels: FunnelRef[]): PageInde
     }
   }
 
-  return { pageIdByPath, funnelIdsByPageId };
+  return { pageIdByHostPath, pageIdsByPath, funnelIdsByPageId };
+}
+
+export function resolvePageId(index: PageIndex, host: string | null, path: string): string | null {
+  if (host) {
+    const hit = index.pageIdByHostPath.get(hostPathKey(host, path));
+    if (hit) return hit;
+  }
+  const ids = index.pageIdsByPath.get(path);
+  return ids && ids.size === 1 ? [...ids][0] : null;
 }
 
 export function matchPath(rawUrl: string | null | undefined, index: PageIndex): UrlMatch {
@@ -91,7 +123,7 @@ export function matchPath(rawUrl: string | null | undefined, index: PageIndex): 
     return { normalizedPath: null, pageId: null, funnelId: null, candidateFunnelIds: [], state: 'UNMATCHED' };
   }
 
-  const pageId = index.pageIdByPath.get(normalizedPath) ?? null;
+  const pageId = resolvePageId(index, normalizeHost(rawUrl), normalizedPath);
   if (!pageId) {
     return { normalizedPath, pageId: null, funnelId: null, candidateFunnelIds: [], state: 'UNMATCHED' };
   }

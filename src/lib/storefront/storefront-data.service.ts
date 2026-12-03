@@ -1,125 +1,16 @@
 import { getTenantPrisma } from '@/modules/platform/infra/prisma-tenant-extension';
-import { resolveFunnelCtaLinksInPuckData } from '@/lib/puck/resolve-funnel-cta-links';
-import { migratePuckData } from '@/components/builder/migrate-keys';
 import { createLogger } from '@/lib/logger';
-import { getGoogleMapsApiKey } from '@/lib/config/keys';
-import {
-  getTenantInfo,
-  findPage,
-  getFunnelContext,
-  getGlobalScripts,
-  getFunnelScripts,
-  getPaymentConfig,
-  extractScriptsFromHtml,
-  extractProductCurrencyFromPuckData,
-  getProductImageMap,
-  type TenantInfo,
-  type PaymentConfigPublic,
-  type StorefrontScript,
-} from './storefront-data.loaders';
+import { getProductImageMap } from './storefront-data.loaders';
 
 export * from './storefront-data.loaders';
+export * from './load-storefront-page';
+export {
+  findPageIncludingDrafts,
+  findPageByIdIncludingDrafts,
+  countPublishedPagesOnHost,
+} from './find-page-by-host';
 
 const logger = createLogger('Storefront');
-
-export interface StorefrontPageData {
-  tenant: TenantInfo;
-  page: any;
-  puckData: any;
-  resolvedPuckData: any;
-  htmlContent: string;
-  htmlScripts: string[];
-  pageSettings: any;
-  pageHeadContent: string;
-  pageCssContent: string;
-  pageBodyScripts: string;
-  meta: any;
-  pageTitle: string;
-  pageDescription: string;
-  funnelCtaUrl: string;
-  funnelId: string | null;
-  funnelPageType: string | null;
-  stepIndex: number;
-  paymentConfig: PaymentConfigPublic;
-  headScripts: StorefrontScript[];
-  bodyStartScripts: StorefrontScript[];
-  bodyEndScripts: StorefrontScript[];
-  funnelHeadScripts: StorefrontScript[];
-  funnelBodyStartScripts: StorefrontScript[];
-  funnelBodyEndScripts: StorefrontScript[];
-  googleMapsApiKey: string;
-}
-
-export async function getStorefrontPageData(
-  pageSlug: string,
-  funnelIdFromQuery: string | null
-): Promise<StorefrontPageData | null> {
-  const [tenant, page, scripts, googleMapsApiKey] = await Promise.all([
-    getTenantInfo(),
-    findPage(pageSlug),
-    getGlobalScripts(),
-    getGoogleMapsApiKey(),
-  ]);
-  if (!tenant) return null;
-  if (!page) return null;
-
-  const puckData = migratePuckData(page.publishedData || page.draftData);
-  const effectiveHtml = page.htmlContent;
-  const effectiveSettings = page.settings;
-  const pageSettings = (effectiveSettings as any) || {};
-  const meta = (page.meta as any) || {};
-
-  const [funnelContext, paymentConfig] = await Promise.all([
-    getFunnelContext(page.id, funnelIdFromQuery),
-    getPaymentConfig(page.type),
-  ]);
-
-  const funnelScripts = await getFunnelScripts(funnelContext.funnelId);
-
-  const resolvedPuckData = resolveFunnelCtaLinksInPuckData(puckData, funnelContext.stepUrl);
-
-  if (paymentConfig.paypal && puckData) {
-    const productCurrency = extractProductCurrencyFromPuckData(puckData);
-    logger.info('PayPal currency resolution', {
-      configCurrency: paymentConfig.paypal.currency,
-      productCurrency: productCurrency || 'none',
-      pageType: page.type,
-    });
-    if (productCurrency) {
-      paymentConfig.paypal.currency = productCurrency;
-    }
-  }
-
-  const { htmlWithoutScripts, scripts: htmlScripts } = extractScriptsFromHtml(effectiveHtml || '');
-
-  return {
-    tenant,
-    page,
-    puckData,
-    resolvedPuckData,
-    htmlContent: htmlWithoutScripts,
-    htmlScripts,
-    pageSettings,
-    pageHeadContent: pageSettings.headContent || '',
-    pageCssContent: pageSettings.cssContent || '',
-    pageBodyScripts: pageSettings.bodyScripts || '',
-    meta,
-    pageTitle: meta.title || page.name || tenant.name || '',
-    pageDescription: meta.description || '',
-    funnelCtaUrl: funnelContext.stepUrl,
-    funnelId: funnelContext.funnelId,
-    funnelPageType: funnelContext.funnelPageType,
-    stepIndex: funnelContext.stepIndex,
-    paymentConfig,
-    headScripts: scripts.headScripts,
-    bodyStartScripts: scripts.bodyStartScripts,
-    bodyEndScripts: scripts.bodyEndScripts,
-    funnelHeadScripts: funnelScripts.funnelHeadScripts,
-    funnelBodyStartScripts: funnelScripts.funnelBodyStartScripts,
-    funnelBodyEndScripts: funnelScripts.funnelBodyEndScripts,
-    googleMapsApiKey: googleMapsApiKey || '',
-  };
-}
 
 interface OrderLineJson {
   externalRef?: string;

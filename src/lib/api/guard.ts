@@ -54,7 +54,8 @@ export interface GuardOptions<A extends AuthMode, B = unknown, Q = unknown> {
   auth: A;
   tenant?: TenantMode;
 
-  feature?: FeatureId;
+  // Core FeatureId or an id a plugin registered through AutonnelPlugin.features.
+  feature?: FeatureId | (string & {});
 
   writeAccess?: boolean;
   bodySchema?: ZodType<B>;

@@ -14,6 +14,24 @@ interface Platform {
   mode: 'token' | 'oauth';
   fields?: PlatformField[];
   oauthAuthorizeUrl?: string;
+  oauthOptions?: OAuthOption[];
+  oauthConfigurable?: boolean;
+}
+
+interface OAuthOption {
+  kind: 'relay' | 'own';
+  label: string;
+  href: string;
+}
+
+type ConnectMethod = 'oauth' | 'token';
+
+function defaultMethod(p: Platform | undefined): ConnectMethod {
+  return p?.oauthOptions?.length ? 'oauth' : 'token';
+}
+
+function platformName(label: string): string {
+  return label.replace(/\s*\([^)]+\)/, '');
 }
 
 interface NewAdsPlatformModalProps {
@@ -41,6 +59,7 @@ export default function NewAdsPlatformModal({ platforms }: NewAdsPlatformModalPr
   const [open, setOpen] = React.useState(false);
   const [name, setName] = React.useState('');
   const [platformId, setPlatformId] = React.useState<string>(firstId);
+  const [method, setMethod] = React.useState<ConnectMethod>(() => defaultMethod(platforms[0]));
   const [credentials, setCredentials] = React.useState<Record<string, string>>({});
   const [submitting, setSubmitting] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
@@ -61,10 +80,11 @@ export default function NewAdsPlatformModal({ platforms }: NewAdsPlatformModalPr
     setOpen(false);
     setName('');
     setPlatformId(firstId);
+    setMethod(defaultMethod(platforms[0]));
     setCredentials({});
     setError(null);
     clearNewParam();
-  }, [firstId]);
+  }, [firstId, platforms]);
 
   React.useEffect(() => {
     if (!open) return;
@@ -137,8 +157,25 @@ export default function NewAdsPlatformModal({ platforms }: NewAdsPlatformModalPr
 
   if (!open || !def) return null;
 
-  const isOAuth = def.mode === 'oauth';
+  const oauthOptions = def.oauthOptions ?? [];
+  const showMethodSwitch = def.mode === 'token' && oauthOptions.length > 0;
+  const usingOAuthOptions = showMethodSwitch && method === 'oauth';
+  const isOAuth = def.mode === 'oauth' || usingOAuthOptions;
   const fields = def.fields ?? [];
+  const methodTab = (value: ConnectMethod, label: string) => (
+    <button
+      type="button"
+      role="tab"
+      aria-selected={method === value}
+      onClick={() => { setMethod(value); setError(null); }}
+      className={cn(
+        'flex-1 h-8 rounded-[6px] text-[12.5px] font-medium',
+        method === value ? 'bg-ds-card text-ds-ink shadow-[0_1px_2px_rgba(17,24,39,.08)]' : 'text-ds-muted hover:text-ds-ink',
+      )}
+    >
+      {label}
+    </button>
+  );
 
   return (
     <div className="fixed inset-0 z-[60] flex items-center justify-center" role="dialog" aria-modal="true" aria-labelledby="new-ads-title">
@@ -194,6 +231,7 @@ export default function NewAdsPlatformModal({ platforms }: NewAdsPlatformModalPr
               value={platformId}
               onChange={(e) => {
                 setPlatformId(e.target.value);
+                setMethod(defaultMethod(platforms.find((p) => p.id === e.target.value)));
                 setCredentials({});
                 setError(null);
               }}
@@ -204,6 +242,45 @@ export default function NewAdsPlatformModal({ platforms }: NewAdsPlatformModalPr
               ))}
             </select>
           </label>
+
+          {showMethodSwitch && (
+            <div role="tablist" aria-label="Connection method" className="flex gap-1 p-1 rounded-[8px] bg-ds-surface2 border border-ds-line">
+              {methodTab('oauth', 'OAuth (ad account)')}
+              {methodTab('token', 'Pixel + token')}
+            </div>
+          )}
+
+          {usingOAuthOptions && (
+            <div className="flex flex-col gap-3">
+              <p className="text-[12.5px] text-ds-muted">
+                Sign in to {platformName(def.label)} and pick the ad accounts to connect. Spend and clicks sync automatically.
+              </p>
+              <div className="flex flex-wrap gap-2">
+                {oauthOptions.map((option) => (
+                  <a
+                    key={option.kind}
+                    href={option.href}
+                    data-oauth-option={option.kind}
+                    className={cn(
+                      'inline-flex items-center justify-center font-medium rounded-[7px] h-8 px-3 text-[13px] no-underline',
+                      option.kind === 'relay'
+                        ? 'bg-ds-ink border border-ds-ink text-ds-card hover:bg-[#1F2937]'
+                        : 'bg-ds-card border border-ds-line text-ds-ink hover:bg-[#F9FAFB]',
+                    )}
+                  >
+                    {option.label}
+                  </a>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {!showMethodSwitch && def.mode === 'token' && def.oauthConfigurable && (
+            <p className="text-[12px] text-ds-muted">
+              To connect a {platformName(def.label)} ad account with OAuth instead, add your app's Client ID and Secret in{' '}
+              <a href="/settings/ads" className="text-ds-ink underline">Settings → Ads</a>.
+            </p>
+          )}
 
           {!isOAuth && fields.map((field) => (
             <label key={field.key} className="flex flex-col gap-1.5">
@@ -233,6 +310,7 @@ export default function NewAdsPlatformModal({ platforms }: NewAdsPlatformModalPr
             >
               Cancel
             </button>
+            {!usingOAuthOptions && (
             <button
               type="submit"
               disabled={submitting}
@@ -240,6 +318,7 @@ export default function NewAdsPlatformModal({ platforms }: NewAdsPlatformModalPr
             >
               {isOAuth ? `Connect with ${def.label}` : (submitting ? 'Connecting…' : 'Connect platform')}
             </button>
+            )}
           </div>
         </form>
       </div>

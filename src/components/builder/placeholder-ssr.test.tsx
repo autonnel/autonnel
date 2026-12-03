@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Data } from '@puckeditor/core';
 import { renderPuckToHtml, renderPuckToHtmlWithIslands } from '@/lib/puck-ssr';
 
@@ -44,5 +44,45 @@ describe('product selector SSR on checkout pages', () => {
 
   it('keeps the stored price on statically rendered pages', () => {
     expect(renderPuckToHtml(page)).toContain('31.00');
+  });
+});
+
+describe('page metadata', () => {
+  async function loadWithProbe() {
+    const { puckConfig } = await import('./config');
+    const probe = { ...puckConfig.components.NoticeBar, render: (p: any) => `<i>${p.puck.metadata.pageId ?? 'none'}</i>` };
+    const cfg = { ...puckConfig, components: { ...puckConfig.components, NoticeBar: probe } };
+    vi.resetModules();
+    vi.doMock('./config', () => ({ puckConfig: cfg }));
+    return import('@/lib/puck-ssr');
+  }
+  const data = { root: { props: {} }, content: [{ type: 'NoticeBar', props: { id: 'n1' } }] } as any;
+
+  afterEach(() => {
+    vi.doUnmock('./config');
+    vi.resetModules();
+  });
+
+  it('exposes metadata.pageId to components through puck.metadata', async () => {
+    const mod = await loadWithProbe();
+    expect(mod.renderPuckToHtml(data, undefined, { pageId: 'pg_1' })).toContain('pg_1');
+    expect(mod.renderPuckToHtml(data)).toContain('none');
+  });
+
+  it('keeps metadata.pageId in serialized island props', async () => {
+    const { INTERACTIVE_COMPONENTS } = await import('./interactive-components');
+    const { puckConfig } = await import('./config');
+    const name = [...INTERACTIVE_COMPONENTS].find((n) => n in puckConfig.components)!;
+    const cfg = {
+      ...puckConfig,
+      components: { ...puckConfig.components, [name]: { ...puckConfig.components[name], render: () => 'x' } },
+    };
+    vi.resetModules();
+    vi.doMock('./config', () => ({ puckConfig: cfg }));
+    const mod = await import('@/lib/puck-ssr');
+    const page = { root: { props: {} }, content: [{ type: name, props: { id: 'i1' } }] } as any;
+    const html = mod.renderPuckToHtmlWithIslands(page, undefined, { metadata: { pageId: 'pg_2' } });
+    const props = JSON.parse(/data-island-props[^>]*>([^<]*)</.exec(html)![1].replace(/&quot;/g, '"'));
+    expect(props.puck.metadata.pageId).toBe('pg_2');
   });
 });

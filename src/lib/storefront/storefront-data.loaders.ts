@@ -1,14 +1,13 @@
 import { getTenantPrisma } from '@/modules/platform/infra/prisma-tenant-extension';
 import { makeStorefrontCatalogReadSide } from '@/composition/make-commerce-gateway';
-import { getCurrentTenantId, runWithTenant } from '@/lib/tenant/context';
+import { getCurrentTenantId } from '@/lib/tenant/context';
+import { resolveBrand } from '@/lib/branding/store-identity';
+import { findTenantDomain } from '@/lib/branding/domain-identity';
 import { nextStepInWorkflow } from '@/lib/funnel-step-order';
 import { createLogger } from '@/lib/logger';
+import { loadPageHosts } from './sibling-hosts';
+import { firstThankYouOnDomains, isCheckoutType } from './standalone-checkout';
 import {
-  getPageFromCacheBySlug,
-  setPageInCache,
-  getPageMissFromCache,
-  setPageMissInCache,
-  type PageCacheData,
   getGlobalScriptsFromCache,
   setGlobalScriptsInCache,
   getFunnelScriptsFromCache,
@@ -18,12 +17,6 @@ import {
   setFunnelContextInCache,
   type FunnelContextCacheData,
 } from '@/lib/adapters/cache';
-import {
-  getBrandingName,
-  getBrandingLogo,
-  getBrandingFavicon,
-  getDefaultCdnUrl,
-} from '@/lib/config/keys';
 
 const logger = createLogger('Storefront');
 
@@ -59,9 +52,8 @@ async function getProductImageMap(): Promise<Record<string, string> | null> {
 export interface TenantInfo {
   id: string;
   name: string | null;
-  favicon: any;
-  logo: any;
-  staticDomain: string | null;
+  faviconUrl: string | null;
+  logoUrl: string | null;
 }
 
 export interface PaymentConfigPublic {
@@ -74,6 +66,8 @@ export interface PaymentConfigPublic {
   } | null;
 
   providers?: Record<string, Record<string, any>>;
+  // Admin preview: methods are shown but checkout never starts.
+  previewMode?: boolean;
 }
 
 export interface StorefrontScript {
@@ -96,184 +90,36 @@ export function extractScriptsFromHtml(html: string): {
   return { htmlWithoutScripts, scripts };
 }
 
-export async function getTenantInfo(tenantId?: string): Promise<TenantInfo | null> {
-  const id = tenantId ?? getCurrentTenantId();
-  const load = async (): Promise<TenantInfo> => {
-    const [name, logo, favicon, staticDomain] = await Promise.all([
-      getBrandingName(),
-      getBrandingLogo(),
-      getBrandingFavicon(),
-      getDefaultCdnUrl(),
-    ]);
-    return {
-      id,
-      name: name ?? null,
-      favicon: favicon ?? null,
-      logo: logo ?? null,
-      staticDomain: staticDomain ?? null,
-    };
-  };
-  if (tenantId && tenantId !== getCurrentTenantId()) {
-    return runWithTenant(tenantId, load);
-  }
-  return load();
-}
-
-function cacheDataToPage(data: PageCacheData): any {
+// `host` is the storefront host of the request; it selects that domain's brand.
+export async function getTenantInfo(host?: string | null): Promise<TenantInfo | null> {
+  const brand = await resolveBrand(host, { unbound: host ? 'neutral' : 'primary' });
   return {
-    id: data.id,
-    tenantId: data.tenantId,
-    name: data.name,
-    slug: data.slug,
-    type: data.type,
-    publishedData: data.publishedData,
-    draftData: null,
-    htmlContent: data.htmlContent,
-    editorType: data.editorType,
-    settings: data.settings,
-    meta: data.meta,
-    status: 'PUBLISHED',
+    id: getCurrentTenantId(),
+    name: brand.storeName || null,
+    faviconUrl: brand.faviconUrl,
+    logoUrl: brand.logoUrl,
   };
-}
-
-// A concrete (non-root) slug resolves to exactly one page, so a miss is safely negative-cacheable.
-// The root path falls through several fallback queries whose answer a newly-created page can change,
-// so it is never negative-cached.
-function isNegativeCacheable(pageSlug: string): boolean {
-  return !!pageSlug && pageSlug !== '/' && pageSlug !== '/index' && pageSlug !== 'index';
-}
-
-const _pageInFlight = new Map<string, Promise<any | null>>();
-
-export async function findPage(pageSlug: string): Promise<any | null> {
-  const slug = pageSlug || '/';
-  const tenantId = getCurrentTenantId();
-
-  const hit = await getPageFromCacheBySlug(tenantId, slug);
-  if (hit) return cacheDataToPage(hit);
-
-  const negativeCacheable = isNegativeCacheable(pageSlug);
-  if (negativeCacheable && (await getPageMissFromCache(tenantId, slug))) return null;
-
-  // Single-flight: collapse a concurrent burst on the same cold slug into one DB lookup.
-  const flightKey = `${tenantId}:${slug}`;
-  const inFlight = _pageInFlight.get(flightKey);
-  if (inFlight) return inFlight;
-
-  const work = (async () => {
-    const page = await findPageWithStatusFilter(pageSlug, { status: 'PUBLISHED' as const });
-    if (page && page.status === 'PUBLISHED' && (page.publishedData || page.htmlContent)) {
-      await setPageInCache({
-        id: page.id,
-        tenantId: page.tenantId,
-        name: page.name,
-        slug: page.slug,
-        type: page.type,
-        publishedData: page.publishedData,
-        htmlContent: page.htmlContent,
-        editorType: page.editorType,
-        settings: page.settings,
-        meta: page.meta,
-      });
-    } else if (!page && negativeCacheable) {
-      await setPageMissInCache(tenantId, slug);
-    }
-    return page;
-  })();
-
-  _pageInFlight.set(flightKey, work);
-  try {
-    return await work;
-  } finally {
-    _pageInFlight.delete(flightKey);
-  }
-}
-
-export async function findPageIncludingDrafts(pageSlug: string): Promise<any | null> {
-  return findPageWithStatusFilter(pageSlug, {});
-}
-
-async function findPageWithStatusFilter(
-  pageSlug: string,
-  statusFilter: Record<string, unknown>,
-): Promise<any | null> {
-  const prisma = getTenantPrisma();
-  let page = await prisma.page.findFirst({
-    where: {
-      slug: pageSlug || '/',
-      ...statusFilter,
-    },
-  });
-
-  if (!page && (pageSlug === '' || pageSlug === '/' || !pageSlug)) {
-    page = await prisma.page.findFirst({
-      where: {
-        slug: { in: ['/', '/index', 'index', ''] },
-        ...statusFilter,
-      },
-      orderBy: { createdAt: 'asc' },
-    });
-  }
-
-  if (!page && (pageSlug === '' || pageSlug === '/' || !pageSlug)) {
-    page = await prisma.page.findFirst({
-      where: {
-        type: 'CUSTOM',
-        ...statusFilter,
-      },
-      orderBy: { createdAt: 'asc' },
-    });
-  }
-
-  if (!page && (pageSlug === '' || pageSlug === '/' || !pageSlug)) {
-    page = await prisma.page.findFirst({
-      where: {
-        ...statusFilter,
-      },
-      orderBy: { createdAt: 'asc' },
-    });
-  }
-
-  return page;
 }
 
 export async function getFunnelContext(
   pageId: string,
   funnelIdFromQuery: string | null
-): Promise<{
-  stepUrl: string;
-  funnelId: string | null;
-  funnelPageType: string | null;
-  stepIndex: number;
-}> {
+): Promise<FunnelContextCacheData> {
   const tenantId = getCurrentTenantId();
   const hit = await getFunnelContextFromCache(tenantId, pageId, funnelIdFromQuery);
   if (hit) return hit;
 
-  const resolved = await resolveFunnelStep(pageId, funnelIdFromQuery);
-
-  const result: FunnelContextCacheData = {
-    stepUrl: resolved.stepUrl ?? '',
-    funnelId: resolved.funnelId,
-    funnelPageType: resolved.funnelPageType,
-    stepIndex: resolved.stepIndex,
-  };
+  const result = await resolveFunnelStep(pageId, funnelIdFromQuery);
   await setFunnelContextInCache(tenantId, pageId, funnelIdFromQuery, result);
   return result;
 }
 
-interface FunnelStepResolution {
-  stepUrl: string | null;
-  funnelId: string | null;
-  funnelPageType: string | null;
-  stepIndex: number;
-}
-
+// Host-independent on purpose: the CTA target is decided per request from nextHosts.
 async function resolveFunnelStep(
   pageId: string,
   funnelIdFromQuery: string | null,
-): Promise<FunnelStepResolution> {
-  const empty: FunnelStepResolution = { stepUrl: null, funnelId: null, funnelPageType: null, stepIndex: 0 };
+): Promise<FunnelContextCacheData> {
+  const empty: FunnelContextCacheData = { nextSlug: null, nextHosts: [], funnelId: null, funnelPageType: null, stepIndex: 0 };
   const db = getTenantPrisma();
 
   const where = funnelIdFromQuery ? { id: funnelIdFromQuery } : {};
@@ -284,7 +130,7 @@ async function resolveFunnelStep(
     if (!steps.some((s) => s?.pageId === pageId)) continue;
 
     // Resolve "next" by canonical workflow order (landing→checkout→upsell→thankyou), NOT raw array
-    // order — an upsell appended after checkout would otherwise be skipped. Needs every step's page
+    // order: an upsell appended after checkout would otherwise be skipped. Needs every step's page
     // type, so batch-load them once.
     const stepPageIds = steps.map((s) => s?.pageId).filter((id): id is string => !!id);
     const stepPages = await db.page.findMany({ where: { id: { in: stepPageIds } }, select: { id: true, type: true, slug: true } });
@@ -292,28 +138,39 @@ async function resolveFunnelStep(
     const slugById = new Map(stepPages.map((p) => [p.id, p.slug]));
 
     const { next, position } = nextStepInWorkflow(steps, typeById, pageId);
-
-    // Forward navigation resolves to the NEXT step's page by pageId — a bare slug, no stepSlug
-    // indirection. Internal nav (checkout → upsell/thankyou) is backend-driven; only the
-    // hand-authored landing link uses /n/ + a landing stepSlug to stay stable across swaps.
-    let stepUrl: string | null = null;
-    if (next?.pageId) {
-      const nextSlug = slugById.get(next.pageId);
-      if (nextSlug) stepUrl = nextSlug.startsWith('/') ? nextSlug : `/${nextSlug}`;
-    }
+    const nextSlug = (next?.pageId && slugById.get(next.pageId)) || null;
+    const nextHosts = nextSlug && next?.pageId ? ((await loadPageHosts([next.pageId])).get(next.pageId) ?? []) : [];
 
     return {
-      stepUrl,
+      nextSlug,
+      nextHosts,
       funnelId: f.id,
       funnelPageType: typeById.get(pageId) ?? null,
       stepIndex: position,
     };
   }
 
-  return empty;
+  return funnelIdFromQuery ? empty : standaloneCheckoutStep(pageId, empty);
 }
 
-export async function getGlobalScripts(): Promise<{
+// A checkout page in no funnel continues to the first thank-you page on one of its own domains.
+async function standaloneCheckoutStep(pageId: string, empty: FunnelContextCacheData): Promise<FunnelContextCacheData> {
+  const db = getTenantPrisma();
+  const ownDomains = await db.pageDomain.findMany({
+    where: { pageId },
+    select: { domainId: true, domain: { select: { host: true } }, page: { select: { type: true } } },
+  });
+  const pageType = ownDomains[0]?.page?.type;
+  if (!isCheckoutType(pageType)) return empty;
+  const thankYou = await firstThankYouOnDomains(db as never, ownDomains.map((d) => d.domainId));
+  if (!thankYou) return empty;
+  const ownHosts = new Set(ownDomains.map((d) => d.domain.host.toLowerCase()));
+  const nextHosts = ((await loadPageHosts([thankYou.pageId])).get(thankYou.pageId) ?? []).filter((h) => ownHosts.has(h));
+  return { nextSlug: thankYou.slug, nextHosts, funnelId: null, funnelPageType: pageType as string, stepIndex: 0 };
+}
+
+// Custom code belongs to a domain: `host` selects that domain's scripts, an unbound host gets none.
+export async function getGlobalScripts(host?: string | null): Promise<{
   headScripts: StorefrontScript[];
   bodyStartScripts: StorefrontScript[];
   bodyEndScripts: StorefrontScript[];
@@ -330,10 +187,12 @@ export async function getGlobalScripts(): Promise<{
       content: s.content,
       position: s.position,
       order: s.order,
+      domainId: (s as { domainId?: string | null }).domainId ?? null,
     }));
     await setGlobalScriptsInCache(tenantId, rows);
   }
-  const scripts: CachedScript[] = rows;
+  const domainId = rows.length > 0 ? (await findTenantDomain(host))?.id ?? null : null;
+  const scripts: CachedScript[] = domainId === null ? [] : rows.filter((s) => s.domainId === domainId);
   return {
     headScripts: scripts.filter((s) => s.position === 'HEAD'),
     bodyStartScripts: scripts.filter((s) => s.position === 'BODY_START'),
@@ -418,27 +277,23 @@ export function extractProductCurrencyFromPuckData(puckData: any): string | null
   return null;
 }
 
-export async function getPaymentConfig(pageType: string): Promise<PaymentConfigPublic> {
+// The methods of the accounts bound to `domainId`; an unbound host (null) has none.
+export async function getPaymentConfig(pageType: string, domainId: string | null): Promise<PaymentConfigPublic> {
   const config: PaymentConfigPublic = { paypal: null, providers: {} };
 
-  if (pageType !== 'CHECKOUT' && pageType !== 'UPSELL') {
+  if ((pageType !== 'CHECKOUT' && pageType !== 'UPSELL') || !domainId) {
     return config;
   }
 
-  const { listActivePaymentProvidersWithCredentials } = await import('@/lib/config/payment');
+  const { resolveDomainAccounts } = await import('@/lib/payments/resolve-account');
   const { getProviderByDbKey } = await import('@/lib/adapters/payment/registry');
   await import('@/lib/adapters/payment/providers');
 
-  const active = await listActivePaymentProvidersWithCredentials();
-
-  for (const entry of active) {
-    const registration = getProviderByDbKey(entry.provider);
+  for (const account of await resolveDomainAccounts(domainId)) {
+    const registration = getProviderByDbKey(account.provider);
     if (!registration || !registration.getPublicConfig) continue;
 
-    const creds = entry.credentials as Record<string, any>;
-    const settings = (entry.settings as Record<string, any>) || {};
-    const publicConfig = registration.getPublicConfig(creds, settings);
-
+    const publicConfig = registration.getPublicConfig(account.config, account.config);
     if (publicConfig) {
       config.providers![registration.paymentMethod] = publicConfig;
       if (registration.paymentMethod === 'paypal') {

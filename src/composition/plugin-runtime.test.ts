@@ -12,7 +12,10 @@ vi.mock('./make-platform', () => ({
 }));
 vi.mock('../lib/db', () => ({ getBasePrisma: () => ({ userActivityEvent: { findMany } }) }));
 vi.mock('../lib/config/get-config', () => ({ getConfig: vi.fn(async () => ({ on: true })) }));
-vi.mock('../lib/utils/safe-url', () => ({ safeFetch: vi.fn(async () => new Response('ok')) }));
+const safeFetchMock = vi.fn(async (..._args: unknown[]) => new Response('ok'));
+vi.mock('../lib/utils/safe-url', () => ({ safeFetch: (...args: unknown[]) => safeFetchMock(...args) }));
+const recordActivity = vi.fn(async (_input: unknown) => ({ stored: 1 }));
+vi.mock('./analytics/make-activity', () => ({ makeActivityIngest: () => ({ recordActivity }) }));
 
 const heartbeatDelegate = { findMany: vi.fn(async () => [{ id: 'h1' }]) };
 vi.mock('../modules/platform/infra/prisma-tenant-extension', () => ({
@@ -32,9 +35,15 @@ vi.mock('../lib/tenant/context', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/tenant/context')>()),
   getCurrentTenantId: () => tenant,
 }));
-const providerConfig = vi.fn(async (slug: string) => ({ slug, secret: 'plain' }));
-vi.mock('../modules/payments/infra/config/tenant-config.adapter', () => ({
-  AppConfigTenantConfigAdapter: class { providerConfig = providerConfig; },
+const listAccounts = vi.fn(async (provider?: string) => [
+  { id: 'a1', provider, isActive: true, settings: { mode: 'sandbox' } },
+  { id: 'a2', provider, isActive: false, settings: { mode: 'live' } },
+  { id: 'a3', provider, isActive: true, settings: { mode: 'live', flag: true } },
+]);
+const credentials = vi.fn(async (id: string) => ({ appSecret: `sec-${id}` }));
+vi.mock('../lib/payments/accounts', () => ({
+  listPaymentAccounts: (provider?: string) => listAccounts(provider),
+  getPaymentAccountCredentials: (id: string) => credentials(id),
 }));
 
 const sweeps: Array<{ name: string; schedule: unknown }> = [];
@@ -77,6 +86,7 @@ describe('plugin runtime', () => {
     resetUiAndPolicyRegistry();
     registered.clear();
     enqueue.mockClear();
+    listAccounts.mockClear();
     findMany.mockReset();
     sweeps.length = 0;
   });
@@ -192,7 +202,7 @@ describe('plugin runtime cache and payment config', () => {
   beforeEach(() => {
     cacheStore.clear();
     tenant = 't1';
-    providerConfig.mockClear();
+    listAccounts.mockClear();
     setPluginPaymentProviders(new Map([['ACME', { pluginName: 'p-acme', provider: {} as never }]]));
   });
 
@@ -208,13 +218,52 @@ describe('plugin runtime cache and payment config', () => {
     expect(cacheStore.has('plugin:p-a:t1:k')).toBe(false);
   });
 
-  it('returns the decrypted config of the plugin own payment provider', async () => {
-    expect(await makePluginRuntime('p-acme').paymentConfig('ACME')).toEqual({ slug: 'ACME', secret: 'plain' });
+  it('returns account-level config of every active account of the plugin own provider', async () => {
+    expect(await makePluginRuntime('p-acme').paymentAccounts('ACME')).toEqual([
+      { id: 'a1', config: { mode: 'sandbox', appSecret: 'sec-a1' } },
+      { id: 'a3', config: { mode: 'live', flag: true, appSecret: 'sec-a3' } },
+    ]);
+    expect(listAccounts).toHaveBeenCalledWith('ACME');
   });
 
-  it('refuses payment config of another plugin or a built-in provider', async () => {
-    await expect(makePluginRuntime('p-other').paymentConfig('ACME')).rejects.toThrow(/not registered by plugin p-other/);
-    await expect(makePluginRuntime('p-acme').paymentConfig('STRIPE')).rejects.toThrow(/not registered by plugin p-acme/);
-    expect(providerConfig).not.toHaveBeenCalled();
+  it('refuses payment accounts of another plugin or a built-in provider', async () => {
+    await expect(makePluginRuntime('p-other').paymentAccounts('ACME')).rejects.toThrow(/payment provider ACME is not registered by plugin p-other/);
+    await expect(makePluginRuntime('p-acme').paymentAccounts('STRIPE')).rejects.toThrow(/not registered by plugin p-acme/);
+    expect(listAccounts).not.toHaveBeenCalled();
+  });
+});
+
+describe('plugin runtime activity events and fetch', () => {
+  const event = { visitorId: 'v1', funnelId: 'f1', pageId: null, url: 'https://a/x', occurredAt: '2026-11-17T00:00:00.000Z' };
+
+  beforeEach(() => {
+    recordActivity.mockClear();
+    safeFetchMock.mockClear();
+  });
+
+  it('rejects core kinds other than outbound_click', async () => {
+    const rt = makePluginRuntime('p');
+    await expect(rt.recordActivityEvent({ ...event, kind: 'page_view' })).rejects.toThrow(/cannot record/);
+    await expect(rt.recordActivityEvent({ ...event, kind: 'plugin:other:x' })).rejects.toThrow(/cannot record/);
+    expect(recordActivity).not.toHaveBeenCalled();
+  });
+
+  it('stores outbound_click and plugin-namespaced kinds through the activity ingest', async () => {
+    const rt = makePluginRuntime('p');
+    await rt.recordActivityEvent({ ...event, kind: 'outbound_click' });
+    await rt.recordActivityEvent({ ...event, kind: 'plugin:p:x' });
+    expect(recordActivity).toHaveBeenCalledTimes(2);
+    expect(recordActivity).toHaveBeenNthCalledWith(1, { events: [{ ...event, kind: 'outbound_click' }] });
+    expect(recordActivity).toHaveBeenNthCalledWith(2, { events: [{ ...event, kind: 'plugin:p:x' }] });
+  });
+
+  it('throws when the ingest drops the event', async () => {
+    recordActivity.mockResolvedValueOnce({ stored: 0 });
+    await expect(makePluginRuntime('p').recordActivityEvent({ ...event, kind: 'outbound_click' })).rejects.toThrow(/rejected/);
+  });
+
+  it('passes PUT through to safeFetch', async () => {
+    await makePluginRuntime('p').fetch('https://t.example.com', { method: 'PUT', body: '{}' });
+    expect(safeFetchMock.mock.calls[0][1]).toMatchObject({ method: 'PUT', body: '{}' });
   });
 });

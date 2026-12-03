@@ -91,4 +91,11 @@ export interface AttributionSnapshot {
   firstSeenUrl?: string;
   sessionId?: string;
   visitorId?: string;
+  storefrontHost?: string;
+}
+
+// The backend's human order number (Shopify/Picocart name without '#', WooCommerce number). An
+// answer without one becomes "", so the order is not asked again.
+export function normalizeBackendOrderNumber(raw: string | null | undefined): string {
+  return raw?.trim().replace(/^#/, "").trim() ?? "";
 }

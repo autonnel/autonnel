@@ -43,6 +43,22 @@ describe('cron registry vs scheduled handler', () => {
     expect(retryAt).toBeLessThan(pollAt);
   });
 
+  it('agent.watches runs after the plugin crons so a slow sweep does not delay them', () => {
+    const plugins = TICK.indexOf('runPluginCrons(trigger)');
+    const watches = TICK.indexOf('runSweep("agent.watches"');
+    expect(plugins).toBeGreaterThan(-1);
+    expect(watches).toBeGreaterThan(plugins);
+  });
+
+  it('a throw in the plugin crons cannot skip the sweeps after them', () => {
+    const plugins = TICK.indexOf('runPluginCrons(trigger)');
+    const before = TICK.slice(0, plugins);
+    const after = TICK.slice(plugins);
+    expect(before.lastIndexOf('try {')).toBeGreaterThan(before.lastIndexOf('runSweep('));
+    expect(after.indexOf('} catch')).toBeGreaterThan(-1);
+    expect(after.indexOf('} catch')).toBeLessThan(after.indexOf('runSweep("agent.watches"'));
+  });
+
   it('every registered job has a positive interval and lock TTL', () => {
     for (const j of CRON_JOBS) {
       expect(j.intervalMs, j.name).toBeGreaterThan(0);

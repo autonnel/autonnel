@@ -139,6 +139,7 @@ export default function NewFunnelModal() {
             <Input
               type="text"
               value={form.name}
+              maxLength={100}
               onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
               placeholder="Holiday Promo Funnel"
               autoFocus

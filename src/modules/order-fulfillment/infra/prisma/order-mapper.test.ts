@@ -58,4 +58,17 @@ describe("order-mapper round-trip", () => {
     expect(back.contact?.hashedIdentity).toBe("h_1");
     expect(back.contact?.address?.line1).toBe("1 St");
   });
+
+  it("round-trips the backend order number", () => {
+    const row = { ...toPrisma(order(), "tenant_x"), backendOrderNumber: "1015" };
+    expect(toDomain(row).backendOrderNumber).toBe("1015");
+    expect(toPrisma(toDomain(row), "tenant_x").backendOrderNumber).toBe("1015");
+    expect(toDomain({ ...row, backendOrderNumber: null }).backendOrderNumber).toBeNull();
+  });
+});
+
+describe("toPrisma and tags", () => {
+  it("never writes tags, so a fulfillment save keeps tags set by the tag service", () => {
+    expect(Object.keys(toPrisma(order(), "t1"))).not.toContain("tags");
+  });
 });

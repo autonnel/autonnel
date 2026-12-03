@@ -7,6 +7,7 @@ export interface DiagnosticsFilters {
   startDate: string;
   endDate: string;
   timezone: string;
+  clickIdOnly: boolean;
   /** Incremented on Refresh / committed filter change to trigger a re-fetch. */
   revision: number;
 }
@@ -32,7 +33,7 @@ export function useDiagnosticsQuery<K extends ApiKey>(
   });
 
   const extraKey = extraQuery ? JSON.stringify(extraQuery) : '';
-  const requestKey = `${endpoint}|${filters.funnelId}|${filters.startDate}|${filters.endDate}|${filters.timezone}|${filters.revision}|${extraKey}`;
+  const requestKey = `${endpoint}|${filters.funnelId}|${filters.startDate}|${filters.endDate}|${filters.timezone}|${filters.clickIdOnly}|${filters.revision}|${extraKey}`;
   const lastKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -48,6 +49,7 @@ export function useDiagnosticsQuery<K extends ApiKey>(
         startDate: filters.startDate,
         endDate: filters.endDate,
         timezone: filters.timezone,
+        clid: filters.clickIdOnly ? '1' : '0',
         ...extraQuery,
       },
     })

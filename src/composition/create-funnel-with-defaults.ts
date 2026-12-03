@@ -1,3 +1,4 @@
+import { NO_DOMAIN_MESSAGE, PageDashboardError } from '@/modules/authoring/application/page-dashboard-service';
 import { makeFunnelDashboard } from '@/composition/make-funnel-dashboard';
 import { makeAuthoring } from '@/composition/make-authoring';
 import { authoringDepsFromLocals } from '@/composition/authoring-runtime';
@@ -60,12 +61,14 @@ async function ensureDefaultPage(authoring: Authoring, spec: DefaultPageSpec): P
 export async function createFunnelWithDefaults(input: {
   name: string;
   description?: string | null;
+  tags?: string[];
   locals?: unknown;
 }): Promise<FunnelSummary> {
-  const { funnels } = makeFunnelDashboard();
-  const funnel = await funnels.create({ name: input.name, description: input.description });
-
   const authoring = makeAuthoring(authoringDepsFromLocals(input.locals));
+  if ((await authoring.pageDashboard.listDomains()).length === 0) throw new PageDashboardError(409, NO_DOMAIN_MESSAGE);
+  const { funnels } = makeFunnelDashboard();
+  const funnel = await funnels.create({ name: input.name, description: input.description, tags: input.tags });
+
   for (const spec of DEFAULT_PAGES) {
     const page = await ensureDefaultPage(authoring, spec);
     await authoring.funnelComposing.addStep({ funnelId: funnel.id, stepSlug: page.slug, pageId: page.id });

@@ -8,10 +8,3 @@ export interface CacheAdapter {
   releaseLock(key: string): Promise<void>;
 }
 
-export interface RedirectCacheData {
-  targetUrl: string;
-  funnelId: string;
-  pageType: string;
-  nextStepUrl: string | null;
-  sourcePageId?: string;
-}

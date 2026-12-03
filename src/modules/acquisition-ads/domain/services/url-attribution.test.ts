@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { normalizePath, buildPageIndex, matchPath } from './url-attribution';
+import { normalizePath, normalizeHost, buildPageIndex, matchPath } from './url-attribution';
 
 describe('normalizePath', () => {
   it('keeps only the lowercased path and drops query and fragment', () => {
@@ -87,5 +87,48 @@ describe('matchPath', () => {
   it('ignores funnel steps with no pageId instead of throwing', () => {
     const idx = buildPageIndex([{ id: 'p', slug: 's' }], [{ id: 'f', steps: [{}, { pageId: 'p' }] }]);
     expect(matchPath('/s', idx).funnelId).toBe('f');
+  });
+});
+
+describe('matchPath with per-domain slugs', () => {
+  // Two brands each own a "/lp" page on their own domain.
+  const index = buildPageIndex(
+    [
+      { id: 'lp-a', slug: 'lp', hosts: ['a.com'] },
+      { id: 'lp-b', slug: 'lp', hosts: ['b.com', 'shop.b.com'] },
+      { id: 'solo', slug: 'solo', hosts: ['a.com'] },
+    ],
+    [
+      { id: 'funnel-a', steps: [{ pageId: 'lp-a' }] },
+      { id: 'funnel-b', steps: [{ pageId: 'lp-b' }] },
+      { id: 'funnel-solo', steps: [{ pageId: 'solo' }] },
+    ],
+  );
+
+  it('picks the page attached to the destination host', () => {
+    expect(matchPath('https://B.com/lp?fbclid=1', index)).toMatchObject({ pageId: 'lp-b', funnelId: 'funnel-b', state: 'MATCHED' });
+    expect(matchPath('https://a.com/lp', index)).toMatchObject({ pageId: 'lp-a', funnelId: 'funnel-a' });
+  });
+
+  it('does not guess when a shared path arrives on an unknown host or as a bare path', () => {
+    expect(matchPath('https://tracker.example/lp', index)).toMatchObject({ pageId: null, state: 'UNMATCHED' });
+    expect(matchPath('/lp', index)).toMatchObject({ pageId: null, state: 'UNMATCHED' });
+  });
+
+  it('falls back to the path when exactly one page serves it', () => {
+    expect(matchPath('https://tracker.example/solo', index)).toMatchObject({ pageId: 'solo', funnelId: 'funnel-solo' });
+  });
+});
+
+describe('normalizeHost', () => {
+  it('returns the lowercased host of an absolute or protocol-relative url', () => {
+    expect(normalizeHost('https://Shop.X.com/lp')).toBe('shop.x.com');
+    expect(normalizeHost('//a.com/lp')).toBe('a.com');
+  });
+
+  it('returns null for a bare path or junk', () => {
+    expect(normalizeHost('/lp')).toBeNull();
+    expect(normalizeHost('not a url')).toBeNull();
+    expect(normalizeHost(null)).toBeNull();
   });
 });

@@ -18,9 +18,9 @@ interface RunView {
 // GET -> the most recent AdSyncRun row per connection, for the UI to poll after POST /api/ads/sync.
 // `truncated` is surfaced as-is: a truncated run means that account's spend was only partially
 // fetched, which the UI must be able to flag rather than showing a plain "done".
-// Same ANALYTICS-or-SETTINGS_ADS gate as sync.ts: the per-connection refresh button on
+// Same MARKETING-or-SETTINGS_ADS gate as sync.ts: the per-connection refresh button on
 // Settings -> Ads polls this endpoint too.
-export const GET: APIRoute = withAuthAnyOf([FEATURES.ANALYTICS, FEATURES.SETTINGS_ADS], async () => {
+export const GET: APIRoute = withAuthAnyOf([FEATURES.MARKETING, FEATURES.SETTINGS_ADS], async () => {
   const db = getTenantPrisma();
   const connections: Array<{ id: string; platform: string }> = await db.adAccountConnection.findMany({
     select: { id: true, platform: true },

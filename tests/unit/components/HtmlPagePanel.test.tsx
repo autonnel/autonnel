@@ -8,6 +8,9 @@ function mockFetchSequence(responses: Array<{ status?: number; body: any }>) {
   const calls: Array<{ url: string; init?: RequestInit }> = [];
   const queue = [...responses];
   global.fetch = vi.fn(async (url: any, init?: RequestInit) => {
+    if (String(url) === '/api/page/domains') {
+      return { ok: true, status: 200, json: async () => [{ id: 'd1', host: 'shop.example.com', isPrimary: true, pageCount: 0 }] } as any;
+    }
     calls.push({ url: String(url), init });
     const next = queue.shift();
     if (!next) throw new Error(`Unexpected fetch to ${url}`);
@@ -56,6 +59,8 @@ describe('HtmlPagePanel — Clone Webpage', () => {
       target: { value: 'Imported LP' },
     });
 
+    const primary = (await screen.findByLabelText('shop.example.com')) as HTMLInputElement;
+    await waitFor(() => expect(primary.checked).toBe(true));
     fireEvent.click(screen.getByText('Clone & Create'));
 
     await waitFor(() => expect(calls.length).toBe(3));
@@ -64,6 +69,7 @@ describe('HtmlPagePanel — Clone Webpage', () => {
     expect(JSON.parse(String(calls[0].init?.body))).toMatchObject({
       type: 'custom',
       editorType: 'HTML',
+      domainIds: ['d1'],
     });
 
     expect(calls[1].url).toBe('/api/page/p1/import-html');

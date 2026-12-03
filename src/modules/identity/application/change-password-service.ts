@@ -1,4 +1,5 @@
 import { CredentialPolicy } from '../domain/services/credential-policy';
+import { recordAudit } from '@/lib/audit/record';
 import type {
   UserRepositoryPort, PasswordHasherPort, SessionStorePort, TokenSignerPort,
   DomainEventPublisherPort,
@@ -40,6 +41,12 @@ export class ChangePasswordService {
 
     const sessionsRevoked = await this.sessions.revokeOthersForUser(user.id, session.id);
     await this.events.publish({ type: 'UserPasswordChanged', payload: { userId: user.id } });
+    recordAudit({
+      action: 'user.password_changed',
+      entityType: 'user',
+      entityId: user.id,
+      summary: `Changed the password and signed out ${sessionsRevoked} other session(s)`,
+    });
     return { sessionsRevoked };
   }
 }

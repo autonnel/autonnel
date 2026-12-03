@@ -1,6 +1,7 @@
 import type { PspSlug, RefundKind } from '../../domain/value-objects';
 import type { ClientHandleKind } from '../../domain/value-objects';
 import type { Money } from '../../../shared-kernel/money';
+import type { ResolvedAccount } from '../../../../lib/payments/resolve-account';
 
 export interface PaymentRequestAddress { line1?: string; line2?: string; city?: string; region?: string; countryCode?: string; postalCode?: string }
 export interface PaymentRequestLine { sku: string; title: string; quantity: number; unitPriceMinor: number; currencyCode: string }
@@ -14,6 +15,10 @@ export interface PaymentRequestContext {
   clientIp?: string;
   userAgent?: string;
   locale?: string | null;
+  // Store name of the domain the sale happened on, for provider-hosted UI and card statements.
+  brandName?: string;
+  // The buyer pays by card inside the provider's own card widget (PayPal Card Fields).
+  instrument?: 'card';
 }
 
 export interface ProviderCreateIntentInput { amountMinor: number; currencyCode: string; captureMethod: 'automatic' | 'manual'; idempotencyKey: string; saleRef: string; vaultForReuse?: boolean; context?: PaymentRequestContext; }
@@ -43,6 +48,8 @@ export interface PaymentProviderPort {
   chargeOffSession?(input: ProviderOffSessionChargeInput): Promise<ProviderConfirmResult>;
   // PayPal merged upsell: raise the approved (uncaptured) order's total before the final capture.
   patchOrderAmount?(orderId: string, currencyCode: string, totalMinor: number): Promise<void>;
+  // PayPal Express: the payer's email on an approved (uncaptured) order, for checks that need the real buyer.
+  getPayerEmail?(providerIntentId: string): Promise<string | null>;
   capture(providerIntentId: string, idempotencyKey: string): Promise<ProviderCaptureResult>;
   cancel(providerIntentId: string, idempotencyKey: string): Promise<{ status: string }>;
   // `hint` lets providers whose status query omits the amount report the intent's own amount.
@@ -111,9 +118,11 @@ export interface TransactionRepositoryPort {
   listCharges(intentId: string): Promise<ChargeRow[]>;
 }
 
-export interface TenantConfigPort {
-  configuredProviders(): Promise<PspSlug[]>;
-  providerConfig(slug: PspSlug): Promise<Record<string, string>>;
+export interface PaymentAccountsPort {
+  // Active accounts bound to the domain, in provider registration order.
+  forDomain(domainId: string): Promise<ResolvedAccount[]>;
+  // The intent's own account and binding snapshot, whether or not it is still active or bound.
+  forIntent(intent: PaymentIntent): Promise<ResolvedAccount>;
 }
 
 export type { DomainEventPublisherPort, JobEnqueuePort } from '../../../shared-kernel/event-envelope';

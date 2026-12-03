@@ -1,9 +1,9 @@
 import type { APIRoute } from 'astro';
-import { requireFeature } from '@/modules/identity/published/principal';
+import { featureDenial } from '@/lib/api/feature-denial';
 import { getTenantPrisma } from '@/modules/platform/infra/prisma-tenant-extension';
 import { uploadToS3 } from '@/lib/s3';
-import { getSiteUploadContext, buildUrlFromContext } from '@/lib/services/site-upload';
-import { requireS3Config } from '@/lib/config/storage';
+import { requirePageUploadTarget, buildUrlFromContext } from '@/lib/services/site-upload';
+import { recordPageContentChange } from '@/lib/audit/snapshot';
 
 const MAX_FILE_SIZE = 50 * 1024 * 1024;
 const ALLOWED_TYPES = [
@@ -27,15 +27,15 @@ function err(message: string, status: number): Response {
 }
 
 export const POST: APIRoute = async ({ params, request }) => {
-  await requireFeature('PAGES');
-
-  const uploadCtx = await getSiteUploadContext();
-  if (!uploadCtx) return err('Storage context unavailable', 404);
-
-  const s3Config = await requireS3Config();
+  const denied = featureDenial('PAGES');
+  if (denied) return denied;
 
   const page = await getTenantPrisma().page.findFirst({ where: { id: params.pageId } });
   if (!page) return err('Page not found', 404);
+
+  const target = await requirePageUploadTarget(page.id);
+  if (!target) return err('Page not found', 404);
+  const { uploadCtx, s3Config } = target;
 
   const formData = await request.formData();
   const file = formData.get('file') as File | null;
@@ -53,6 +53,7 @@ export const POST: APIRoute = async ({ params, request }) => {
   const folder = `pages/${params.pageId}/assets`;
   const key = await uploadToS3(buffer, file.name, file.type, folder, s3Config);
   const fullUrl = buildUrlFromContext(key, uploadCtx);
+  recordPageContentChange(page, `Uploaded ${file.name} to page "${page.name}"`, { field: 'assetUploaded', before: null, after: fullUrl });
 
   return new Response(JSON.stringify({ data: [fullUrl] }), {
     status: 200,

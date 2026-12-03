@@ -1,3 +1,10 @@
 ---
-return Astro.redirect('/settings/branding');
+import { checkAuth } from '@/lib/auth/middleware';
+import { settingsLandingHrefFor } from '@/lib/dashboard/landing';
+
+const auth = await checkAuth(Astro);
+if (!auth.authenticated || !auth.user) {
+  return Astro.redirect('/login');
+}
+return Astro.redirect(await settingsLandingHrefFor(auth.user.id));
 ---

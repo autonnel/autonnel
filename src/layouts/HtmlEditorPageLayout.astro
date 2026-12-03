@@ -2,12 +2,10 @@
 // The synchronous <script define:vars> block MUST appear in the DOM before Tracking.
 import Tracking from '@/components/storefront/Tracking.astro';
 import DepthMarkerScroll from '@/components/storefront/DepthMarkerScroll.astro';
-import { getSiteNoindex } from '@/lib/config/keys';
+import { isNoindexHost } from '@/lib/seo/noindex';
+import { requestHost } from '@/lib/branding/domain-identity';
+import { buildFaviconHtml } from '@/lib/storefront/favicon';
 import { NOINDEX_ROBOTS_DIRECTIVE } from '@/lib/seo/robots';
-
-interface Favicon {
-  variants?: Record<string, string | undefined>;
-}
 
 export interface Props {
   tenantId: string;
@@ -17,7 +15,7 @@ export interface Props {
   pageTitle: string;
   pageDescription?: string;
   ogImage?: string;
-  favicon?: Favicon | null;
+  faviconUrl?: string | null;
   rawHtmlContent: string;
   pageCssContent?: string;
   pageHeadContent?: string;
@@ -30,6 +28,8 @@ export interface Props {
   stepIndex?: number;
   funnelCtaUrl?: string | null;
   ssrUrlParams?: Record<string, string>;
+  // Tenant's own hosts; link propagation carries anid only onto these.
+  siblingHosts?: string[];
   serverGeneratedAnid?: string;
   showDraftBanner?: boolean;
   draftBannerText?: string;
@@ -46,7 +46,7 @@ const {
   pageTitle,
   pageDescription = '',
   ogImage,
-  favicon = null,
+  faviconUrl = null,
   rawHtmlContent,
   pageCssContent = '',
   pageHeadContent = '',
@@ -59,6 +59,7 @@ const {
   stepIndex = 0,
   funnelCtaUrl = null,
   ssrUrlParams = {},
+  siblingHosts = [],
   serverGeneratedAnid = '',
   showDraftBanner = false,
   draftBannerText = 'Draft Preview Mode - This is the unpublished version of the page',
@@ -67,34 +68,13 @@ const {
   depthMarker = null,
 } = Astro.props;
 
-const v = favicon?.variants;
-const faviconHtml = v
-  ? [
-      v['favicon.ico']
-        ? `<link rel="icon" href="${v['favicon.ico']}" sizes="32x32">`
-        : '',
-      v['favicon-16x16.png']
-        ? `<link rel="icon" type="image/png" sizes="16x16" href="${v['favicon-16x16.png']}">`
-        : '',
-      v['favicon-32x32.png']
-        ? `<link rel="icon" type="image/png" sizes="32x32" href="${v['favicon-32x32.png']}">`
-        : '',
-      v['apple-touch-icon.png']
-        ? `<link rel="apple-touch-icon" sizes="180x180" href="${v['apple-touch-icon.png']}">`
-        : '',
-      v['android-chrome-192x192.png']
-        ? `<link rel="icon" type="image/png" sizes="192x192" href="${v['android-chrome-192x192.png']}">`
-        : '',
-    ]
-      .filter(Boolean)
-      .join('\n  ')
-  : '';
+const faviconHtml = buildFaviconHtml(faviconUrl);
 
 const ssrParamsQs = Object.keys(ssrUrlParams).length > 0
   ? '?' + new URLSearchParams(ssrUrlParams).toString()
   : '';
 const ctaWithParams = funnelCtaUrl ? `${funnelCtaUrl}${ssrParamsQs}` : null;
-const noindex = await getSiteNoindex().catch(() => false);
+const noindex = await isNoindexHost(requestHost(Astro.request));
 
 ---
 <!DOCTYPE html>
@@ -142,6 +122,7 @@ const noindex = await getSiteNoindex().catch(() => false);
     ctaWithParams,
     serverGeneratedAnid,
     ssrUrlParams,
+    siblingHosts,
   }}>
     window.__AUTONNEL_TENANT_ID__ = tenantId;
     window.__AUTONNEL_API_BASE__ = '';
@@ -156,6 +137,7 @@ const noindex = await getSiteNoindex().catch(() => false);
     window.__AUTONNEL_TENANT_NAME__ = tenantName;
     window.__AUTONNEL_SITE_NAME__ = tenantName;
     window.__AUTONNEL_LINK_PARAMS__ = ssrUrlParams;
+    window.__AUTONNEL_SIBLING_HOSTS__ = siblingHosts;
     if (serverGeneratedAnid) {
       window.__AUTONNEL_SERVER_ANID__ = serverGeneratedAnid;
     }
