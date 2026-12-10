@@ -1,5 +1,89 @@
 # Changelog
 
+## 1.31.0
+
+### Added
+
+- **Shopify Dev Dashboard apps.** Since January 1, 2026 Shopify no longer lets stores create custom apps that show a permanent Admin API access token, so **Settings → Ecommerce** now takes the **Client ID** and **Client secret** of an app created in the Dev Dashboard from the store's own admin (**Authentication → Dev Dashboard app**). autonnel requests a 24-hour token with the client credentials grant, caches it in `ecommerce.shopify_token` and requests a new one 10 minutes before it expires. Saving checks the credentials against Shopify and refuses them with the reason (app in another organization, app not installed, unknown Client ID, wrong store domain). Setup guide: https://autonnel.com/docs/settings/shopify-app
+- **Access token** stays available for legacy custom apps created before 2026. Choosing one mode drops the other's stored credentials.
+
+### Changed
+
+- **The Shopify Connect button only shows when `SHOPIFY_CONNECT_APP_URL` is set.** It no longer defaults to the hosted helper app, which now serves Autonnel Cloud consoles only.
+- **Resync reports why Shopify refused a token** instead of "No active e-commerce backend".
+
+## 1.30.1
+
+### Fixed
+
+- **A spend refresh cut off by Workers no longer blocks every spend sync for an hour.** Manual syncs (`runtime.refreshAdSpend()`, Refresh now) run in `waitUntil`, which Workers end about 30 seconds after the response; the cut-off run never released the shared `ads.insights` lock, which had the hourly sweep's 3600s TTL. Manual syncs now stop starting accounts after 18 seconds (least recently synced first) and take the lock for 60 seconds. The hourly sweep's lock TTL drops to 20 minutes.
+
+### Changed
+
+- **Ad creatives and daily metrics are written in one statement per account** (`INSERT ... ON CONFLICT` over a jsonb parameter) instead of one upsert per row. An account with about 100 ads took 50 to 100 seconds, almost all of it database round trips.
+- **The active-account spend sync runs every 5 minutes** instead of 10, and the ad sweeps start at the beginning of the scheduled tick, beside the other sweeps, instead of about 4 minutes in.
+- Accounts are synced through a pool of 6 workers instead of fixed batches of 6, so one slow account no longer holds up the others.
+
+## 1.30.0
+
+### Added
+
+- **Spend of active ad accounts refreshes every 10 minutes.** A new `ads.insights.active` cron re-pulls today and yesterday (daily, hourly and country rows) for the accounts that had spend in the last 2 days. It shares the hourly sync's lock and is skipped in a tick where the hourly sync ran. Thumbnails stay on the hourly sync.
+- **`runtime.refreshAdSpend()`** for plugins starts the same sync in the background, at most once per tenant every 2 minutes, and returns `{ started: true }` or `{ started: false, reason: 'cooldown' | 'busy', retryAfterSeconds }`. `read.adSyncStatus()` also returns `lastRunAt` (start of the latest account sync, failed ones included) and `syncing` (a sync started in the last 15 minutes is still running).
+- Cron catalog entries can share another job's lock with `lockAs`.
+
+### Changed
+
+- The ad sync runs 6 accounts at a time instead of 3.
+
+## 1.29.2
+
+### Fixed
+
+- **Meta ad thumbnails are 320px again.** The size was sent as top-level query parameters, which Meta ignores for the nested creative, so every thumbnail came back 64x64. It is now a parameter of the `creative` field. Thumbnails copied by 1.29.0 or 1.29.1 are re-copied once their `thumbnailKey` is cleared.
+
+## 1.29.1
+
+### Fixed
+
+- **Concurrent outbound fetches on Node no longer fail closed.** When several `safeFetch` calls started together before the DNS and pinned-client probes finished, all but the first were rejected with "this runtime provides neither DNS validation nor address pinning". `ads:backfill-thumbnails` hit this on every ad; Workers were not affected.
+- **`ads:backfill-thumbnails` no longer abandons uploads after 1 ms.** Its unbounded budget became a 1 ms timer. The command now also exits when it is done instead of being held open by keep-alive sockets.
+
+## 1.29.0
+
+### Added
+
+- **Ad creative sync with thumbnails.** The ad sync stores each ad's creative (format, headline, body) and keeps a copy of its thumbnail in site storage. `npx autonnel ads:backfill-thumbnails` fills existing ads.
+- **`read.adCreatives` for plugins.** Returns an ad's creative fields and thumbnail URL by ad id (at most 1000 ids per call).
+- **`leading` slot on `MetricsTableRow`.** Renders content (such as a thumbnail) before the row label; rows without it look the same.
+
+## 1.28.2
+
+### Changed
+
+- **NTT America (ASN 2914) counts as a crawler network.** Meta re-opens ad links from NTT addresses with a phone user agent and an `l.facebook.com` referer, and these visits never run the page's JS. Analytics, Page data and Affiliate leave traffic from ASN 2914 out when "Click ID & non-DC only" is on, including past data. In Ad Journey, visits from ASN 2914 stop counting as real visitors from the next rollup on; visits already rolled up keep their flag. Storefront 404s from ASN 2914 are counted as crawler hits.
+
+## 1.28.1
+
+### Fixed
+
+- **Closing the PayPal window showed "PayPal checkout failed".** When a buyer closed the PayPal window before it finished loading, the PayPal SDK reported it as an error, so the PayPal Express button and the PayPal button in the payment form showed "PayPal checkout failed. Please try again." and recorded a `PAYPAL_ERROR`. It is now handled as a cancel: no message and no error event, and clicking PayPal again reuses the same order.
+
+## 1.28.0
+
+### Fixed
+
+- **Checkout could submit an empty cart.** The checkout session (cart, coupon, buyer, linked sale) was kept in Workers KV, which can return the previous value for up to a minute after a write. A buyer who picked a product and paid within that window could get `Cannot assemble a checkout from an empty cart` and the PayPal button showed "PayPal checkout failed". Sessions are now stored in Postgres (new table `checkout_sessions`), so the submit always sees the cart the previous request wrote. The session written at submit is now saved before the response instead of after it.
+
+### Changed
+
+- The daily `maintenance.jobs` sweep deletes expired checkout sessions.
+- Sessions created in KV before the upgrade are still read when no row exists, so buyers who are mid-checkout or on an upsell page during the deploy keep their cart. This fallback will be removed in a later release; KV sessions expire after an hour.
+
+### Upgrading
+
+- Run `db:push`. The diff must be only the new table `checkout_sessions` and its `expiresAt` index. Push before deploying: the new code reads and writes this table on every checkout request.
+
 ## 1.27.1
 
 ### Fixed
