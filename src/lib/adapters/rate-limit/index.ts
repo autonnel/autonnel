@@ -32,6 +32,7 @@ export const RATE_LIMITS = {
   // Manual "refresh now" ad insights sync: at most one trigger per tenant per 60s, so a user
   // mashing the button can't burn the ad platforms' rate limits.
   ADS_INSIGHTS_MANUAL_REFRESH: { limit: 1, windowSeconds: 60 },
+  ADS_INSIGHTS_ACTIVE_REFRESH: { limit: 1, windowSeconds: 120 },
 } as const;
 
 export type RateLimitRule = { limit: number; windowSeconds: number };

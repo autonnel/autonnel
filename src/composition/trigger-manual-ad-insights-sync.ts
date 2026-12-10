@@ -1,7 +1,6 @@
 import { runWithRequestDb, disposeRequestDb } from '@/lib/db';
 import { runWithTenant, getCurrentTenantId } from '@/lib/tenant/context';
 import { getCache } from '@/lib/adapters/cache';
-import { CRON_JOBS } from '@/lib/cron/catalog';
 import { SYNC_WINDOW_DAYS } from '@/modules/acquisition-ads/application/sync-ad-insights.service';
 import { createLogger } from '@/lib/logger';
 import { makeAcquisitionAds } from './make-acquisition-ads';
@@ -16,6 +15,8 @@ interface CfLocals {
 export interface BeginManualSyncInput {
   locals: unknown;
   connectionId?: string;
+  // 'active' re-pulls only the recently spending accounts (SyncAdInsightsService.syncActive).
+  scope?: 'all' | 'active';
 }
 
 // Reuses the EXACT lock key src/lib/cron/run-sweep.ts derives for the "ads.insights" job
@@ -30,7 +31,12 @@ export interface BeginManualSyncInput {
 // runWithTenant(DEFAULT_TENANT, ...) with no per-tenant fan-out. If that ever changes, whoever
 // makes the sweep per-tenant should key this lock the same new way.
 const SHARED_LOCK_KEY = 'cron:lock:ads.insights';
-const SHARED_LOCK_TTL_SECONDS = CRON_JOBS.find((j) => j.name === 'ads.insights')?.lockTtlSeconds ?? 3600;
+// Workers end waitUntil work about 30s after the response, and a run cut off there never releases
+// the lock. So a manual run stops starting accounts after MANUAL_BUDGET_MS, and its lock expires on
+// its own soon after even if the run is cut off (60s is the KV minimum TTL). On 2026-12-10 a
+// cut-off refresh holding the hourly sweep's 3600s TTL blocked every sync for an hour.
+export const MANUAL_BUDGET_MS = 18_000;
+const SHARED_LOCK_TTL_SECONDS = 60;
 
 // Attempts to take the shared lock and, if successful, runs the sync in the background on its own
 // request-db scope -- same waitUntil-or-fire pattern as triggerFirstConnectBackfill (see
@@ -45,8 +51,8 @@ export async function beginManualAdInsightsSync(input: BeginManualSyncInput): Pr
   // holder token/fencing to check it is still the current holder's own lock. Before this file,
   // cron:lock:ads.insights had exactly one caller (the hourly sweep), so a stale release could
   // only ever race a future tick of that same job. This is now a SECOND independent caller of the
-  // identical key. If this background sync ever ran past SHARED_LOCK_TTL_SECONDS (currently the
-  // sweep's own 3600s), the lock would expire and could be re-acquired by a fresh run (cron or
+  // identical key. If this background sync ever ran past SHARED_LOCK_TTL_SECONDS (60s, past the
+  // waitUntil limit), the lock would expire and could be re-acquired by a fresh run (cron or
   // another manual trigger); this call's own `.finally(() => cache.releaseLock(...))` would then
   // delete THAT run's lock instead of its own, letting a third run start concurrently. This is an
   // inherited limitation of the shared primitive, not something introduced here, and fencing it
@@ -56,6 +62,7 @@ export async function beginManualAdInsightsSync(input: BeginManualSyncInput): Pr
 
   const tenantId = getCurrentTenantId();
   const connectionId = input.connectionId;
+  const scope = input.scope ?? 'all';
 
   const task = runWithRequestDb(async () => {
     try {
@@ -66,8 +73,11 @@ export async function beginManualAdInsightsSync(input: BeginManualSyncInput): Pr
           if (result.status === 'FAILED') {
             log.error('manual ad insights sync failed for one connection', { tenantId, connectionId, error: result.error });
           }
+        } else if (scope === 'active') {
+          const summary = await ads.syncInsights.syncActive({ budgetMs: MANUAL_BUDGET_MS });
+          log.info('manual active ad insights sync complete', { tenantId, ...summary });
         } else {
-          const summary = await ads.syncInsights.syncAll();
+          const summary = await ads.syncInsights.syncAll({ budgetMs: MANUAL_BUDGET_MS });
           log.info('manual ad insights sync complete', { tenantId, ...summary });
         }
       });

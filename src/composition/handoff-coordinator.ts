@@ -7,6 +7,27 @@ import type { SubmitHandoffCommand, HandoffResult } from '@/modules/commerce-gat
 const logger = createLogger('HandoffCoordinator');
 
 export const PARENT_TAG_PREFIX = 'autonnel:parent:';
+export const ORDER_TAG_PREFIX = 'autonnel:order:';
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+// The Order row is written by the same payment.captured delivery that enqueues the handoff, so an
+// inline handoff job can start first. Wait briefly for it, then push untagged rather than hold the
+// backend order back.
+export async function orderTagsForSale(
+  saleRef: string,
+  findOrderNumber: (saleRef: string) => Promise<string | null>,
+  opts: { attempts?: number; delayMs?: number; wait?: (ms: number) => Promise<void> } = {},
+): Promise<string[]> {
+  const { attempts = 10, delayMs = 300, wait = sleep } = opts;
+  for (let i = 0; i < attempts; i++) {
+    const orderNumber = await findOrderNumber(saleRef);
+    if (orderNumber) return [`${ORDER_TAG_PREFIX}${orderNumber}`];
+    if (i < attempts - 1) await wait(delayMs);
+  }
+  logger.warn('handoff pushed without order tag: no Order for sale yet', { saleRef });
+  return [];
+}
 
 export interface IndependentUpsellLine {
   variantExternalId: string;

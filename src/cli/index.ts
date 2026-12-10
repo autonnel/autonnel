@@ -30,6 +30,7 @@ Usage:
   npx autonnel totp:reset --email <email>            Remove a user's authenticator app (lost phone)
   npx autonnel ads:mark-token-connections          Mark pixel/token ad connections as conversions-only so the insights sync skips them
   npx autonnel ads:backfill-breakdowns [--days 90] Backfill hourly and per-country ad spend history (max 400 days)
+  npx autonnel ads:backfill-thumbnails [--connection <id>] Copy Meta ad thumbnails of the last 30 days into the site bucket (run once after deploying)
   npx autonnel api-keys:assign-owner [--email a@b.c] Give API keys without an owner to the first Admin (or the given member)
   npx autonnel orders:backfill-payment-provider    Record the payment provider on existing orders from their payment intents (idempotent)
   npx autonnel payments:migrate-accounts           Turn the old payment config into payment accounts (no domain is bound)
@@ -142,6 +143,11 @@ async function runCommand(command: string, rest: string[]): Promise<void> {
     case 'ads:backfill-breakdowns': {
       const { runAdsBackfillBreakdownsCli } = await import('./ads-backfill-breakdowns.js');
       await runAdsBackfillBreakdownsCli(rest);
+      return;
+    }
+    case 'ads:backfill-thumbnails': {
+      const { runAdsBackfillThumbnailsCli } = await import('./ads-backfill-thumbnails.js');
+      await runAdsBackfillThumbnailsCli(rest);
       return;
     }
     case 'schema:compose': {

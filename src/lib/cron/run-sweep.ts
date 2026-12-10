@@ -6,6 +6,7 @@ const log = createLogger("Cron:sweep");
 
 const lockTtlByName = new Map(CRON_JOBS.map((j) => [j.name, j.lockTtlSeconds]));
 const intervalByName = new Map(CRON_JOBS.map((j) => [j.name, j.intervalMs]));
+const lockNameByName = new Map(CRON_JOBS.map((j) => [j.name, j.lockAs ?? j.name]));
 
 export function cronLockKey(name: string): string {
   return `cron:lock:${name}`;
@@ -53,7 +54,7 @@ export async function runSweep<T>(
 
   let locked = false;
   if (ttl) {
-    locked = await cache.acquireLock(cronLockKey(name), ttl);
+    locked = await cache.acquireLock(cronLockKey(lockNameByName.get(name) ?? name), ttl);
     if (!locked) {
       log.info("cron sweep skipped (locked by concurrent tick)", { sweep: name });
       return undefined;
@@ -76,7 +77,18 @@ export async function runSweep<T>(
     log.error("cron sweep failed", { sweep: name, error: err });
     return undefined;
   } finally {
-    if (locked) await cache.releaseLock(cronLockKey(name));
+    if (locked) await cache.releaseLock(cronLockKey(lockNameByName.get(name) ?? name));
+  }
+}
+
+// Lets a sweep that just covered another one's work push that one's next run back a full interval.
+export async function markSweepRan(name: string): Promise<void> {
+  const intervalMs = intervalByName.get(name);
+  if (!intervalMs) return;
+  try {
+    await getCache().set(lastRunKey(name), Date.now(), Math.ceil(intervalMs / 1000));
+  } catch (err) {
+    log.warn("cron sweep marker write failed", { sweep: name, error: err });
   }
 }
 

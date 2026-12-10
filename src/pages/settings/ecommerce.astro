@@ -22,6 +22,9 @@ interface EcommerceConfigValue {
   fulfillmentMode?: 'merged' | 'split';
 }
 
+const shopifyConnectAppUrl = readEnv('SHOPIFY_CONNECT_APP_URL') || '';
+const defaultShopifyAuthMode: 'app' | 'token' = shopifyConnectAppUrl ? 'token' : 'app';
+
 const stored = await getConfig<EcommerceConfigValue>('ecommerce.config').catch(() => undefined);
 
 function normalizeProvider(value: unknown): 'SHOPIFY' | 'WOOCOMMERCE' | 'PICOCART' {
@@ -35,7 +38,7 @@ let initial: {
   hasConfig: boolean;
   provider: 'SHOPIFY' | 'WOOCOMMERCE' | 'PICOCART';
   fulfillmentMode: 'merged' | 'split';
-  shopify: { shopDomain: string; apiVersion: string; disableNotifications: boolean };
+  shopify: { shopDomain: string; apiVersion: string; disableNotifications: boolean; clientId: string; authMode: 'app' | 'token' };
   woo: { siteUrl: string; apiVersion: string };
   picocart: { baseUrl: string; apiVersion: string };
 };
@@ -55,8 +58,10 @@ if (stored) {
             apiVersion: typeof creds.apiVersion === 'string' ? creds.apiVersion : '2025-01',
             disableNotifications:
               typeof creds.disableNotifications === 'boolean' ? creds.disableNotifications : true,
+            clientId: typeof creds.clientId === 'string' ? creds.clientId : '',
+            authMode: creds.clientId && creds.clientSecret ? 'app' : 'token',
           }
-        : { shopDomain: '', apiVersion: '2025-01', disableNotifications: true },
+        : { shopDomain: '', apiVersion: '2025-01', disableNotifications: true, clientId: '', authMode: defaultShopifyAuthMode },
     woo:
       provider === 'WOOCOMMERCE'
         ? {
@@ -77,14 +82,12 @@ if (stored) {
     hasConfig: false,
     provider: 'SHOPIFY',
     fulfillmentMode: 'merged',
-    shopify: { shopDomain: '', apiVersion: '2025-01', disableNotifications: true },
+    shopify: { shopDomain: '', apiVersion: '2025-01', disableNotifications: true, clientId: '', authMode: defaultShopifyAuthMode },
     woo: { siteUrl: '', apiVersion: 'wc/v3' },
     picocart: { baseUrl: '', apiVersion: '2024-01' },
   };
 }
 
-const DEFAULT_SHOPIFY_CONNECT_APP_URL = 'https://shopify-app.autonnel.com';
-const shopifyConnectAppUrl = readEnv('SHOPIFY_CONNECT_APP_URL') || DEFAULT_SHOPIFY_CONNECT_APP_URL;
 ---
 
 <DashboardLayout

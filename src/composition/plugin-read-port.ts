@@ -11,7 +11,7 @@ import type { PluginLlmPort, PluginReadExternalConversion, PluginReadOrder, Plug
 import { resolveVisibleFunnels } from '../lib/policy/visible-funnels';
 import { paymentMethodKey } from '../lib/analytics/payment-methods';
 import { readOrdersByBuyer, readPaymentMethods, readPendingIntentsByBuyer } from './plugin-read-port-buyer';
-import { readAdCountryMetrics, readAdMetrics, readAdMetricsByHour, readAdSyncStatus } from './plugin-read-port-ads';
+import { readAdCountryMetrics, readAdCreatives, readAdMetrics, readAdMetricsByHour, readAdSyncStatus } from './plugin-read-port-ads';
 
 export const READ_SETTLE_LAG_MS = 30_000;
 export const MAX_ROWS = 50_000;
@@ -328,6 +328,7 @@ export function makePluginReadPort(): PluginReadPort {
     adMetrics: readAdMetrics,
     adMetricsByHour: readAdMetricsByHour,
     adCountryMetrics: readAdCountryMetrics,
+    adCreatives: readAdCreatives,
     adSyncStatus: readAdSyncStatus,
 
     ordersByBuyer: readOrdersByBuyer,

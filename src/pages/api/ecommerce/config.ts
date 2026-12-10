@@ -3,6 +3,11 @@ import { withAuth, jsonResponse } from '@/lib/api-helpers';
 import { FEATURES } from '@/lib/rbac';
 import { defineRoute, ApiError } from '@/lib/api/define-route';
 import { getConfig, setConfig, deleteConfig } from '@/lib/config/get-config';
+import {
+  requestClientCredentialsToken,
+  ShopifyTokenError,
+  SHOPIFY_TOKEN_CACHE_KEY,
+} from '@/modules/commerce-gateway/infra/backends/shopify/client-credentials';
 import type {
   EcommerceConfigWire,
   EcommerceProvider,
@@ -21,10 +26,13 @@ interface EcommerceConfigValue {
 function maskCredentials(provider: string, creds: Record<string, unknown>): Record<string, unknown> {
   if (provider === 'SHOPIFY') {
     const token = (creds.accessToken as string) || '';
+    const secret = (creds.clientSecret as string) || '';
     return {
       shopDomain: creds.shopDomain || '',
       apiVersion: creds.apiVersion || '',
       accessToken: token ? `${token.slice(0, 4)}••••••••` : '',
+      clientId: creds.clientId || '',
+      clientSecret: secret ? `${secret.slice(0, 4)}••••••••` : '',
       disableNotifications: typeof creds.disableNotifications === 'boolean' ? creds.disableNotifications : true,
     };
   }
@@ -53,7 +61,9 @@ function validateCredentials(provider: string, credentials: Record<string, unkno
   if (!credentials || typeof credentials !== 'object') return 'credentials are required';
   if (provider === 'SHOPIFY') {
     if (!credentials.shopDomain) return 'shopDomain is required';
-    if (!credentials.accessToken) return 'accessToken is required';
+    if (!credentials.accessToken && !(credentials.clientId && credentials.clientSecret)) {
+      return 'clientId and clientSecret, or accessToken, are required';
+    }
     return null;
   }
   if (provider === 'WOOCOMMERCE') {
@@ -68,6 +78,36 @@ function validateCredentials(provider: string, credentials: Record<string, unkno
     return null;
   }
   return 'invalid provider';
+}
+
+const filled = (v: unknown) => typeof v === 'string' && v.trim() !== '';
+
+// A Dev Dashboard app (client ID + secret) and a legacy custom app token are alternatives: the
+// one sent last wins and the other is dropped. App credentials are checked against Shopify here
+// so a wrong secret or a store outside the app's organization fails at save time, not at checkout.
+async function applyShopifyAuthMode(
+  merged: Record<string, unknown>,
+  input: Record<string, unknown> | undefined,
+): Promise<Record<string, unknown>> {
+  const next = { ...merged };
+  if (filled(input?.accessToken) && !filled(input?.clientId) && !filled(input?.clientSecret)) {
+    delete next.clientId;
+    delete next.clientSecret;
+    return next;
+  }
+  if (!filled(next.clientId) || !filled(next.clientSecret)) return next;
+  delete next.accessToken;
+  try {
+    await requestClientCredentialsToken({
+      shopDomain: String(next.shopDomain ?? '').trim(),
+      clientId: String(next.clientId).trim(),
+      clientSecret: String(next.clientSecret).trim(),
+    });
+  } catch (error) {
+    if (error instanceof ShopifyTokenError) throw new ApiError(400, error.message);
+    throw error;
+  }
+  return next;
 }
 
 function normalizeFulfillmentMode(value: unknown): FulfillmentMode {
@@ -121,8 +161,11 @@ export const PUT = defineRoute('PUT /api/ecommerce/config', { feature: 'SETTINGS
     if (err) throw new ApiError(400, err);
   }
 
-  if (provider === 'SHOPIFY' && typeof nextCredentials.disableNotifications !== 'boolean') {
-    nextCredentials.disableNotifications = true;
+  if (provider === 'SHOPIFY') {
+    if (typeof nextCredentials.disableNotifications !== 'boolean') nextCredentials.disableNotifications = true;
+    nextCredentials = await applyShopifyAuthMode(nextCredentials, credentials as Record<string, unknown> | undefined);
+    const err = validateCredentials(provider, nextCredentials);
+    if (err) throw new ApiError(400, err);
   }
 
   const value: EcommerceConfigValue = {
@@ -132,6 +175,7 @@ export const PUT = defineRoute('PUT /api/ecommerce/config', { feature: 'SETTINGS
     fulfillmentMode: normalizeFulfillmentMode(fulfillmentMode ?? existing?.fulfillmentMode ?? 'merged'),
   };
   await setConfig(KEY, value);
+  await deleteConfig(SHOPIFY_TOKEN_CACHE_KEY);
 
   return {
     provider: value.provider,
@@ -143,5 +187,6 @@ export const PUT = defineRoute('PUT /api/ecommerce/config', { feature: 'SETTINGS
 
 export const DELETE: APIRoute = withAuth(FEATURES.SETTINGS_ECOMMERCE, async () => {
   await deleteConfig(KEY);
+  await deleteConfig(SHOPIFY_TOKEN_CACHE_KEY);
   return jsonResponse({ success: true });
 });

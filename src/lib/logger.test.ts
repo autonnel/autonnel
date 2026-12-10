@@ -24,6 +24,13 @@ describe("createLogger", () => {
     expect(line.error.name).toBe("Error");
   });
 
+  it("adds a shortened cause to meta.error", () => {
+    const spy = vi.spyOn(console, "log").mockImplementation(() => {});
+    createLogger("Platform").error("boom", { error: new Error("outer", { cause: new Error("x".repeat(5000)) }) });
+    const line = JSON.parse(spy.mock.calls[0][0] as string);
+    expect(line.error.cause).toHaveLength(2000);
+  });
+
   it("child appends a sub-module segment", () => {
     const spy = vi.spyOn(console, "log").mockImplementation(() => {});
     createLogger("CronJob").child("outbox").info("drain");

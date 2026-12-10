@@ -1,10 +1,13 @@
 import { execSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
 import { Client } from 'pg';
 import { runWithTenant } from '../lib/tenant/context';
 import { getBasePrisma } from '../lib/db';
-import { assertTimeZone, coveredConnectionIds, fallbackAccountsOf, readAdCountryMetrics, readAdMetrics, readAdMetricsByHour } from './plugin-read-port-ads';
+import { getStorageContext } from '../lib/config/storage';
+import { assertTimeZone, coveredConnectionIds, fallbackAccountsOf, readAdCountryMetrics, readAdCreatives, readAdMetrics, readAdMetricsByHour } from './plugin-read-port-ads';
+
+vi.mock('../lib/config/storage', () => ({ getStorageContext: vi.fn() }));
 
 describe('assertTimeZone', () => {
   it('accepts IANA names', () => {
@@ -312,5 +315,50 @@ describe.skipIf(!serverUrl)('ad read port SQL (Postgres)', () => {
       ['2026-11-22', 'America/New_York', 'US', 400, 'ad_crNy', null],
       ['2026-11-22', 'America/New_York', 'ZZ', 200, 'ad_crNy', null],
     ]);
+  });
+
+  describe('readAdCreatives', () => {
+    const storage = (withS3: boolean) =>
+      vi.mocked(getStorageContext).mockResolvedValue({ s3Config: withS3 ? ({} as never) : null, staticDomain: null, primaryDomain: null, staticBase: 'https://static.example.com' });
+    const setCreative = (crid: string, data: Record<string, unknown>) => db().adCreative.update({ where: { id: crid }, data });
+
+    it('rejects more than 1000 ids and returns [] for none', async () => {
+      await expect(asA(() => readAdCreatives({ adIds: Array.from({ length: 1001 }, (_, i) => `x${i}`) }))).rejects.toThrow('adCreatives accepts at most 1000 ids');
+      expect(await asA(() => readAdCreatives({ adIds: [] }))).toEqual([]);
+    });
+
+    it('picks the most recently seen creative when an ad id is in two connections', async () => {
+      await connection('c1', null);
+      await connection('c2', null);
+      await creative('crA', 'c1');
+      await creative('crB', 'c2');
+      await db().adCreative.updateMany({ where: { id: { in: ['crA', 'crB'] } }, data: { externalAdId: 'same' } });
+      await setCreative('crA', { headline: 'old', lastSeenAt: new Date('2026-11-01T00:00:00Z') });
+      await setCreative('crB', { headline: 'new', lastSeenAt: new Date('2026-11-20T00:00:00Z') });
+      const rows = await asA(() => readAdCreatives({ adIds: ['same'] }));
+      expect(rows).toEqual([{ platform: 'meta', adId: 'same', format: null, headline: 'new', body: null, thumbnailUrl: null }]);
+    });
+
+    it('builds the thumbnail URL from the stored copy, the source URL or nothing', async () => {
+      await connection('c1', null);
+      await creative('crK', 'c1');
+      await creative('crS', 'c1');
+      await creative('crN', 'c1');
+      await setCreative('crK', { thumbnailKey: 'ad-creatives/c1/a.jpg', thumbnailSourceUrl: 'https://cdn.meta/a.jpg', format: 'IMAGE' });
+      await setCreative('crS', { thumbnailSourceUrl: 'https://cdn.meta/s.jpg' });
+      const ids = ['ad_crK', 'ad_crS', 'ad_crN'];
+      const byId = async () => Object.fromEntries((await asA(() => readAdCreatives({ adIds: ids }))).map((r) => [r.adId, r]));
+
+      storage(true);
+      let r = await byId();
+      expect(r.ad_crK.thumbnailUrl).toBe('https://static.example.com/ad-creatives/c1/a.jpg');
+      expect(r.ad_crK.format).toBe('IMAGE');
+      expect(r.ad_crS.thumbnailUrl).toBe('https://cdn.meta/s.jpg');
+      expect(r.ad_crN.thumbnailUrl).toBeNull();
+
+      storage(false);
+      r = await byId();
+      expect(r.ad_crK.thumbnailUrl).toBe('https://cdn.meta/a.jpg');
+    });
   });
 });

@@ -16,6 +16,8 @@ export interface MetricsTableRow {
   onToggle?: () => void;
   onOpen?: () => void;
   warning?: string;
+  // Rendered immediately before the label, e.g. a thumbnail.
+  leading?: React.ReactNode;
   // Badges or markers shown after the label.
   extra?: React.ReactNode;
   // Markers rendered after a cell value, keyed by column id.
@@ -255,6 +257,7 @@ export default function MetricsTable({ mode, keyHeader, rows, total, totalWarnin
                       )}
                       <span className="min-w-0">
                         <span className="flex items-center gap-1.5">
+                          {row.leading && <span className="shrink-0">{row.leading}</span>}
                           {row.tag && <span className="shrink-0 text-[11px] font-normal text-ds-muted">{row.tag}</span>}
                           {row.onOpen ? (
                             <button type="button" onClick={row.onOpen} title={row.label} className="block truncate text-left hover:text-ds-accent hover:underline">

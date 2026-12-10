@@ -105,6 +105,16 @@ export interface TenantConfigPort {
   get(key: string, envFallback?: string): Promise<string | null>;
 }
 
+export type CreativeFormat = 'video' | 'image' | 'carousel' | 'dynamic' | 'other';
+
+export interface CreativeContent {
+  creativeExternalId: string | null;
+  format: CreativeFormat | null;
+  headline: string | null;
+  body: string | null;
+  thumbnailSourceUrl: string | null;
+}
+
 export interface CreativeUpsert {
   externalAdId: string;
   name: string;
@@ -118,13 +128,25 @@ export interface CreativeUpsert {
   autoFunnelId: string | null;
   matchState: MatchState;
   lastSeenAt: Date;
+  // undefined leaves the stored content columns untouched.
+  creative?: CreativeContent | null;
 }
 
-export interface CreativeRow extends CreativeUpsert {
+export interface CreativeRow extends Omit<CreativeUpsert, 'creative'>, CreativeContent {
+  thumbnailKey: string | null;
+  thumbnailForCreativeId: string | null;
   id: string;
   connectionId: string;
   platform: string;
   manualFunnelId: string | null;
+}
+
+export interface ThumbnailCandidate {
+  id: string;
+  connectionId: string;
+  externalAdId: string;
+  creativeExternalId: string;
+  thumbnailSourceUrl: string;
 }
 
 export interface AdCreativeRepositoryPort {
@@ -134,6 +156,8 @@ export interface AdCreativeRepositoryPort {
   findById(creativeId: string): Promise<CreativeRow | null>;
   setManualFunnel(creativeId: string, funnelId: string | null): Promise<void>;
   setAutoFunnel(creativeId: string, funnelId: string): Promise<void>;
+  listThumbnailCandidates(args: { creativeIds: string[] }): Promise<ThumbnailCandidate[]>;
+  saveThumbnail(id: string, key: string, forCreativeId: string): Promise<void>;
 }
 
 export interface DailyMetricUpsert {
@@ -207,6 +231,7 @@ export interface AdInsightRow {
   adsetExternalId: string | null;
   adsetName: string | null;
   destinationUrl: string | null;
+  creative?: CreativeContent | null;
   // YYYY-MM-DD in the ad account's own reporting timezone. Never converted.
   date: string;
   currency: string;

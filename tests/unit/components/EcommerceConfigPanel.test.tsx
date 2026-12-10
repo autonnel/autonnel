@@ -1,16 +1,17 @@
 // @vitest-environment jsdom
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import * as apiClient from '@/lib/api/client';
 import EcommerceConfigPanel from '@/components/settings/EcommerceConfigPanel';
 
 const APP_URL = 'https://shopify-helper.example.com';
 
-function baseInitial() {
+function baseInitial(authMode: 'app' | 'token' = 'token') {
   return {
     hasConfig: false,
     provider: 'SHOPIFY' as const,
     fulfillmentMode: 'merged' as const,
-    shopify: { shopDomain: '', apiVersion: '2025-01', disableNotifications: true },
+    shopify: { shopDomain: '', apiVersion: '2025-01', disableNotifications: true, clientId: '', authMode },
     woo: { siteUrl: '', apiVersion: 'wc/v3' },
     picocart: { baseUrl: '', apiVersion: '2024-01' },
   };
@@ -65,5 +66,39 @@ describe('EcommerceConfigPanel Shopify connect', () => {
     );
     await new Promise((r) => setTimeout(r, 30));
     expect((screen.getByLabelText('Access Token') as HTMLInputElement).value).toBe('');
+  });
+});
+
+describe('EcommerceConfigPanel Shopify authentication', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('sends only the client ID and secret in Dev Dashboard app mode', async () => {
+    const apiCall = vi.spyOn(apiClient, 'apiCall').mockResolvedValue({} as never);
+    render(<EcommerceConfigPanel initial={baseInitial('app')} shopifyConnectAppUrl="" />);
+    expect(screen.queryByLabelText('Access Token')).toBeNull();
+    fireEvent.change(screen.getByLabelText('Shop Domain'), { target: { value: 'demo.myshopify.com' } });
+    fireEvent.change(screen.getByLabelText('Client ID'), { target: { value: 'cid_1' } });
+    fireEvent.change(screen.getByLabelText('Client secret'), { target: { value: 'shpss_1' } });
+    fireEvent.click(screen.getByRole('button', { name: /Save/ }));
+    await waitFor(() => expect(apiCall).toHaveBeenCalledWith('PUT /api/ecommerce/config', expect.anything()));
+    const body = apiCall.mock.calls.find(([route]) => route === 'PUT /api/ecommerce/config')![1] as { credentials: Record<string, unknown> };
+    expect(body.credentials).toMatchObject({ shopDomain: 'demo.myshopify.com', clientId: 'cid_1', clientSecret: 'shpss_1' });
+    expect(body.credentials).not.toHaveProperty('accessToken');
+  });
+
+  it('sends only the access token after switching to token mode', async () => {
+    const apiCall = vi.spyOn(apiClient, 'apiCall').mockResolvedValue({} as never);
+    render(<EcommerceConfigPanel initial={baseInitial('app')} shopifyConnectAppUrl="" />);
+    fireEvent.click(screen.getByLabelText(/^Access token/));
+    fireEvent.change(screen.getByLabelText('Shop Domain'), { target: { value: 'demo.myshopify.com' } });
+    fireEvent.change(screen.getByLabelText('Access Token'), { target: { value: 'shpat_legacy' } });
+    fireEvent.click(screen.getByRole('button', { name: /Save/ }));
+    await waitFor(() => expect(apiCall).toHaveBeenCalledWith('PUT /api/ecommerce/config', expect.anything()));
+    const body = apiCall.mock.calls.find(([route]) => route === 'PUT /api/ecommerce/config')![1] as { credentials: Record<string, unknown> };
+    expect(body.credentials).toMatchObject({ accessToken: 'shpat_legacy' });
+    expect(body.credentials).not.toHaveProperty('clientId');
+    expect(body.credentials).not.toHaveProperty('clientSecret');
   });
 });

@@ -93,7 +93,8 @@ function clipBytes(text: string, max: number): string {
 export function capToolResult(result: unknown, maxBytes = MAX_TOOL_BYTES): unknown {
   const body = JSON.stringify(result ?? null);
   const size = byteLength(body);
-  if (size <= maxBytes) return result;
+  // Plain JSON only: the forced final answer re-validates history, and undefined or Date fails it.
+  if (size <= maxBytes) return JSON.parse(body);
   const note = `Result was ${size} bytes; only the first part is returned as raw JSON text`;
   const envelope = byteLength(JSON.stringify({ truncated: true, note, data: '' }));
   // JSON escaping can grow the clipped text, so leave room for it.

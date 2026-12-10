@@ -295,7 +295,7 @@ export function streamTurn(input: {
     } catch (error) {
       ({ answer, trace } = partial.result());
       if (!abort.signal.aborted) {
-        logger.error('Agent chat failed', { error });
+        logger.error('Agent chat failed', { error, conversationId, modelId: resolved.modelId, toolCalls: trace.length });
         send({
           type: 'error',
           error: isToolsRejection(error) ? TOOLS_REJECTED_MESSAGE : ANSWER_FAILED_MESSAGE,

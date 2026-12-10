@@ -1,4 +1,5 @@
 import type { BackendCredentialsPort, BackendCredentials } from "../../application/ports/outbound";
+import { resolveClientCredentialsToken, type TokenCacheStore } from "./shopify/client-credentials";
 
 type GetConfigFn = (key: string) => Promise<any>;
 
@@ -11,7 +12,10 @@ function picocartShopDomain(baseUrl: string): string {
 }
 
 export class AppConfigBackendCredentials implements BackendCredentialsPort {
-  constructor(private readonly getConfig: GetConfigFn = defaultGetConfig) {}
+  constructor(
+    private readonly getConfig: GetConfigFn = defaultGetConfig,
+    private readonly tokenStore: TokenCacheStore = defaultTokenStore,
+  ) {}
 
   async load(): Promise<BackendCredentials | null> {
     const cfg = await this.getConfig("ecommerce.config");
@@ -44,10 +48,17 @@ export class AppConfigBackendCredentials implements BackendCredentialsPort {
       };
     }
 
+    const clientId = typeof c.clientId === "string" ? c.clientId : "";
+    const clientSecret = typeof c.clientSecret === "string" ? c.clientSecret : "";
+    const accessToken =
+      clientId && clientSecret
+        ? await resolveClientCredentialsToken({ shopDomain: c.shopDomain, clientId, clientSecret }, this.tokenStore)
+        : c.accessToken;
+
     return {
       backendKind: "shopify",
       shopDomain: c.shopDomain,
-      accessToken: c.accessToken,
+      accessToken,
       disableNotifications: c.disableNotifications ?? true,
       isActive,
       apiVersion: typeof c.apiVersion === "string" ? c.apiVersion : undefined,
@@ -66,3 +77,14 @@ async function defaultGetConfig(key: string): Promise<any> {
   const { getConfig } = await import("@/lib/config/get-config");
   return getConfig(key);
 }
+
+const defaultTokenStore: TokenCacheStore = {
+  async get(key) {
+    const { getConfig } = await import("@/lib/config/get-config");
+    return getConfig(key);
+  },
+  async set(key, value) {
+    const { setConfig } = await import("@/lib/config/get-config");
+    await setConfig(key, value);
+  },
+};

@@ -42,30 +42,31 @@ const DEFAULT_MAX_BYTES = 50 * 1024 * 1024;
 const DEFAULT_MAX_REDIRECTS = 5;
 const DEFAULT_SCHEMES: ReadonlyArray<'http:' | 'https:'> = ['https:'];
 
-let _dnsLookup: ((host: string) => Promise<{ address: string; family: number }[]>) | null = null;
-let _dnsProbed = false;
+type DnsLookup = (host: string) => Promise<{ address: string; family: number }[]>;
+
+// Concurrent first callers share one probe; a plain flag would hand them null mid-probe.
+let _dnsProbe: Promise<DnsLookup | null> | null = null;
 
 // Test seam: lets a spec assert the fail-closed branch without a runtime that lacks node:dns.
-export function __setDnsLookupForTest(
-  lookup: ((host: string) => Promise<{ address: string; family: number }[]>) | null,
-): void {
-  _dnsLookup = lookup;
-  _dnsProbed = true;
+export function __setDnsLookupForTest(lookup: DnsLookup | null): void {
+  _dnsProbe = Promise.resolve(lookup);
 }
 
 // Test seam: restore the real capability probe so one spec cannot disable DNS for the rest.
 export function __resetDnsProbeForTest(): void {
-  _dnsLookup = null;
-  _dnsProbed = false;
+  _dnsProbe = null;
 }
 
-async function getDnsLookup() {
-  if (_dnsProbed) return _dnsLookup;
-  _dnsProbed = true;
+function getDnsLookup(): Promise<DnsLookup | null> {
+  _dnsProbe ??= probeDnsLookup();
+  return _dnsProbe;
+}
+
+async function probeDnsLookup(): Promise<DnsLookup | null> {
   try {
     const mod = await import( 'node:' + 'dns/promises');
     if (typeof mod.lookup === 'function') {
-      _dnsLookup = async (host: string) => {
+      return async (host: string) => {
         const all = await mod.lookup(host, { all: true });
         return all.map((r: { address: string; family: number }) => ({
           address: r.address,
@@ -75,7 +76,7 @@ async function getDnsLookup() {
     }
   } catch {
   }
-  return _dnsLookup;
+  return null;
 }
 
 function isIpV4Private(ip: string): boolean {

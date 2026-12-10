@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { createTextField, type TextFieldValue, getTextContent, getTextStyle, scaledFontSize } from '../TextField';
 import { useTranslation } from '../LanguageContext';
 import { PreviewCheckoutDisabled, isCheckoutPreview } from './payment/PreviewCheckoutDisabled';
+import { isPayPalPopupClosed } from './payment/paypal-popup';
 
 declare global {
   interface Window {
@@ -207,17 +208,18 @@ export function PayPalExpressButton(props: PayPalExpressButtonProps) {
       );
     };
 
+    const onCancel = () => {
+      window.dispatchEvent(new CustomEvent('autonnel:paypalCancelled'));
+    };
+
     const onError = (err: any) => {
       if (err?.message === '__CURRENCY_RELOAD__') return;
+      if (isPayPalPopupClosed(err)) return onCancel();
       console.error('PayPal error:', err);
       setError(t('expressCheckout.checkoutFailed'));
       (window as any).Autonnel?.trackEvent?.('PAYPAL_ERROR', {
         error: err?.message || 'PayPal express checkout failed',
       });
-    };
-
-    const onCancel = () => {
-      window.dispatchEvent(new CustomEvent('autonnel:paypalCancelled'));
     };
 
     try {

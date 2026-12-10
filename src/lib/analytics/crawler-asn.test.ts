@@ -5,6 +5,7 @@ describe('crawler ASNs', () => {
   it('flags Meta and cloud networks only', () => {
     expect(isCrawlerAsn(32934)).toBe(true);
     expect(isCrawlerAsn(16509)).toBe(true);
+    expect(isCrawlerAsn(2914)).toBe(true);
     expect(isCrawlerAsn(2856)).toBe(false);
     expect(isCrawlerAsn(13335)).toBe(false);
     expect(isCrawlerAsn(null)).toBe(false);

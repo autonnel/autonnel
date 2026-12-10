@@ -57,6 +57,7 @@ function fakeOrders(d: OrderDetailView | null): OrderReadPort {
     storefrontHost: null,
     paymentProvider: null,
     tags: [],
+    lines: [],
     createdAt: "2026-01-01T00:00:00.000Z",
   };
   const page: OrderListPage = { items: [item], total: 1, page: 1, limit: 30, totalPages: 1 };

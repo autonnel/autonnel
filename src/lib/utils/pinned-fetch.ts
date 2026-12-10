@@ -31,8 +31,8 @@ interface NodeRequestModule {
   request(url: string, options: Record<string, unknown>): NodeClientRequest;
 }
 
-let probed = false;
-let impl: PinnedFetch | null = null;
+// Concurrent first callers share one probe; a plain flag would hand them null mid-probe.
+let probe: Promise<PinnedFetch | null> | null = null;
 
 function headersToObject(init?: HeadersInit): Record<string, string> {
   if (!init) return {};
@@ -65,13 +65,16 @@ async function loadModules(): Promise<
   }
 }
 
-export async function getPinnedFetch(): Promise<PinnedFetch | null> {
-  if (probed) return impl;
-  probed = true;
-  const mods = await loadModules();
-  if (!mods) return impl;
+export function getPinnedFetch(): Promise<PinnedFetch | null> {
+  probe ??= createPinnedFetch();
+  return probe;
+}
 
-  impl = (url, init) =>
+async function createPinnedFetch(): Promise<PinnedFetch | null> {
+  const mods = await loadModules();
+  if (!mods) return null;
+
+  const impl: PinnedFetch = (url, init) =>
     new Promise<Response>((resolve, reject) => {
       const parsed = new URL(url);
       const mod = parsed.protocol === 'https:' ? mods.https : mods.http;

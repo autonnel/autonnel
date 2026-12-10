@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { scaledFontSize } from '../../TextField';
 import { useTranslation } from '../../LanguageContext';
+import { isPayPalPopupClosed } from './paypal-popup';
 import {
   CHECKOUT_FIELD_LABELS,
   missingCheckoutFields,
@@ -176,6 +177,10 @@ export function PayPalButton({ onProcessingChange: _onProcessingChange }: PayPal
           },
           onError: (error: any) => {
             if (error?.message === '__CURRENCY_RELOAD__') return;
+            if (isPayPalPopupClosed(error)) {
+              window.dispatchEvent(new CustomEvent('autonnel:paypalCancelled'));
+              return;
+            }
             console.error('[PayPalButton] Error:', error);
             setButtonError('PayPal checkout failed. Please try again.');
             track('PAYPAL_ERROR', { error: error?.message || 'PayPal checkout failed' });

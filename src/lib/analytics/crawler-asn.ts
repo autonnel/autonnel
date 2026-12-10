@@ -7,6 +7,7 @@ export const CRAWLER_ASNS: readonly number[] = [
   16509, 14618, // Amazon AWS
   396982, // Google Cloud
   8075, // Microsoft Azure
+  2914, // NTT America: a transit network, listed because the only ad clicks seen from it are Meta crawlers posing as phones
   45102, // Alibaba Cloud
   132203, 45090, // Tencent Cloud
   14061, // DigitalOcean

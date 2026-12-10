@@ -268,8 +268,15 @@ export interface PluginRuntime {
   // Writes `plugin.<pluginName>.<event>` to the audit log with the current actor; throws for an event
   // missing from the plugin's auditActions. Secret-looking fields in changes are redacted.
   recordAudit(entry: PluginAuditEntry): void;
+  // Starts a background re-pull of the ad accounts that spent in the last days. One start per
+  // tenant per two minutes; 'busy' when a sync is already running.
+  refreshAdSpend(): Promise<PluginAdSpendRefresh>;
   logger: PluginLogger;
 }
+
+export type PluginAdSpendRefresh =
+  | { started: true }
+  | { started: false; reason: 'cooldown' | 'busy'; retryAfterSeconds: number };
 
 export interface PluginAuditChange {
   field: string;
@@ -408,6 +415,16 @@ export interface PluginReadAdCountryMetric extends PluginReadAdMetric {
   country: string;
 }
 
+export interface PluginReadAdCreative {
+  platform: string;
+  // externalAdId
+  adId: string;
+  format: string | null;
+  headline: string | null;
+  body: string | null;
+  thumbnailUrl: string | null;
+}
+
 export interface PluginReadAdFallbackAccount {
   accountName: string | null;
   accountTimezone: string | null;
@@ -446,7 +463,12 @@ export interface PluginReadPort {
   adMetricsByHour(args: { from: string; to: string; tz: string }): Promise<{ rows: PluginReadAdHourOfDayMetric[]; truncated: boolean; fallbackAccounts: PluginReadAdFallbackAccount[] }>;
   // Account days, like adMetrics without `tz`.
   adCountryMetrics(args: { from: string; to: string }): Promise<{ rows: PluginReadAdCountryMetric[]; truncated: boolean }>;
-  adSyncStatus(): Promise<{ oauthConnections: number; lastSyncAt: string | null }>;
+  // At most 1000 ad ids per call; more throws. When an ad id exists in several connections the most recently seen one wins.
+  // thumbnailUrl is the stored copy when site storage is configured, else the platform's own URL, else null.
+  adCreatives(args: { adIds: string[] }): Promise<PluginReadAdCreative[]>;
+  // lastRunAt: start of the latest account sync, failed ones included. syncing: a sync started in
+  // the last 15 minutes has not finished.
+  adSyncStatus(): Promise<{ oauthConnections: number; lastSyncAt: string | null; lastRunAt: string | null; syncing: boolean }>;
   funnels(): Promise<Array<{ id: string; name: string; tags: string[]; steps: Array<{ pageId: string; stepSlug: string }> }>>;
   catalogProducts(): Promise<Array<{ productId: string; title: string; variantIds: string[] }>>;
   // At most 5000 visitor ids (more throws) and 50000 rows; `truncated` is true when more matched.

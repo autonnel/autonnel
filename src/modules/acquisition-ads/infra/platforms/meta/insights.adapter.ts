@@ -4,9 +4,11 @@ import type {
   AdInsightRow,
   AdInsightsFetchInput,
   AdInsightsPort,
+  CreativeContent,
 } from '../../../application/ports/outbound';
 import { createLogger } from '@/lib/logger';
 import { metaCapability } from './capability';
+import { parseMetaCreative } from './creative-content';
 
 type FetchLike = typeof fetch;
 
@@ -14,6 +16,24 @@ const GRAPH = `https://graph.facebook.com/${metaCapability.apiVersion}`;
 const DEFAULT_MAX_PAGES = 20;
 const BREAKDOWN_MAX_PAGES = 40;
 const logger = createLogger('MetaInsights');
+
+// link_destination_url is NOT a field on adcreative. Requesting it makes Meta reject the whole
+// call with "(#100) Tried accessing nonexisting field", which failed the entire sync for any
+// account that actually had ads. The link lives inside object_story_spec.
+const LINK_ONLY_ADS_FIELDS = 'id,creative{object_story_spec,effective_object_story_id}';
+const LINK_ONLY_ADS_LIMIT = 500;
+// Thumbnail size goes on the creative field itself: top-level thumbnail_width/height are ignored
+// for the nested edge and Meta returns 64x64.
+const EXPANDED_ADS_FIELDS =
+  'id,creative.thumbnail_width(320).thumbnail_height(320){id,object_story_spec,effective_object_story_id,object_type,thumbnail_url,image_url,title,body,video_id,asset_feed_spec}';
+// Creative fields make responses large; 500 per page triggers Meta's "reduce the amount of data" errors.
+const EXPANDED_ADS_LIMIT = 200;
+
+class AdsRequestError extends Error {
+  constructor(readonly status: number) {
+    super(`META ads ${status}`);
+  }
+}
 
 // null/undefined mean the field is legitimately absent (falls back to 0 without comment). A
 // present but non-numeric value is a malformed upstream field: log it and default to 0 rather
@@ -85,12 +105,17 @@ export class MetaInsightsAdapter implements AdInsightsPort {
   async fetchAdInsights(input: AdInsightsFetchInput): Promise<{ rows: AdInsightRow[]; truncated: boolean }> {
     const { rows: insightRows, truncated: insightsTruncated } = await this.fetchInsightPages(input);
     const adIds = [...new Set(insightRows.map((r) => r.externalAdId))];
-    // Destination-url pagination cap must feed into the same flag: a truncated /ads join
+    // Ad-details pagination cap must feed into the same flag: a truncated /ads join
     // silently strips destinationUrl off rows past the cap, which is the exact
     // "unattributed spend" failure mode this adapter exists to avoid.
-    const { linkByAdId, truncated: adsTruncated } = await this.fetchDestinationUrls(input, adIds);
+    const { byAdId, truncated: adsTruncated } = await this.fetchAdDetails(input, adIds);
     return {
-      rows: insightRows.map((r) => ({ ...r, destinationUrl: linkByAdId.get(r.externalAdId) ?? null })),
+      rows: insightRows.map((r) => {
+        const detail = byAdId.get(r.externalAdId);
+        const row: AdInsightRow = { ...r, destinationUrl: detail?.link ?? null };
+        if (detail?.creative) row.creative = detail.creative;
+        return row;
+      }),
       truncated: insightsTruncated || adsTruncated,
     };
   }
@@ -223,27 +248,42 @@ export class MetaInsightsAdapter implements AdInsightsPort {
     return { rows, truncated: false };
   }
 
-  private async fetchDestinationUrls(
+  private async fetchAdDetails(
     input: AdInsightsFetchInput,
     adIds: string[],
-  ): Promise<{ linkByAdId: Map<string, string>; truncated: boolean }> {
-    const out = new Map<string, string>();
-    if (adIds.length === 0) return { linkByAdId: out, truncated: false };
+  ): Promise<{ byAdId: Map<string, { link: string | null; creative?: CreativeContent }>; truncated: boolean }> {
+    const byAdId = new Map<string, { link: string | null; creative?: CreativeContent }>();
+    if (adIds.length === 0) return { byAdId, truncated: false };
 
-    const q = new URLSearchParams({
-      // link_destination_url is NOT a field on adcreative. Requesting it makes Meta reject the
-      // whole call with "(#100) Tried accessing nonexisting field", which failed the entire sync
-      // for any account that actually had ads. The link lives inside object_story_spec.
-      fields: 'id,creative{object_story_spec,effective_object_story_id}',
-      limit: '500',
-      access_token: input.accessToken,
-    });
+    try {
+      const truncated = await this.pageAds(input, EXPANDED_ADS_FIELDS, EXPANDED_ADS_LIMIT, true, byAdId);
+      return { byAdId, truncated };
+    } catch (err) {
+      // Creative content must never fail the spend sync: retry from page 1 with the link-only
+      // request, leaving creative undefined so stored content is not overwritten.
+      logger.warn('Meta creative fields rejected, retrying without them', {
+        status: err instanceof AdsRequestError ? err.status : undefined,
+      });
+      byAdId.clear();
+      const truncated = await this.pageAds(input, LINK_ONLY_ADS_FIELDS, LINK_ONLY_ADS_LIMIT, false, byAdId);
+      return { byAdId, truncated };
+    }
+  }
+
+  private async pageAds(
+    input: AdInsightsFetchInput,
+    fields: string,
+    limit: number,
+    withCreative: boolean,
+    out: Map<string, { link: string | null; creative?: CreativeContent }>,
+  ): Promise<boolean> {
+    const q = new URLSearchParams({ fields, limit: String(limit), access_token: input.accessToken });
     let url: string | null = `${GRAPH}/${input.externalAccountId}/ads?${q.toString()}`;
     let pages = 0;
 
     while (url) {
       const res = await this.fetchImpl(url);
-      if (!res.ok) throw new Error(`META ads ${res.status}`);
+      if (!res.ok) throw new AdsRequestError(res.status);
       const json = (await res.json()) as { data?: any[]; paging?: { next?: string } };
       for (const d of json.data ?? []) {
         const creative = d.creative ?? {};
@@ -251,14 +291,16 @@ export class MetaInsightsAdapter implements AdInsightsPort {
           creative.object_story_spec?.link_data?.link ??
           creative.object_story_spec?.video_data?.call_to_action?.value?.link ??
           null;
-        if (link) out.set(String(d.id), String(link));
+        const entry: { link: string | null; creative?: CreativeContent } = { link: link ? String(link) : null };
+        if (withCreative) entry.creative = parseMetaCreative(creative);
+        out.set(String(d.id), entry);
       }
       pages += 1;
       const next = json.paging?.next ?? null;
-      if (next && pages >= this.maxPages) return { linkByAdId: out, truncated: true };
+      if (next && pages >= this.maxPages) return true;
       url = next;
     }
 
-    return { linkByAdId: out, truncated: false };
+    return false;
   }
 }

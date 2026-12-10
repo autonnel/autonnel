@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import type { CacheAdapter } from "@/lib/adapters/cache";
 import { setCache } from "@/lib/adapters/cache";
-import { runSweep } from "./run-sweep";
+import { markSweepRan, runSweep } from "./run-sweep";
 
 function fakeCache(): CacheAdapter & {
   acquireLock: ReturnType<typeof vi.fn>;
@@ -38,6 +38,17 @@ describe("runSweep", () => {
     expect(result).toBe(42);
     expect(cache.acquireLock).toHaveBeenCalledWith("cron:lock:fulfillment.sync", 7200);
     expect(cache.releaseLock).toHaveBeenCalledWith("cron:lock:fulfillment.sync");
+  });
+
+  it("takes the lock of the job named by lockAs", async () => {
+    await runSweep("ads.insights.active", async () => 1);
+    expect(cache.acquireLock).toHaveBeenCalledWith("cron:lock:ads.insights", 300);
+    expect(cache.releaseLock).toHaveBeenCalledWith("cron:lock:ads.insights");
+  });
+
+  it("markSweepRan stamps the interval marker so the next tick skips the sweep", async () => {
+    await markSweepRan("ads.insights.active");
+    expect(cache.set).toHaveBeenCalledWith("cron:last:ads.insights.active", expect.any(Number), 300);
   });
 
   it("releases the lock even when the sweep throws", async () => {

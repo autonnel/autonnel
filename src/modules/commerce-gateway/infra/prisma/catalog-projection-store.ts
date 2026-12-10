@@ -21,7 +21,7 @@ export class PrismaCatalogProjectionStore implements CatalogProjectionStorePort 
   async upsertProducts(products: CatalogProductView[]): Promise<void> {
     const tenantId = getCurrentTenantId();
     for (const p of products) {
-      await this.db.catalogProductView.upsert({
+      const row = await this.db.catalogProductView.upsert({
         where: {
           tenantId_backendKind_externalProductRef: {
             tenantId,
@@ -36,7 +36,6 @@ export class PrismaCatalogProjectionStore implements CatalogProjectionStorePort 
           status: p.status,
           mediaRefs: p.mediaRefs,
           syncedAt: new Date(),
-          variants: { create: p.variants.map((v) => toVariantRow(v, tenantId)) },
         },
         update: {
           title: p.title,
@@ -45,6 +44,20 @@ export class PrismaCatalogProjectionStore implements CatalogProjectionStorePort 
           syncedAt: new Date(),
           deletedAtSource: null,
         },
+        select: { id: true },
+      });
+      await this.upsertVariants(row.id, p, tenantId);
+    }
+  }
+
+  // Variants that vanish from the backend are kept: past orders still resolve their image and SKU.
+  private async upsertVariants(productViewId: string, p: CatalogProductView, tenantId: string): Promise<void> {
+    for (const v of p.variants) {
+      const data = toVariantRow(v, tenantId);
+      await this.db.catalogVariantView.upsert({
+        where: { tenantId_externalVariantRef: { tenantId, externalVariantRef: data.externalVariantRef } },
+        create: { ...data, productViewId },
+        update: { ...data, productViewId },
       });
     }
   }

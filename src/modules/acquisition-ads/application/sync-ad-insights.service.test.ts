@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { SyncAdInsightsService, SYNC_WINDOW_DAYS, ACCOUNT_CONCURRENCY, BREAKDOWN_SYNC_MAX_DAYS, BREAKDOWN_CHUNK_DAYS } from './sync-ad-insights.service';
+import { SyncAdInsightsService, ACTIVE_SYNC_WINDOW_DAYS, SYNC_WINDOW_DAYS, ACCOUNT_CONCURRENCY, BREAKDOWN_SYNC_MAX_DAYS, BREAKDOWN_CHUNK_DAYS } from './sync-ad-insights.service';
 import type { SyncableConnection } from './sync-ad-insights.service';
 import { localDayStartUtc, localHourToUtc } from '../domain/local-time';
 
@@ -54,6 +54,7 @@ function deps(over: Partial<any> = {}) {
     listConnections: vi.fn(async (): Promise<SyncableConnection[]> => [
       { id: 'conn-1', platform: 'META', externalAccountId: 'act_1', reportingTimezone: 'America/Los_Angeles' },
     ]),
+    listSpendingConnectionIds: vi.fn(async (_since: string): Promise<string[]> => ['conn-1']),
     accessTokenFor: vi.fn(async () => ({ accessToken: 'tok' })),
     loadPages: vi.fn(async () => [{ id: 'page-lp', slug: 'lp-glow' }]),
     loadFunnels: vi.fn(async () => [{ id: 'funnel-a', steps: [{ pageId: 'page-lp' }] }]),
@@ -751,5 +752,125 @@ describe('SyncAdInsightsService.syncConnection without breakdowns', () => {
     await new SyncAdInsightsService(d as never).syncAll();
     expect(d.insights.fetchHourlyInsights).toHaveBeenCalled();
     expect(d.insights.fetchCountryInsights).toHaveBeenCalled();
+  });
+});
+
+describe('SyncAdInsightsService thumbnails', () => {
+  const creative = { creativeExternalId: 'cr-1', format: 'image', headline: 'H', body: 'B', thumbnailSourceUrl: 'https://cdn/t.jpg' };
+  const withTransfer = (d: ReturnType<typeof deps>, uploader: unknown = vi.fn(async () => 'key')) => {
+    Object.assign(d.creativeRepo, {
+      listThumbnailCandidates: vi.fn(async () => [
+        { id: 'creative-1', connectionId: 'conn-1', externalAdId: 'ad-1', creativeExternalId: 'cr-1', thumbnailSourceUrl: 'https://cdn/t.jpg' },
+      ]),
+      saveThumbnail: vi.fn(async () => {}),
+    });
+    (d as any).uploadThumbnail = vi.fn(async () => uploader);
+    return d as any;
+  };
+
+  it('passes the creative of any row of the ad, and undefined when none has one', async () => {
+    const d = deps();
+    d.insights.fetchAdInsights = vi.fn(async () => ({
+      rows: [
+        insightRow({ date: '2026-09-11', creative: { ...creative, creativeExternalId: null } }),
+        insightRow({ date: '2026-09-12', creative }),
+        insightRow({ externalAdId: 'ad-2' }),
+      ],
+      truncated: false,
+    }));
+    await new SyncAdInsightsService(d as never).syncConnection({ connectionId: 'conn-1', windowDays: SYNC_WINDOW_DAYS });
+    const [, , rows] = d.creativeRepo.upsertMany.mock.calls[0] as [string, string, any[]];
+    expect(rows.find((r) => r.externalAdId === 'ad-1').creative).toEqual(creative);
+    expect(rows.find((r) => r.externalAdId === 'ad-2').creative).toBeUndefined();
+  });
+
+  it('transfers once per syncAll, after all connections', async () => {
+    const d = withTransfer(deps());
+    d.listConnections = vi.fn(async () => [
+      { id: 'conn-1', platform: 'META', externalAccountId: 'a', reportingTimezone: 'UTC' },
+      { id: 'conn-2', platform: 'META', externalAccountId: 'b', reportingTimezone: 'UTC' },
+    ]);
+    const summary = await new SyncAdInsightsService(d).syncAll();
+    expect(summary).toEqual({ connections: 2, ok: 2, failed: 0, skipped: 0 });
+    expect(d.uploadThumbnail).toHaveBeenCalledTimes(1);
+    expect(d.creativeRepo.listThumbnailCandidates).toHaveBeenCalledTimes(1);
+    expect(d.logger.info).toHaveBeenCalledWith('ads.insights thumbnails', { uploaded: 1, failed: 0, skipped: 0 });
+  });
+
+  it('keeps the summary when the uploader resolver throws', async () => {
+    const d = deps();
+    (d as any).uploadThumbnail = () => {
+      throw new Error('storage down');
+    };
+    const summary = await new SyncAdInsightsService(d as never).syncAll();
+    expect(summary).toEqual({ connections: 1, ok: 1, failed: 0, skipped: 0 });
+    expect(d.logger.warn).toHaveBeenCalledWith('ads.insights thumbnail transfer failed', { error: expect.any(Error) });
+  });
+
+  it('never transfers from syncConnection', async () => {
+    const d = withTransfer(deps());
+    await new SyncAdInsightsService(d).syncConnection({ connectionId: 'conn-1', windowDays: 30, breakdowns: false });
+    expect(d.uploadThumbnail).not.toHaveBeenCalled();
+  });
+});
+
+describe('SyncAdInsightsService.syncActive', () => {
+  const connections = (): SyncableConnection[] => [
+    { id: 'spending', platform: 'META', externalAccountId: 'a', reportingTimezone: 'UTC' },
+    { id: 'idle', platform: 'META', externalAccountId: 'b', reportingTimezone: 'UTC' },
+  ];
+
+  it('syncs only accounts that spent since the lookback date, over today and yesterday', async () => {
+    const d = deps();
+    d.listConnections = vi.fn(async () => connections());
+    d.listSpendingConnectionIds = vi.fn(async () => ['spending']);
+
+    const summary = await new SyncAdInsightsService(d as never).syncActive();
+
+    expect(summary).toMatchObject({ connections: 1, ok: 1, failed: 0 });
+    expect(d.listSpendingConnectionIds).toHaveBeenCalledWith('2026-09-10');
+    expect(d.insights.fetchAdInsights).toHaveBeenCalledTimes(1);
+    expect(d.insights.fetchAdInsights).toHaveBeenCalledWith(expect.objectContaining({ externalAccountId: 'a', start: '2026-09-11', end: '2026-09-12' }));
+    expect(ACTIVE_SYNC_WINDOW_DAYS).toBe(2);
+  });
+
+  it('skips thumbnail transfer', async () => {
+    const d = deps();
+    const uploadThumbnail = vi.fn(async () => null);
+    const summary = await new SyncAdInsightsService({ ...d, uploadThumbnail } as never).syncActive();
+    expect(summary.ok).toBe(1);
+    expect(uploadThumbnail).not.toHaveBeenCalled();
+  });
+
+  it('syncs the least recently synced accounts first', async () => {
+    const d = deps();
+    d.listConnections = vi.fn(async () => [
+      { id: 'fresh', platform: 'META', externalAccountId: 'fresh', reportingTimezone: 'UTC', lastSyncedAt: new Date('2026-09-12T10:00:00Z') },
+      { id: 'never', platform: 'META', externalAccountId: 'never', reportingTimezone: 'UTC', lastSyncedAt: null },
+      { id: 'stale', platform: 'META', externalAccountId: 'stale', reportingTimezone: 'UTC', lastSyncedAt: new Date('2026-09-12T08:00:00Z') },
+    ]);
+    d.listSpendingConnectionIds = vi.fn(async () => ['fresh', 'never', 'stale']);
+    await new SyncAdInsightsService(d as never).syncActive();
+    expect(d.insights.fetchAdInsights.mock.calls.map((c: any[]) => c[0].externalAccountId)).toEqual(['never', 'stale', 'fresh']);
+  });
+
+  it('starts no account once the budget is spent and counts the rest as skipped', async () => {
+    const d = deps();
+    d.listConnections = vi.fn(async () => connections());
+    d.listSpendingConnectionIds = vi.fn(async () => ['spending', 'idle']);
+    const summary = await new SyncAdInsightsService(d as never).syncActive({ budgetMs: 0 });
+    expect(summary).toEqual({ connections: 2, ok: 0, failed: 0, skipped: 2 });
+    expect(d.insights.fetchAdInsights).not.toHaveBeenCalled();
+  });
+
+  it('reports an empty run and syncs nothing when the spending lookup fails', async () => {
+    const d = deps();
+    d.listSpendingConnectionIds = vi.fn(async () => {
+      throw new Error('db down');
+    });
+    const summary = await new SyncAdInsightsService(d as never).syncActive();
+    expect(summary).toEqual({ connections: 0, ok: 0, failed: 0, skipped: 0 });
+    expect(d.insights.fetchAdInsights).not.toHaveBeenCalled();
+    expect(d.logger.error).toHaveBeenCalled();
   });
 });

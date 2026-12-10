@@ -25,8 +25,18 @@ export interface OrdersListRow {
   storefrontHost: string | null;
   paymentProvider: string | null;
   tags: string[];
+  products: OrderProductThumb[];
+  moreProducts: number;
   createdAt: Date;
 }
+
+export interface OrderProductThumb {
+  title: string;
+  quantity: number;
+  imageUrl: string | null;
+}
+
+const LIST_THUMBS = 3;
 
 export interface OrdersListData {
   rows: OrdersListRow[];
@@ -70,6 +80,10 @@ export async function loadOrdersListData(
     safe(query.list(input.filters ?? {}, input.page ?? 1, perPage), emptyPage(input.page ?? 1, perPage)),
   ]);
 
+  const images = await safe(
+    loadVariantImages(page.items.flatMap((o) => o.lines.slice(0, LIST_THUMBS).map((l) => l.externalRef))),
+    new Map<string, string>(),
+  );
   const rows: OrdersListRow[] = page.items.map((o) => ({
     id: o.id,
     orderNumber: o.orderNumber,
@@ -81,6 +95,12 @@ export async function loadOrdersListData(
     storefrontHost: o.storefrontHost ?? null,
     paymentProvider: o.paymentProvider ?? null,
     tags: o.tags ?? [],
+    products: o.lines.slice(0, LIST_THUMBS).map((l) => ({
+      title: l.title,
+      quantity: l.quantity,
+      imageUrl: images.get(l.externalRef) ?? null,
+    })),
+    moreProducts: Math.max(0, o.lines.length - LIST_THUMBS),
     createdAt: new Date(o.createdAt),
   }));
 
@@ -96,6 +116,22 @@ export async function loadOrdersListData(
     hasAnyOrders: recent.total > 0,
     kpi,
   };
+}
+
+async function loadVariantImages(refs: string[]): Promise<Map<string, string>> {
+  const unique = [...new Set(refs.filter(Boolean))];
+  const images = new Map<string, string>();
+  if (unique.length === 0) return images;
+  const variants = await getBasePrisma().catalogVariantView.findMany({
+    where: { tenantId: getCurrentTenantId(), externalVariantRef: { in: unique } },
+    select: { externalVariantRef: true, product: { select: { mediaRefs: true } } },
+  });
+  for (const v of variants) {
+    const media = v.product.mediaRefs;
+    const first = Array.isArray(media) ? media.find((m): m is string => typeof m === 'string' && m.length > 0) : undefined;
+    if (first) images.set(v.externalVariantRef, first);
+  }
+  return images;
 }
 
 export async function loadOrderDomainHosts(): Promise<string[]> {

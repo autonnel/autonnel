@@ -50,6 +50,13 @@ function fakeDb(rows: Array<OrderRow & { createdAt: Date }>) {
 }
 
 describe("PrismaOrderReadAdapter", () => {
+  it("carries order lines on list items for product thumbnails", async () => {
+    const adapter = new PrismaOrderReadAdapter(fakeDb([row(), row({ id: "ord_2", lines: null as never })]) as never);
+    const page = await adapter.list({ filters: {}, page: 1, limit: 30 });
+    expect(page.items[0].lines).toEqual([{ externalRef: "v1", title: "Item", quantity: 2 }]);
+    expect(page.items[1].lines).toEqual([]);
+  });
+
   it("maps a list page with pagination metadata", async () => {
     const db = fakeDb([row()]);
     const adapter = new PrismaOrderReadAdapter(db as never);

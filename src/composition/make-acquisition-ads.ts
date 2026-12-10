@@ -1,5 +1,7 @@
 import { createLogger } from '@/lib/logger';
 import { getBasePrisma } from '@/lib/db';
+import { uploadFromUrl } from '@/lib/s3';
+import { getStorageContext } from '@/lib/config/storage';
 import { getCurrentTenantId } from '@/lib/tenant/context';
 import { registerJobHandler } from './make-platform';
 import { getAdsOAuthApp, canonicalAdsPlatform, type AdsAppPlatform } from '@/lib/config/ads-apps';
@@ -141,8 +143,9 @@ export async function makeAcquisitionAds(deps: AdsDeps) {
   const mappingRepo = new PrismaEventMappingRepository(deps.prisma.eventMappingProfile);
   const attributionStore = new PrismaAttributionStore(deps.prisma.adAttributionTouch);
   const funnelBindingRepo = new PrismaFunnelBindingRepo(deps.prisma.funnelAdConnection);
-  const creativeRepo = new PrismaAdCreativeRepository(deps.prisma.adCreative, deps.newId);
-  const metricRepo = new PrismaAdDailyMetricRepository(deps.prisma.adDailyMetric, deps.newId);
+  const raw = (sql: string, ...params: unknown[]) => getBasePrisma().$queryRawUnsafe<unknown[]>(sql, ...params);
+  const creativeRepo = new PrismaAdCreativeRepository(deps.prisma.adCreative, deps.newId, raw);
+  const metricRepo = new PrismaAdDailyMetricRepository(deps.prisma.adDailyMetric, deps.newId, raw);
   const syncRunRepo = new PrismaAdSyncRunRepository(deps.prisma.adSyncRun, deps.newId);
   const hourlyRepo = new PrismaAdHourlyMetricRepository(deps.prisma.adHourlyMetric, deps.newId, deps.transaction);
   const countryRepo = new PrismaAdCountryMetricRepository(deps.prisma.adDailyCountryMetric, deps.newId, deps.transaction);
@@ -215,7 +218,17 @@ export async function makeAcquisitionAds(deps: AdsDeps) {
       platform: r.platform,
       externalAccountId: r.externalAccountId,
       reportingTimezone: r.reportingTimezone ?? null,
+      lastSyncedAt: r.lastInsightsSyncAt ?? null,
     }));
+  };
+
+  const listSpendingConnectionIds = async (since: string): Promise<string[]> => {
+    const rows: Array<{ connectionId: string }> = await deps.prisma.adCreative.findMany({
+      where: { metrics: { some: { date: { gte: new Date(`${since}T00:00:00.000Z`) }, spendMinor: { gt: 0 } } } },
+      distinct: ['connectionId'],
+      select: { connectionId: true },
+    });
+    return rows.map((r) => r.connectionId);
   };
 
   const accessTokenFor = async (connectionId: string) => {
@@ -246,6 +259,22 @@ export async function makeAcquisitionAds(deps: AdsDeps) {
     await deps.prisma.adAccountConnection.update({ where: { id: connectionId }, data: { lastInsightsSyncAt: at } });
   };
 
+  type ThumbnailUploader = (sourceUrl: string, connectionId: string) => Promise<string>;
+  let thumbnailUploader: Promise<ThumbnailUploader | null> | null = null;
+  const resolveThumbnailUploader = (): Promise<ThumbnailUploader | null> => {
+    thumbnailUploader ??= getStorageContext().then(({ s3Config }) =>
+      s3Config
+        ? (sourceUrl, connectionId) =>
+            uploadFromUrl(sourceUrl, `ad-creatives/${connectionId}`, s3Config, {
+              allowedContentTypes: ['image/jpeg', 'image/png', 'image/webp', 'image/gif'],
+              maxBytes: 2 * 1024 * 1024,
+              timeoutMs: 8000,
+            })
+        : null,
+    );
+    return thumbnailUploader;
+  };
+
   const syncInsights = new SyncAdInsightsService({
     creativeRepo,
     metricRepo,
@@ -254,6 +283,7 @@ export async function makeAcquisitionAds(deps: AdsDeps) {
     syncRunRepo,
     insightsFor,
     listConnections,
+    listSpendingConnectionIds,
     accessTokenFor,
     loadPages,
     loadFunnels,
@@ -261,6 +291,7 @@ export async function makeAcquisitionAds(deps: AdsDeps) {
     saveAccountTimezone,
     markSynced,
     today: todayInZone,
+    uploadThumbnail: resolveThumbnailUploader,
     logger: logger.child('insights'),
   });
 

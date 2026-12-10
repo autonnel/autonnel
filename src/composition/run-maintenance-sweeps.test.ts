@@ -8,6 +8,7 @@ const h = vi.hoisted(() => ({
   auditLogDeleteMany: vi.fn(async (_args: { where: Record<string, any> }) => ({ count: 11 })),
   watchKeyDeleteMany: vi.fn(async (_args: { where: Record<string, any> }) => ({ count: 13 })),
   notFoundDeleteMany: vi.fn(async (_args: { where: Record<string, any> }) => ({ count: 15 })),
+  checkoutSessionDeleteMany: vi.fn(async (_args: { where: Record<string, any> }) => ({ count: 17 })),
 }));
 
 vi.mock('@/lib/db', () => ({
@@ -19,6 +20,7 @@ vi.mock('@/lib/db', () => ({
     auditLog: { deleteMany: h.auditLogDeleteMany },
     agentWatchKey: { deleteMany: h.watchKeyDeleteMany },
     storefrontNotFound: { deleteMany: h.notFoundDeleteMany },
+    checkoutSession: { deleteMany: h.checkoutSessionDeleteMany },
   }),
 }));
 
@@ -30,6 +32,7 @@ import {
   runAuditLogCleanup,
   runWatchKeysCleanup,
   runNotFoundHitsCleanup,
+  runCheckoutSessionsCleanup,
   runMaintenanceSweeps,
   WATCH_RUN_RETENTION_MS,
 } from './run-maintenance-sweeps';
@@ -45,6 +48,7 @@ const DELEGATES: Record<string, ReturnType<typeof vi.fn>> = {
   auditLog: h.auditLogDeleteMany,
   agentWatchKey: h.watchKeyDeleteMany,
   storefrontNotFound: h.notFoundDeleteMany,
+  checkoutSession: h.checkoutSessionDeleteMany,
 };
 
 function deleteManyArgs(delegate: keyof typeof DELEGATES): Record<string, any> {
@@ -59,6 +63,7 @@ beforeEach(() => {
   h.auditLogDeleteMany.mockClear();
   h.watchKeyDeleteMany.mockClear();
   h.notFoundDeleteMany.mockClear();
+  h.checkoutSessionDeleteMany.mockClear();
 });
 
 describe('maintenance sweeps', () => {
@@ -112,8 +117,14 @@ describe('maintenance sweeps', () => {
     expect(deleteManyArgs('storefrontNotFound')).toEqual({ hourStart: { lt: new Date(NOW - 30 * DAY) } });
   });
 
+  it('deletes expired checkout sessions', async () => {
+    const out = await runCheckoutSessionsCleanup(NOW);
+    expect(out.deleted).toBe(17);
+    expect(deleteManyArgs('checkoutSession')).toEqual({ expiresAt: { lt: new Date(NOW) } });
+  });
+
   it('runMaintenanceSweeps returns every count', async () => {
     const out = await runMaintenanceSweeps(NOW);
-    expect(out).toEqual({ jobs: 3, dispatch: 5, engagement: 7, watchRuns: 9, watchKeys: 13, auditLog: 11, notFound: 15 });
+    expect(out).toEqual({ jobs: 3, dispatch: 5, engagement: 7, watchRuns: 9, watchKeys: 13, auditLog: 11, notFound: 15, checkoutSessions: 17 });
   });
 });

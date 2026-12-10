@@ -2,7 +2,9 @@ import { getTenantPrisma } from '../modules/platform/infra/prisma-tenant-extensi
 import { getBasePrisma } from '../lib/db';
 import { getCurrentTenantId } from '../lib/tenant/context';
 import { localDayStartUtc } from '../modules/acquisition-ads/domain/local-time';
-import type { PluginReadAdCountryMetric, PluginReadAdFallbackAccount, PluginReadAdHourOfDayMetric, PluginReadAdMetric } from '../lib/plugins/types';
+import { getStorageContext } from '../lib/config/storage';
+import { buildStaticUrl } from '../lib/s3';
+import type { PluginReadAdCountryMetric, PluginReadAdCreative, PluginReadAdFallbackAccount, PluginReadAdHourOfDayMetric, PluginReadAdMetric } from '../lib/plugins/types';
 
 const MAX_AD_ROWS = 50_000;
 
@@ -342,15 +344,59 @@ export async function readAdCountryMetrics(args: { from: string; to: string }): 
   return { rows, truncated };
 }
 
-export async function readAdSyncStatus(): Promise<{ oauthConnections: number; lastSyncAt: string | null }> {
+const MAX_CREATIVE_IDS = 1000;
+
+export async function readAdCreatives(args: { adIds: string[] }): Promise<PluginReadAdCreative[]> {
+  if (args.adIds.length > MAX_CREATIVE_IDS) throw new Error(`adCreatives accepts at most ${MAX_CREATIVE_IDS} ids`);
+  if (args.adIds.length === 0) return [];
   const db = getTenantPrisma();
-  const [oauthConnections, latest] = await Promise.all([
+  const creatives = await db.adCreative.findMany({
+    where: { externalAdId: { in: args.adIds } },
+    orderBy: [{ lastSeenAt: 'desc' }, { id: 'asc' }],
+    select: { connectionId: true, externalAdId: true, format: true, headline: true, body: true, thumbnailKey: true, thumbnailSourceUrl: true },
+  });
+  if (creatives.length === 0) return [];
+  const connections = await db.adAccountConnection.findMany({
+    where: { id: { in: [...new Set(creatives.map((c) => c.connectionId))] } },
+    select: { id: true, platform: true },
+  });
+  const platformById = new Map(connections.map((c) => [c.id, c.platform]));
+  const storage = creatives.some((c) => c.thumbnailKey) ? await getStorageContext() : null;
+  const seen = new Set<string>();
+  const out: PluginReadAdCreative[] = [];
+  for (const c of creatives) {
+    const platform = platformById.get(c.connectionId);
+    if (!platform) continue;
+    const key = `${platform}|${c.externalAdId}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const thumbnailUrl = c.thumbnailKey && storage?.s3Config ? buildStaticUrl(c.thumbnailKey, storage.staticBase) : c.thumbnailSourceUrl;
+    out.push({ platform, adId: c.externalAdId, format: c.format, headline: c.headline, body: c.body, thumbnailUrl: thumbnailUrl ?? null });
+  }
+  return out;
+}
+
+const SYNCING_WINDOW_MS = 15 * 60_000;
+
+export async function readAdSyncStatus(): Promise<{ oauthConnections: number; lastSyncAt: string | null; lastRunAt: string | null; syncing: boolean }> {
+  const db = getTenantPrisma();
+  const [oauthConnections, latest, lastRun, running] = await Promise.all([
     db.adAccountConnection.count({ where: { credentialKind: 'OAUTH' } }),
     db.adAccountConnection.findFirst({
       where: { lastInsightsSyncAt: { not: null } },
       orderBy: { lastInsightsSyncAt: 'desc' },
       select: { lastInsightsSyncAt: true },
     }),
+    db.adSyncRun.findFirst({ orderBy: { startedAt: 'desc' }, select: { startedAt: true } }),
+    db.adSyncRun.findFirst({
+      where: { status: 'RUNNING', startedAt: { gte: new Date(Date.now() - SYNCING_WINDOW_MS) } },
+      select: { id: true },
+    }),
   ]);
-  return { oauthConnections, lastSyncAt: latest?.lastInsightsSyncAt?.toISOString() ?? null };
+  return {
+    oauthConnections,
+    lastSyncAt: latest?.lastInsightsSyncAt?.toISOString() ?? null,
+    lastRunAt: lastRun?.startedAt?.toISOString() ?? null,
+    syncing: running !== null,
+  };
 }

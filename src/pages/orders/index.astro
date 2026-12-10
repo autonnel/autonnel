@@ -250,6 +250,7 @@ function customerLabel(email: string, name: string | null): { line1: string; lin
                 </th>
                 <th class="px-4 py-2.5 text-[11.5px] uppercase tracking-[0.02em] font-medium text-ds-muted text-left">Status</th>
                 <th class="px-4 py-2.5 text-[11.5px] uppercase tracking-[0.02em] font-medium text-ds-muted text-left">Order #</th>
+                <th class="px-4 py-2.5 text-[11.5px] uppercase tracking-[0.02em] font-medium text-ds-muted text-left">Products</th>
                 <th class="px-4 py-2.5 text-[11.5px] uppercase tracking-[0.02em] font-medium text-ds-muted text-left">Customer</th>
                 <th class="px-4 py-2.5 text-[11.5px] uppercase tracking-[0.02em] font-medium text-ds-muted text-left">Domain</th>
                 <th class="px-4 py-2.5 text-[11.5px] uppercase tracking-[0.02em] font-medium text-ds-muted text-left">Payment</th>
@@ -261,7 +262,7 @@ function customerLabel(email: string, name: string | null): { line1: string; lin
             <tbody>
               {paged.items.length === 0 && (
                 <tr>
-                  <td colspan="9" class="px-4 py-12 text-center text-[13px] text-ds-muted">
+                  <td colspan="10" class="px-4 py-12 text-center text-[13px] text-ds-muted">
                     No orders match the current filters.
                   </td>
                 </tr>
@@ -288,6 +289,33 @@ function customerLabel(email: string, name: string | null): { line1: string; lin
                           {row.tags.map((tag) => (
                             <span class="inline-flex items-center rounded-full border border-ds-line bg-ds-surface2 px-1.5 py-[1px] text-[11px] leading-[16px] text-ds-muted">{tag}</span>
                           ))}
+                        </div>
+                      )}
+                    </td>
+                    <td class="px-4 py-3 border-b border-[#F3F4F6] whitespace-nowrap">
+                      {row.products.length === 0 ? (
+                        <span class="text-ds-faint text-[12.5px]">-</span>
+                      ) : (
+                        <div class="flex items-center gap-1.5">
+                          {row.products.map((p) => {
+                            const label = p.quantity > 1 ? `${p.title} × ${p.quantity}` : p.title;
+                            return (
+                              <span class="relative group/thumb inline-flex" aria-label={label}>
+                                {p.imageUrl ? (
+                                  <img src={p.imageUrl} alt="" loading="lazy" decoding="async" class="w-8 h-8 rounded-[6px] border border-ds-line object-cover bg-ds-surface2" />
+                                ) : (
+                                  <span class="w-8 h-8 rounded-[6px] border border-ds-line bg-ds-surface2 inline-flex items-center justify-center text-[11px] font-medium text-ds-muted uppercase">{p.title.trim().charAt(0) || '?'}</span>
+                                )}
+                                {p.quantity > 1 && (
+                                  <span class="absolute -top-1.5 -right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-ds-ink text-ds-card text-[10px] leading-4 text-center font-ds-mono tabular">{p.quantity}</span>
+                                )}
+                                <span class="pointer-events-none absolute left-1/2 bottom-full mb-1.5 -translate-x-1/2 z-20 hidden group-hover/thumb:block whitespace-nowrap max-w-[320px] truncate rounded-md bg-ds-ink px-2 py-1 text-[11.5px] text-ds-card shadow-lg">{label}</span>
+                              </span>
+                            );
+                          })}
+                          {row.moreProducts > 0 && (
+                            <span class="text-[11.5px] text-ds-muted font-ds-mono tabular">+{row.moreProducts}</span>
+                          )}
                         </div>
                       )}
                     </td>

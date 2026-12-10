@@ -26,7 +26,7 @@ import { runMaintenanceSweeps } from "./run-maintenance-sweeps";
 import { runConversionAnalysisSweep } from "./analytics/run-conversion-analysis";
 import { refreshAutoRates } from "../lib/currency/rates";
 import { getCurrencySettings } from "../lib/currency/settings";
-import { runSweep } from "../lib/cron/run-sweep";
+import { markSweepRan, runSweep } from "../lib/cron/run-sweep";
 import { runPluginCrons } from "./plugin-runtime";
 
 const log = createLogger("Scheduled");
@@ -34,6 +34,26 @@ const log = createLogger("Scheduled");
 async function runCommerceSweeps(): Promise<void> {
   const deps = makeCommerceCronDeps();
   await runCatalogSyncSweep({ makeSyncCatalogService: deps.makeSyncCatalogService, pageSize: 100 });
+}
+
+async function runAdSweeps(): Promise<void> {
+  // Hourly spend/click reporting sync. Without this sweep a Cloudflare deployment with no
+  // external scheduler never pulls insights: the HTTP /api/cron/ad-insights endpoint is the
+  // only other driver, and it depends on the operator wiring one up themselves.
+  const hourlyAds = await runSweep("ads.insights", async () => {
+    const ads = await makeAcquisitionAds(await createAdsDepsForRequest());
+    const swept = await runAdInsightsSweep(ads);
+    if (swept.connections) log.info("ads.insights swept", { ...swept });
+    return swept;
+  });
+  // Between hourly sweeps, accounts that are spending are re-pulled every 5 minutes.
+  if (hourlyAds) await markSweepRan("ads.insights.active");
+  else {
+    await runSweep("ads.insights.active", async () => {
+      const ads = await makeAcquisitionAds(await createAdsDepsForRequest());
+      return ads.syncInsights.syncActive();
+    });
+  }
 }
 
 // One scheduled tick, shared by the Workers `scheduled` handler and the Node in-process scheduler.
@@ -45,6 +65,10 @@ export async function runScheduled(env: Record<string, unknown>, trigger?: strin
     registerAllJobHandlers();
     const { pollPendingJobs, eventPublisher } = makePlatform();
     void eventPublisher;
+
+    // Spend sync runs beside the other sweeps instead of after them: queued behind them it used
+    // to start about 4 minutes into the tick, which added that much to how stale spend could get.
+    const adsSweeps = runAdSweeps().catch((error) => log.error("ad sweeps failed", { error }));
 
     // Abandoned PayPal merged upsells: capture the held order before the job poll runs the handoff.
     await runSweep("orders.auto-capture", async () => {
@@ -78,15 +102,6 @@ export async function runScheduled(env: Record<string, unknown>, trigger?: strin
     await runSweep("analytics.conversion", async () => {
       const ca = await runConversionAnalysisSweep();
       if (ca.ran) log.info("analytics.conversion swept", { sessions: ca.result?.sessionsAnalyzed });
-    });
-
-    // Hourly spend/click reporting sync. Without this sweep a Cloudflare deployment with no
-    // external scheduler never pulls insights: the HTTP /api/cron/ad-insights endpoint is the
-    // only other driver, and it depends on the operator wiring one up themselves.
-    await runSweep("ads.insights", async () => {
-      const ads = await makeAcquisitionAds(await createAdsDepsForRequest());
-      const swept = await runAdInsightsSweep(ads);
-      if (swept.connections) log.info("ads.insights swept", { ...swept });
     });
 
     await runSweep("currency.rates", async () => {
@@ -140,8 +155,10 @@ export async function runScheduled(env: Record<string, unknown>, trigger?: strin
 
     await runSweep("maintenance.jobs", async () => {
       const swept = await runMaintenanceSweeps();
-      if (swept.jobs || swept.dispatch || swept.engagement || swept.watchRuns || swept.watchKeys || swept.auditLog) log.info("maintenance cleanup swept", swept);
+      if (swept.jobs || swept.dispatch || swept.engagement || swept.watchRuns || swept.watchKeys || swept.auditLog || swept.checkoutSessions) log.info("maintenance cleanup swept", swept);
     });
+
+    await adsSweeps;
 
     log.info("scheduled tick complete", { jobsRan: ran ?? 0, outboxDrained: drained ?? 0 });
   }));

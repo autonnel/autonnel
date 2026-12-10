@@ -30,7 +30,14 @@ export interface OrderListItem {
   storefrontHost: string | null;
   paymentProvider: string | null;
   tags: string[];
+  lines: OrderListLine[];
   createdAt: string;
+}
+
+export interface OrderListLine {
+  externalRef: string;
+  title: string;
+  quantity: number;
 }
 
 export interface OrderListPage {

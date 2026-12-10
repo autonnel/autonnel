@@ -12,6 +12,7 @@ export const INTERNAL_CONFIG_KEYS: ReadonlySet<string> = new Set([
   'pages.default_domain_backfill_done',
   'domains.noindex_inherit_done',
   'setup.completed',
+  'ecommerce.shopify_token',
 ]);
 
 // Written through code that records its own semantic entry (agent.*), so config.changed would repeat it.

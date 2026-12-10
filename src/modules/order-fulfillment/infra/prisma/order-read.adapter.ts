@@ -2,6 +2,7 @@ import type {
   OrderReadPort,
   OrderListFilters,
   OrderListItem,
+  OrderListLine,
   OrderListPage,
   OrderDetailView,
   OrderLineView,
@@ -130,8 +131,15 @@ function toListItem(row: OrderRow & { createdAt?: Date | string }): OrderListIte
     storefrontHost: orderStorefrontHost(row.attribution as Record<string, unknown> | null),
     paymentProvider: row.paymentProvider ?? null,
     tags: rowTags(row),
+    lines: rowLines(row),
     createdAt: toIso(row.createdAt),
   };
+}
+
+function rowLines(row: OrderRow): OrderListLine[] {
+  const lines = row.lines as LineJson[] | null;
+  if (!Array.isArray(lines)) return [];
+  return lines.map((l) => ({ externalRef: l.externalRef ?? "", title: l.title ?? "", quantity: l.quantity ?? 1 }));
 }
 
 function toDetail(

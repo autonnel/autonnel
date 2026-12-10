@@ -76,7 +76,7 @@ vi.mock('../modules/platform/infra/prisma-tenant-extension', async (importOrigin
   const inject = real.buildTenantInjector(new Set());
   const models: Record<string, string> = {
     userActivityEvent: 'UserActivityEvent', order: 'Order', paymentIntent: 'PaymentIntent',
-    adDailyMetric: 'AdDailyMetric', adCreative: 'AdCreative', adAccountConnection: 'AdAccountConnection',
+    adDailyMetric: 'AdDailyMetric', adCreative: 'AdCreative', adAccountConnection: 'AdAccountConnection', adSyncRun: 'AdSyncRun',
     funnel: 'Funnel', catalogProductView: 'CatalogProductView', catalogVariantView: 'CatalogVariantView',
     pageEngagement: 'PageEngagement', page: 'Page',
     externalConversion: 'ExternalConversion', postback: 'Postback', adAttributionTouch: 'AdAttributionTouch',
@@ -410,7 +410,21 @@ describe('adMetrics', () => {
   });
 
   it('adSyncStatus counts OAuth connections and the latest sync', async () => {
-    expect(await asA(() => read.adSyncStatus())).toEqual({ oauthConnections: 1, lastSyncAt: '2026-11-10T00:00:00.000Z' });
+    expect(await asA(() => read.adSyncStatus())).toEqual({ oauthConnections: 1, lastSyncAt: '2026-11-10T00:00:00.000Z', lastRunAt: null, syncing: false });
+  });
+
+  it('adSyncStatus reports syncing only for a recent unfinished run', async () => {
+    const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000);
+    tables.adSyncRun = [
+      { id: 'r1', tenantId: 'tA', status: 'RUNNING', startedAt: minutesAgo(40) },
+      { id: 'r2', tenantId: 'tA', status: 'OK', startedAt: minutesAgo(1) },
+    ];
+    expect(await asA(() => read.adSyncStatus())).toMatchObject({ syncing: false, lastRunAt: (tables.adSyncRun[1].startedAt as Date).toISOString() });
+    tables.adSyncRun.push({ id: 'r3', tenantId: 'tA', status: 'RUNNING', startedAt: minutesAgo(2) });
+    expect((await asA(() => read.adSyncStatus())).syncing).toBe(true);
+    tables.adSyncRun.push({ id: 'r4', tenantId: 'tB', status: 'RUNNING', startedAt: minutesAgo(1) });
+    tables.adSyncRun = tables.adSyncRun.filter((r) => r.tenantId === 'tB');
+    expect((await asA(() => read.adSyncStatus())).syncing).toBe(false);
   });
 });
 

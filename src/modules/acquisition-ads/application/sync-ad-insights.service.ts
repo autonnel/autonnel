@@ -14,12 +14,17 @@ import type {
   DailyMetricUpsert,
   HourlyMetricInsert,
 } from './ports/outbound';
+import { transferThumbnails, type ThumbnailDeps } from './transfer-thumbnails';
 
 // Platforms keep revising the current day's numbers for a while, so every run re-pulls the last
 // three account-local days and upserts over what is already stored.
 export const SYNC_WINDOW_DAYS = 3;
 export const BACKFILL_DAYS = 30;
-export const ACCOUNT_CONCURRENCY = 3;
+export const ACCOUNT_CONCURRENCY = 6;
+// The frequent sync only re-pulls today and yesterday of accounts that spent recently; the hourly
+// sweep still covers every account over the full window.
+export const ACTIVE_SYNC_WINDOW_DAYS = 2;
+export const ACTIVE_LOOKBACK_DAYS = 2;
 // The per-run breakdown window of syncConnection. Older history comes from the breakdown
 // backfill CLI through syncBreakdowns, which walks any window in BREAKDOWN_CHUNK_DAYS chunks.
 export const BREAKDOWN_SYNC_MAX_DAYS = 7;
@@ -31,6 +36,14 @@ export interface SyncableConnection {
   platform: string;
   externalAccountId: string;
   reportingTimezone: string | null;
+  lastSyncedAt?: Date | null;
+}
+
+export interface SyncOptions {
+  // Stops starting new accounts after this many ms (accounts already started still finish), for
+  // callers with a hard wall-clock limit. Accounts are taken least recently synced first, so
+  // repeated budgeted runs work through all of them.
+  budgetMs?: number;
 }
 
 interface LoggerLike {
@@ -47,6 +60,8 @@ export interface SyncDeps {
   syncRunRepo: AdSyncRunRepositoryPort;
   insightsFor(platform: string): AdInsightsPort | null;
   listConnections(): Promise<SyncableConnection[]>;
+  // Connections with spend on or after this YYYY-MM-DD date.
+  listSpendingConnectionIds(since: string): Promise<string[]>;
   accessTokenFor(connectionId: string): Promise<{ accessToken: string; developerToken?: string; loginCustomerId?: string }>;
   loadPages(): Promise<Array<{ id: string; slug: string; hosts?: string[] }>>;
   loadFunnels(): Promise<Array<{ id: string; steps: unknown }>>;
@@ -58,7 +73,14 @@ export interface SyncDeps {
   markSynced(connectionId: string, at: Date): Promise<void>;
   // YYYY-MM-DD "today" in the given IANA zone.
   today(timezone: string | null): string;
+  // Resolves the thumbnail uploader on first use; null when site storage is not configured.
+  uploadThumbnail?: () => Promise<((sourceUrl: string, connectionId: string) => Promise<string>) | null>;
   logger: LoggerLike;
+}
+
+interface ResolvedSync {
+  result: ConnectionSyncResult;
+  spent: Array<{ creativeId: string; spendMinor: number }>;
 }
 
 export interface ConnectionSyncResult {
@@ -146,41 +168,98 @@ function maxDate(a: string, b: string): string {
 export class SyncAdInsightsService {
   constructor(private readonly deps: SyncDeps) {}
 
-  async syncAll(input: { windowDays?: number } = {}): Promise<SyncSummary> {
-    const windowDays = input.windowDays ?? SYNC_WINDOW_DAYS;
+  async syncAll(input: { windowDays?: number } & SyncOptions = {}): Promise<SyncSummary> {
+    const connections = await this.listOrNull();
+    if (!connections) return { connections: 0, ok: 0, failed: 0, skipped: 0 };
+    const { summary, spent } = await this.syncMany(connections, input.windowDays ?? SYNC_WINDOW_DAYS, input.budgetMs);
+    this.deps.logger.info('ads.insights sweep complete', { ...summary });
+    await this.runThumbnailTransfer(spent);
+    return summary;
+  }
 
-    let connections: SyncableConnection[];
+  // Thumbnails are left to the hourly sweep so this stays short.
+  async syncActive(options: SyncOptions = {}): Promise<SyncSummary> {
+    const connections = await this.listOrNull();
+    if (!connections) return { connections: 0, ok: 0, failed: 0, skipped: 0 };
+    let spending: Set<string>;
     try {
-      connections = await this.deps.listConnections();
+      const since = shiftDate(this.deps.today('UTC'), -ACTIVE_LOOKBACK_DAYS);
+      spending = new Set(await this.deps.listSpendingConnectionIds(since));
+    } catch (err) {
+      this.deps.logger.error('ads.insights active sync failed to list spending accounts', { error: err });
+      return { connections: 0, ok: 0, failed: 0, skipped: 0 };
+    }
+    const { summary } = await this.syncMany(connections.filter((c) => spending.has(c.id)), ACTIVE_SYNC_WINDOW_DAYS, options.budgetMs);
+    this.deps.logger.info('ads.insights active sync complete', { ...summary });
+    return summary;
+  }
+
+  private async listOrNull(): Promise<SyncableConnection[] | null> {
+    try {
+      return await this.deps.listConnections();
     } catch (err) {
       // Nothing to isolate per-account here: we could not even enumerate the accounts. Report an
       // empty sweep instead of letting this reject out of whatever cron/job runner called us.
       this.deps.logger.error('ads.insights sweep failed to list connections', { error: err });
-      return { connections: 0, ok: 0, failed: 0, skipped: 0 };
+      return null;
     }
+  }
 
+  // A pool rather than fixed slices: one slow account no longer holds up the five beside it.
+  private async syncMany(
+    connections: SyncableConnection[],
+    windowDays: number,
+    budgetMs?: number,
+  ): Promise<{ summary: SyncSummary; spent: ResolvedSync['spent'] }> {
     const summary: SyncSummary = { connections: connections.length, ok: 0, failed: 0, skipped: 0 };
+    const spent: Array<{ creativeId: string; spendMinor: number }> = [];
+    const queue = [...connections].sort((a, b) => (a.lastSyncedAt?.getTime() ?? 0) - (b.lastSyncedAt?.getTime() ?? 0));
+    const deadline = budgetMs === undefined ? Number.POSITIVE_INFINITY : Date.now() + budgetMs;
 
-    for (let i = 0; i < connections.length; i += ACCOUNT_CONCURRENCY) {
-      const slice = connections.slice(i, i + ACCOUNT_CONCURRENCY);
-      // allSettled, not all: syncResolved already carries its own error boundary, but this is a
-      // second, independent guard so a future edit to that boundary cannot take the whole sweep
-      // down with one rejecting account.
-      const settled = await Promise.allSettled(slice.map((c) => this.syncResolved(c, windowDays, true)));
-      for (let idx = 0; idx < settled.length; idx += 1) {
-        const outcome = settled[idx];
-        const result: ConnectionSyncResult =
-          outcome.status === 'fulfilled'
-            ? outcome.value
-            : this.toEscapedFailure(slice[idx], outcome.reason);
+    const worker = async () => {
+      for (let c = queue.shift(); c; c = queue.shift()) {
+        if (Date.now() >= deadline) {
+          summary.skipped += 1 + queue.length;
+          queue.length = 0;
+          return;
+        }
+        let result: ConnectionSyncResult;
+        // syncResolved carries its own error boundary; this is a second guard so a future edit to
+        // it cannot take the whole sweep down with one rejecting account.
+        try {
+          const resolved = await this.syncResolved(c, windowDays, true);
+          result = resolved.result;
+          spent.push(...resolved.spent);
+        } catch (err) {
+          result = this.toEscapedFailure(c, err);
+        }
         if (result.status === 'OK') summary.ok += 1;
         else if (result.status === 'FAILED') summary.failed += 1;
         else summary.skipped += 1;
       }
-    }
+    };
+    await Promise.all(Array.from({ length: Math.min(ACCOUNT_CONCURRENCY, queue.length) }, worker));
+    return { summary, spent };
+  }
 
-    this.deps.logger.info('ads.insights sweep complete', { ...summary });
-    return summary;
+  // Thumbnails are a side product: this never throws, and the uploads are bounded by THUMBNAIL_BUDGET_MS.
+  private async runThumbnailTransfer(spent: ResolvedSync['spent']): Promise<void> {
+    const resolve = this.deps.uploadThumbnail;
+    if (!resolve) return;
+    try {
+      const result = await transferThumbnails(
+        {
+          creativeRepo: this.deps.creativeRepo,
+          uploadThumbnail: await resolve(),
+          now: () => Date.now(),
+          logger: this.deps.logger,
+        },
+        spent,
+      );
+      this.deps.logger.info('ads.insights thumbnails', { ...result });
+    } catch (error) {
+      this.deps.logger.warn('ads.insights thumbnail transfer failed', { error });
+    }
   }
 
   // breakdowns: false syncs daily metrics only (first-connect backfill); the hourly sweep and the
@@ -203,19 +282,20 @@ export class SyncAdInsightsService {
       return { connectionId: input.connectionId, status: 'SKIPPED', adsFetched: 0, daysUpserted: 0, truncated: false };
     }
 
-    return this.syncResolved(connection, input.windowDays, input.breakdowns ?? true);
+    return (await this.syncResolved(connection, input.windowDays, input.breakdowns ?? true)).result;
   }
 
   // Everything that can reject for a single already-resolved account lives inside this one
   // boundary, including the run-row creation, so one account's transient failure (e.g. the DB
   // rejecting syncRunRepo.start) turns into a FAILED result instead of an unhandled rejection
   // that would abort the whole batch in syncAll's Promise.allSettled.
-  private async syncResolved(connection: SyncableConnection, windowDays: number, breakdowns: boolean): Promise<ConnectionSyncResult> {
+  private async syncResolved(connection: SyncableConnection, windowDays: number, breakdowns: boolean): Promise<ResolvedSync> {
+    const none: ResolvedSync['spent'] = [];
     const port = this.deps.insightsFor(connection.platform);
     if (!port) {
       // Bing has OAuth and conversions but no insights adapter; skipping is expected, not an error,
       // and no run row is written since AdSyncRunRepositoryPort has no SKIPPED status to record.
-      return { connectionId: connection.id, status: 'SKIPPED', adsFetched: 0, daysUpserted: 0, truncated: false };
+      return { result: { connectionId: connection.id, status: 'SKIPPED', adsFetched: 0, daysUpserted: 0, truncated: false }, spent: none };
     }
 
     let runId: string | null = null;
@@ -228,51 +308,11 @@ export class SyncAdInsightsService {
         windowEnd: end,
       });
 
-      const creds = await this.deps.accessTokenFor(connection.id);
-
-      let reportingTimezone = connection.reportingTimezone;
-      if (!reportingTimezone) {
-        reportingTimezone = await port.fetchAccountTimezone({
-          accessToken: creds.accessToken,
-          externalAccountId: connection.externalAccountId,
-          developerToken: creds.developerToken,
-        });
-        if (reportingTimezone) await this.deps.saveAccountTimezone(connection.id, reportingTimezone);
-      }
-
-      const { rows, truncated: fetchTruncated } = await port.fetchAdInsights({
-        accessToken: creds.accessToken,
-        externalAccountId: connection.externalAccountId,
-        start,
-        end,
-        developerToken: creds.developerToken,
-        loginCustomerId: creds.loginCustomerId,
-      });
+      const { creds, reportingTimezone, rows, truncated: fetchTruncated, creatives, idByExternalId } =
+        await this.fetchAndUpsertCreatives(connection, port, start, end);
       // Mutable: the creativeId-drop guard below can also mark this account's numbers
       // undercounted, on top of whatever the fetch itself already reported.
       let truncated = fetchTruncated;
-
-      if (truncated) {
-        this.deps.logger.warn('ads.insights hit the page cap; this account is undercounted', {
-          connectionId: connection.id,
-          platform: connection.platform,
-        });
-      }
-
-      const [pages, funnels, landing] = await Promise.all([
-        this.deps.loadPages(),
-        this.deps.loadFunnels(),
-        this.deps.loadLandingFunnels?.() ?? Promise.resolve(new Map<string, string>()),
-      ]);
-      const index = buildPageIndex(pages, funnels);
-
-      const creatives = this.toCreativeUpserts(rows, index, landing);
-      const idByExternalId = await this.deps.creativeRepo.upsertMany(
-        connection.id,
-        connection.platform,
-        creatives,
-      );
-      await this.applyLandingToIdleCreatives(connection.id, idByExternalId, landing);
 
       const metrics: DailyMetricUpsert[] = [];
       let droppedMetrics = 0;
@@ -329,12 +369,17 @@ export class SyncAdInsightsService {
         ...(breakdownResult?.error ? { breakdownError: breakdownResult.error } : {}),
       });
 
+      const spendByCreative = new Map<string, number>();
+      for (const m of metrics) spendByCreative.set(m.creativeId, (spendByCreative.get(m.creativeId) ?? 0) + m.spendMinor);
       return {
-        connectionId: connection.id,
-        status: 'OK',
-        adsFetched: creatives.length,
-        daysUpserted,
-        truncated,
+        result: {
+          connectionId: connection.id,
+          status: 'OK',
+          adsFetched: creatives.length,
+          daysUpserted,
+          truncated,
+        },
+        spent: [...spendByCreative].map(([creativeId, spendMinor]) => ({ creativeId, spendMinor })),
       };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -362,14 +407,89 @@ export class SyncAdInsightsService {
         }
       }
       return {
-        connectionId: connection.id,
-        status: 'FAILED',
-        adsFetched: 0,
-        daysUpserted: 0,
-        truncated: false,
-        error: message,
+        result: {
+          connectionId: connection.id,
+          status: 'FAILED',
+          adsFetched: 0,
+          daysUpserted: 0,
+          truncated: false,
+          error: message,
+        },
+        spent: none,
       };
     }
+  }
+
+  private async fetchAndUpsertCreatives(connection: SyncableConnection, port: AdInsightsPort, start: string, end: string) {
+    const creds = await this.deps.accessTokenFor(connection.id);
+
+    let reportingTimezone = connection.reportingTimezone;
+    if (!reportingTimezone) {
+      reportingTimezone = await port.fetchAccountTimezone({
+        accessToken: creds.accessToken,
+        externalAccountId: connection.externalAccountId,
+        developerToken: creds.developerToken,
+      });
+      if (reportingTimezone) await this.deps.saveAccountTimezone(connection.id, reportingTimezone);
+    }
+
+    const { rows, truncated: fetchTruncated } = await port.fetchAdInsights({
+      accessToken: creds.accessToken,
+      externalAccountId: connection.externalAccountId,
+      start,
+      end,
+      developerToken: creds.developerToken,
+      loginCustomerId: creds.loginCustomerId,
+    });
+    if (fetchTruncated) {
+      this.deps.logger.warn('ads.insights hit the page cap; this account is undercounted', {
+        connectionId: connection.id,
+        platform: connection.platform,
+      });
+    }
+
+    const [pages, funnels, landing] = await Promise.all([
+      this.deps.loadPages(),
+      this.deps.loadFunnels(),
+      this.deps.loadLandingFunnels?.() ?? Promise.resolve(new Map<string, string>()),
+    ]);
+    const index = buildPageIndex(pages, funnels);
+
+    const creatives = this.toCreativeUpserts(rows, index, landing);
+    const idByExternalId = await this.deps.creativeRepo.upsertMany(
+      connection.id,
+      connection.platform,
+      creatives,
+    );
+    await this.applyLandingToIdleCreatives(connection.id, idByExternalId, landing);
+
+    return { creds, reportingTimezone, rows, truncated: fetchTruncated, creatives, idByExternalId };
+  }
+
+  // Refetches insights and upserts creatives (content included) only: no metrics, breakdowns or
+  // run rows. Returns per-creative spend over the window for ranking thumbnail transfers.
+  async refreshCreatives(connectionId: string, windowDays: number): Promise<Array<{ creativeId: string; spendMinor: number }>> {
+    const connection = (await this.deps.listConnections()).find((c) => c.id === connectionId);
+    if (!connection) throw new Error(`Connection ${connectionId} not found`);
+    const port = this.deps.insightsFor(connection.platform);
+    if (!port) throw new Error(`No insights adapter for ${connection.platform}`);
+    const end = this.deps.today(connection.reportingTimezone);
+    const { rows, idByExternalId } = await this.fetchAndUpsertCreatives(connection, port, shiftDate(end, -(windowDays - 1)), end);
+    const spend = new Map<string, number>();
+    for (const r of rows) {
+      const creativeId = idByExternalId.get(r.externalAdId);
+      if (creativeId) spend.set(creativeId, (spend.get(creativeId) ?? 0) + r.spendMinor);
+    }
+    return [...spend].map(([creativeId, spendMinor]) => ({ creativeId, spendMinor }));
+  }
+
+  async thumbnailDeps(): Promise<ThumbnailDeps> {
+    return {
+      creativeRepo: this.deps.creativeRepo,
+      uploadThumbnail: (await this.deps.uploadThumbnail?.()) ?? null,
+      now: () => Date.now(),
+      logger: this.deps.logger,
+    };
   }
 
   // Runs only the hourly and country breakdowns for one connection, mapping ads through the
@@ -598,6 +718,10 @@ export class SyncAdInsightsService {
   ): CreativeUpsert[] {
     const byAdId = new Map<string, CreativeUpsert>();
     const now = new Date();
+    const creativeByAd = new Map<string, NonNullable<AdInsightRow['creative']>>();
+    for (const r of rows) {
+      if (r.creative?.creativeExternalId && !creativeByAd.has(r.externalAdId)) creativeByAd.set(r.externalAdId, r.creative);
+    }
     for (const r of rows) {
       if (byAdId.has(r.externalAdId)) continue;
       const m = matchPath(r.destinationUrl, index);
@@ -615,6 +739,7 @@ export class SyncAdInsightsService {
         autoFunnelId: landedFunnelId ?? m.funnelId,
         matchState: landedFunnelId ? 'MATCHED' : m.state,
         lastSeenAt: now,
+        creative: creativeByAd.get(r.externalAdId),
       });
     }
     return [...byAdId.values()];

@@ -1,6 +1,7 @@
 import { defineRoute, ApiError } from '@/lib/api/define-route';
 import { makeSyncCatalogService } from '@/composition/make-commerce-gateway';
 import { createLogger } from '@/lib/logger';
+import { ShopifyTokenError } from '@/modules/commerce-gateway/infra/backends/shopify/client-credentials';
 
 const logger = createLogger('EcommerceResync');
 
@@ -11,7 +12,8 @@ export const POST = defineRoute(
     let sync: Awaited<ReturnType<typeof makeSyncCatalogService>>;
     try {
       sync = await makeSyncCatalogService();
-    } catch {
+    } catch (err) {
+      if (err instanceof ShopifyTokenError) throw new ApiError(502, `Shopify did not issue an access token: ${err.message}`);
       throw new ApiError(400, 'No active e-commerce backend. Configure and save one under Settings → Ecommerce first.');
     }
 

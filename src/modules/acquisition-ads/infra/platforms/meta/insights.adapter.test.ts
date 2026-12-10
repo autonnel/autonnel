@@ -264,6 +264,75 @@ describe('MetaInsightsAdapter /ads field selection', () => {
   });
 });
 
+describe('MetaInsightsAdapter creative content', () => {
+  const input = { accessToken: 't', externalAccountId: 'act_1', start: '2026-09-10', end: '2026-09-12' };
+  const EXPANDED_PAGE = {
+    data: [
+      {
+        id: 'ad-1',
+        creative: {
+          id: 'cr-1',
+          object_story_spec: { link_data: { link: 'https://shop.x.com/lp-glow' } },
+          thumbnail_url: 'thumb',
+          title: 'Headline',
+        },
+      },
+    ],
+    paging: {},
+  };
+
+  function sequence(steps: Array<{ ok: boolean; status: number; body: unknown } | 'throw'>) {
+    const calls: string[] = [];
+    let i = 0;
+    const impl = vi.fn(async (url: string) => {
+      calls.push(url);
+      const step = steps[Math.min(i, steps.length - 1)];
+      i += 1;
+      if (step === 'throw') throw new Error('network');
+      return { ok: step.ok, status: step.status, json: async () => step.body } as unknown as Response;
+    });
+    return { impl, calls };
+  }
+  const ok = (body: unknown) => ({ ok: true, status: 200, body });
+  const bad = (status: number) => ({ ok: false, status, body: {} });
+
+  it('requests creative fields at 200 per page and attaches parsed content', async () => {
+    const { impl, calls } = sequence([ok(INSIGHTS_PAGE), ok(EXPANDED_PAGE)]);
+    const { rows } = await new MetaInsightsAdapter(impl as never).fetchAdInsights(input);
+    const q = new URL(calls[1]).searchParams;
+    expect(q.get('limit')).toBe('200');
+    for (const f of ['thumbnail_url', 'asset_feed_spec', 'title', 'body']) expect(q.get('fields')).toContain(f);
+    expect(q.get('fields')).toContain('creative.thumbnail_width(320).thumbnail_height(320){');
+    expect(q.get('thumbnail_width')).toBeNull();
+    expect(rows[0].creative?.creativeExternalId).toBe('cr-1');
+    expect(rows[0].creative?.headline).toBe('Headline');
+    expect(rows[0].destinationUrl).toBe('https://shop.x.com/lp-glow');
+  });
+
+  it('retries from page 1 with the link-only request when the expanded one fails, leaving creative undefined', async () => {
+    const { impl, calls } = sequence([ok(INSIGHTS_PAGE), bad(400), ok(CREATIVE_PAGE)]);
+    const { rows } = await new MetaInsightsAdapter(impl as never).fetchAdInsights(input);
+    const q = new URL(calls[2]).searchParams;
+    expect(q.get('limit')).toBe('500');
+    expect(q.get('fields')).toBe('id,creative{object_story_spec,effective_object_story_id}');
+    expect(rows[0].creative).toBeUndefined();
+    expect(rows[0].destinationUrl).toBe('https://shop.x.com/lp-glow?utm_source=fb');
+    expect(logger.warn).toHaveBeenCalledWith('Meta creative fields rejected, retrying without them', { status: 400 });
+  });
+
+  it('falls back on a network error of the expanded request too', async () => {
+    const { impl } = sequence([ok(INSIGHTS_PAGE), 'throw', ok(CREATIVE_PAGE)]);
+    const { rows } = await new MetaInsightsAdapter(impl as never).fetchAdInsights(input);
+    expect(rows[0].creative).toBeUndefined();
+    expect(rows[0].destinationUrl).not.toBeNull();
+  });
+
+  it('throws when the fallback request also fails', async () => {
+    const { impl } = sequence([ok(INSIGHTS_PAGE), bad(400), bad(500)]);
+    await expect(new MetaInsightsAdapter(impl as never).fetchAdInsights(input)).rejects.toThrow(/META ads 500/);
+  });
+});
+
 describe('MetaInsightsAdapter.fetchAccountTimezone', () => {
   it('reads timezone_name off the ad account', async () => {
     const impl = vi.fn(async () => ({

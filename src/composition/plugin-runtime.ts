@@ -8,6 +8,7 @@ import { getConversionSubscribers, getPluginAuditActions, getPluginCrons, getPlu
 import { recordAudit } from '../lib/audit/record';
 import type { PluginCache, PluginConversion, PluginModelDelegate, PluginPageRef, PluginRuntime } from '../lib/plugins/types';
 import { getCache } from '../lib/adapters/cache';
+import { enforceRateLimit, rateLimitKey, RATE_LIMITS } from '../lib/adapters/rate-limit';
 import { getCurrentTenantId } from '../lib/tenant/context';
 import { getPluginPaymentProvider } from '../lib/plugins/payment-providers';
 import { getPaymentAccountCredentials, listPaymentAccounts } from '../lib/payments/accounts';
@@ -94,6 +95,13 @@ export function makePluginRuntime(pluginName: string, locals?: Locals): PluginRu
         summary: entry.summary,
         changes: entry.changes,
       });
+    },
+    refreshAdSpend: async () => {
+      const rate = await enforceRateLimit(rateLimitKey('ads:insights:active-refresh'), RATE_LIMITS.ADS_INSIGHTS_ACTIVE_REFRESH);
+      if (!rate.allowed) return { started: false, reason: 'cooldown', retryAfterSeconds: Math.max(1, Math.ceil(rate.retryAfterSeconds)) };
+      const { beginManualAdInsightsSync } = await import('./trigger-manual-ad-insights-sync');
+      if (await beginManualAdInsightsSync({ locals, scope: 'active' })) return { started: true };
+      return { started: false, reason: 'busy', retryAfterSeconds: 30 };
     },
     logger: {
       info: (message, meta) => pluginLogger.info(message, meta),

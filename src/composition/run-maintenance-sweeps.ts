@@ -72,9 +72,17 @@ export async function runNotFoundHitsCleanup(now: number = Date.now()): Promise<
   return { deleted: res.count };
 }
 
+export async function runCheckoutSessionsCleanup(now: number = Date.now()): Promise<{ deleted: number }> {
+  const res = await getBasePrisma().checkoutSession.deleteMany({
+    where: { expiresAt: { lt: new Date(now) } },
+  });
+  logger.info('checkout sessions cleanup finished', { deleted: res.count });
+  return { deleted: res.count };
+}
+
 export async function runMaintenanceSweeps(
   now: number = Date.now(),
-): Promise<{ jobs: number; dispatch: number; engagement: number; watchRuns: number; watchKeys: number; auditLog: number; notFound: number }> {
+): Promise<{ jobs: number; dispatch: number; engagement: number; watchRuns: number; watchKeys: number; auditLog: number; notFound: number; checkoutSessions: number }> {
   const jobs = await runMaintenanceJobsCleanup(now);
   const dispatch = await runMaintenanceNotificationLogsCleanup(now);
   const engagement = await runPageEngagementCleanup(now);
@@ -82,6 +90,7 @@ export async function runMaintenanceSweeps(
   const watchKeys = await runWatchKeysCleanup(now);
   const auditLog = await runAuditLogCleanup(now);
   const notFound = await runNotFoundHitsCleanup(now);
+  const checkoutSessions = await runCheckoutSessionsCleanup(now);
   return {
     jobs: jobs.deleted,
     dispatch: dispatch.deleted,
@@ -90,5 +99,6 @@ export async function runMaintenanceSweeps(
     watchKeys: watchKeys.deleted,
     auditLog: auditLog.deleted,
     notFound: notFound.deleted,
+    checkoutSessions: checkoutSessions.deleted,
   };
 }

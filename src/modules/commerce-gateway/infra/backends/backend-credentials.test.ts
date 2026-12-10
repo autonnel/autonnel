@@ -109,3 +109,20 @@ describe("resolveBackendAdapters", () => {
     expect(() => resolveBackendAdapters("magento", { accessToken: "t" } as any)).toThrow(/unsupported/i);
   });
 });
+
+describe("AppConfigBackendCredentials with a Dev Dashboard app", () => {
+  it("uses a client credentials token instead of a stored access token", async () => {
+    const getConfig = vi.fn(async () => ({
+      provider: "SHOPIFY",
+      isActive: true,
+      credentials: { shopDomain: "s.myshopify.com", clientId: "cid", clientSecret: "secret" },
+    }));
+    const tokenStore = {
+      get: vi.fn(async () => ({ shopDomain: "s.myshopify.com", clientId: "cid", accessToken: "cc_token", expiresAt: Date.now() + 3600_000 })),
+      set: vi.fn(),
+    };
+    const loaded = await new AppConfigBackendCredentials(getConfig as any, tokenStore).load();
+    expect(loaded).toMatchObject({ backendKind: "shopify", shopDomain: "s.myshopify.com", accessToken: "cc_token" });
+    expect(tokenStore.set).not.toHaveBeenCalled();
+  });
+});

@@ -28,7 +28,7 @@ import { snapshotBuyerPhone, type CheckoutSnapshot } from '@/modules/storefront-
 import { makeCommerceGatewayReadSide, makeSubmitHandoffService, readCurrencyRates, readSellingMarkets } from './make-commerce-gateway';
 import { PrismaOrderRepository } from '@/modules/order-fulfillment/infra/prisma/order.repository';
 import { getFulfillmentMode } from '@/lib/config/ecommerce';
-import { executeHandoffForSale, submitIndependentUpsell } from './handoff-coordinator';
+import { executeHandoffForSale, orderTagsForSale, submitIndependentUpsell } from './handoff-coordinator';
 import type { HandoffForSaleDeps, SplitContext } from './handoff-coordinator';
 import { makePlatform, registerJobHandler } from './make-platform';
 import { makeStorefrontConsumers } from './make-storefront-consumers';
@@ -140,7 +140,7 @@ function makeCatalogPort(market: { countryCode: string; currencyCode: string }):
   };
 }
 
-function toHandoffCommand(payload: HandoffPayload): SubmitHandoffCommand {
+function toHandoffCommand(payload: HandoffPayload, tags: string[]): SubmitHandoffCommand {
   const currencyCode = payload.grandTotal.currencyCode;
   return {
     saleRef: payload.saleRef,
@@ -154,14 +154,21 @@ function toHandoffCommand(payload: HandoffPayload): SubmitHandoffCommand {
     })),
     ...(payload.appliedDiscount ? { appliedDiscount: payload.appliedDiscount } : {}),
     customer: payload.customer as unknown as Record<string, unknown>,
+    ...(tags.length > 0 ? { tags } : {}),
   };
+}
+
+async function findOrderNumber(saleRef: string): Promise<string | null> {
+  const order = await new PrismaOrderRepository(getTenantPrisma() as never).findBySaleRef(saleRef);
+  return order?.orderNumber ?? null;
 }
 
 function makeHandoffPort(): StorefrontCheckoutDeps['handoffPort'] {
   return {
     async submit(payload) {
       const service = await gatewayHandoff();
-      const result = await service.execute(toHandoffCommand(payload));
+      const tags = await orderTagsForSale(payload.saleRef, findOrderNumber);
+      const result = await service.execute(toHandoffCommand(payload, tags));
       if (result.status !== 'succeeded' || !result.backendOrderRef) {
         throw new Error(`commerce handoff ${result.status} for sale ${payload.saleRef}`);
       }
@@ -351,6 +358,5 @@ export function storefrontCheckoutDepsFromLocals(locals?: unknown, request?: Che
     resolveMarket: (currency) => marketForCurrency(currency, readSellingMarkets, env),
     sessionTtlSeconds: 3600,
     maxPriceAgeMs: 300000,
-    defer: cfLocals.cfContext ? (task) => cfLocals.cfContext!.waitUntil(task) : undefined,
   };
 }

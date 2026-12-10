@@ -342,7 +342,7 @@ describe('makeAcquisitionAds listConnections', () => {
   it('keeps OAuth connections in the sync list', async () => {
     const ads = await makeAcquisitionAds(depsWithRows());
     expect(await ads.listConnections()).toEqual([
-      { id: 'oauth', platform: 'META', externalAccountId: 'act_1', reportingTimezone: null },
+      { id: 'oauth', platform: 'META', externalAccountId: 'act_1', reportingTimezone: null, lastSyncedAt: null },
     ]);
   });
 });

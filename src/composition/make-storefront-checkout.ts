@@ -1,5 +1,6 @@
 import type { PrismaClient } from '@prisma/client';
 import { EdgeKvSessionAdapter } from '@/modules/storefront-checkout/infra/edge-kv-session';
+import { PrismaSessionStore, type CheckoutSessionDelegate } from '@/modules/storefront-checkout/infra/prisma/prisma-session-store';
 import { PaymentCaptureClient, type PaymentIntentCommandPort } from '@/modules/storefront-checkout/infra/clients/payment-capture-client';
 import { CommerceCatalogClient, type CatalogReadPort } from '@/modules/storefront-checkout/infra/clients/commerce-catalog-client';
 import { type CommerceHandoffInboundPort } from '@/modules/storefront-checkout/infra/clients/commerce-handoff-client';
@@ -50,9 +51,6 @@ export interface StorefrontCheckoutDeps {
   sessionTtlSeconds: number;
   maxPriceAgeMs: number;
   hasher?: WebCryptoHashIdentityAdapter;
-  // Runs work past the response (Workers waitUntil). Only for KV/network writes: the request's
-  // DB connection is disposed once the response is sent.
-  defer?: (task: Promise<unknown>) => void;
 }
 
 interface BuyerBody {
@@ -104,7 +102,13 @@ function deferredBuyerForQuote(fallbackCountry: string): BuyerContact {
 const logger = createLogger('StorefrontCheckout');
 
 export function makeStorefrontCheckout(d: StorefrontCheckoutDeps) {
-  const sessions = new EdgeKvSessionAdapter({ kv: d.kv, tenantId: d.tenantId, cookieSecret: d.cookieSecret, fallbackMarket: d.market });
+  const sessions = new PrismaSessionStore({
+    db: d.prisma as unknown as { checkoutSession: CheckoutSessionDelegate },
+    tenantId: d.tenantId,
+    cookieSecret: d.cookieSecret,
+    fallbackMarket: d.market,
+    legacy: new EdgeKvSessionAdapter({ kv: d.kv, tenantId: d.tenantId, cookieSecret: d.cookieSecret, fallbackMarket: d.market }),
+  });
   const payments = new PaymentCaptureClient(d.paymentsPort);
   const catalog = new CommerceCatalogClient(d.catalogPort);
   const snapshots = new FunnelSnapshotClient(d.publicationPort);
@@ -129,11 +133,13 @@ export function makeStorefrontCheckout(d: StorefrontCheckoutDeps) {
       await refreshPricesOrThrow(session);
       const buyer = await buildBuyerContact(input.buyer ?? {}, hasher, session.market.countryCode);
       const result = await submitService.execute({ session, buyer, coupon: session.cart.coupon, captureMethod: input.captureMethod, visitorId: input.visitorId ?? null, provider: input.provider, locale: input.locale ?? null, host: input.host ?? null });
-      // Persist the session so the attached buyer + linked sale survive for the one-click upsell.
-      // The upsell runs only after the buyer pays, so on Workers the KV write finishes after the response.
-      const persisted = sessions.store(session, d.sessionTtlSeconds);
-      if (d.defer) d.defer(persisted.catch((err) => logger.error('Session persist after submit failed', { sessionId: input.sessionId, error: err })));
-      else await persisted;
+      // The attached buyer and linked sale must survive for the one-click upsell. Awaited: the
+      // request's DB connection is disposed once the response is sent.
+      try {
+        await sessions.store(session, d.sessionTtlSeconds);
+      } catch (err) {
+        logger.error('Session persist after submit failed', { sessionId: input.sessionId, error: err });
+      }
       return result;
     },
   };

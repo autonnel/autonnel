@@ -849,6 +849,14 @@ model AdCreative {
   manualFunnelId     String?
   matchState         String
   lastSeenAt         DateTime
+  creativeExternalId     String?
+  format                 String?
+  headline               String?
+  body                   String?
+  thumbnailSourceUrl     String?
+  thumbnailKey           String?
+  thumbnailForCreativeId String?
+  creativeSyncedAt       DateTime?
   createdAt          DateTime @default(now())
   updatedAt          DateTime @updatedAt
 
@@ -1056,6 +1064,19 @@ model PageEngagement {
   @@index([tenantId, pageId, occurredAt])
   @@index([tenantId, funnelId, occurredAt])
   @@map("page_engagement")
+}
+
+// Storefront checkout session (cart, coupon, buyer, linked sale) behind the signed
+// an_checkout_session cookie. Expired rows are deleted by maintenance.jobs.
+model CheckoutSession {
+  id        String   @id
+  tenantId  String
+  data      Json
+  expiresAt DateTime
+  updatedAt DateTime @updatedAt
+
+  @@index([expiresAt])
+  @@map("checkout_sessions")
 }
 
 // Storefront requests for missing pages, one row per host, path and UTC hour. hits counts every

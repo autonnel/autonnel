@@ -10,6 +10,8 @@ import {
   pushIndependentUpsellHandoff,
   executeHandoffForSale,
   PARENT_TAG_PREFIX,
+  ORDER_TAG_PREFIX,
+  orderTagsForSale,
   type HandoffForSaleDeps,
   type SplitContext,
 } from './handoff-coordinator';
@@ -123,5 +125,32 @@ describe('executeHandoffForSale', () => {
     await executeHandoffForSale('sale_1', deps);
     expect(calls.baseOnly).toEqual(['sale_1']);
     expect(calls.independent).toHaveLength(1); // upsell 1 still pushed despite upsell 0 failing
+  });
+});
+
+describe('orderTagsForSale', () => {
+  const noWait = async () => {};
+
+  it('tags the backend order with the autonnel order number', async () => {
+    const tags = await orderTagsForSale('sale_1', async () => '123456', { wait: noWait });
+    expect(tags).toEqual([`${ORDER_TAG_PREFIX}123456`]);
+    expect(tags).toEqual(['autonnel:order:123456']);
+  });
+
+  it('waits for an Order that is still being written', async () => {
+    const find = vi.fn<(saleRef: string) => Promise<string | null>>()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce('777');
+    const tags = await orderTagsForSale('sale_1', find, { wait: noWait });
+    expect(tags).toEqual(['autonnel:order:777']);
+    expect(find).toHaveBeenCalledTimes(3);
+  });
+
+  it('gives up untagged instead of blocking the handoff', async () => {
+    const find = vi.fn(async () => null);
+    const tags = await orderTagsForSale('sale_1', find, { attempts: 4, wait: noWait });
+    expect(tags).toEqual([]);
+    expect(find).toHaveBeenCalledTimes(4);
   });
 });

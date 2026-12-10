@@ -1,8 +1,9 @@
 import { describe, it, expect, vi } from 'vitest';
 import { makeStorefrontCheckout } from './make-storefront-checkout';
+import { fakeCheckoutSessionDb } from '@/modules/storefront-checkout/infra/prisma/prisma-session-store.fixtures';
 
-const baseDeps = (kv: any, paymentsPort: any) => ({
-  prisma: {} as any,
+const baseDeps = (kv: any, paymentsPort: any, prisma: any = fakeCheckoutSessionDb().db) => ({
+  prisma,
   kv,
   tenantId: 'default',
   cookieSecret: 's3cr3t',
@@ -71,6 +72,16 @@ describe('deferred buyer placeholder country', () => {
     expect(snapshot.buyer.phone).toBe('+48 600 100 200');
   });
 
+  it('persists the submitted session in Postgres before returning', async () => {
+    const store = new Map<string, string>([['session:default:sess-1', JSON.stringify(eurSession)]]);
+    const kv = { get: async (k: string) => store.get(k) ?? null, put: vi.fn(), delete: vi.fn() };
+    const { db, rows } = fakeCheckoutSessionDb();
+    const surface = makeStorefrontCheckout(baseDeps(kv, { create: vi.fn(async () => ({ clientHandle: 'h' })) }, db));
+    await surface.submitCheckout.execute({ sessionId: 'sess-1', buyer: {}, captureMethod: 'automatic' as any });
+    expect((rows.get('sess-1')?.data as any)?.linkedSaleId).toBeTruthy();
+    expect(kv.put).not.toHaveBeenCalled();
+  });
+
   it('quotes a EUR session total in EUR', async () => {
     const store = new Map<string, string>([['session:default:sess-1', JSON.stringify(eurSession)]]);
     const kv = { get: async (k: string) => store.get(k) ?? null, put: vi.fn(), delete: vi.fn() };
@@ -83,7 +94,7 @@ describe('deferred buyer placeholder country', () => {
 describe('makeStorefrontCheckout', () => {
   it('wires the checkout action surface from injected dependencies', () => {
     const surface = makeStorefrontCheckout({
-      prisma: {} as any,
+      prisma: fakeCheckoutSessionDb().db as any,
       kv: { get: vi.fn(), put: vi.fn(), delete: vi.fn() } as any,
       tenantId: 'default',
       cookieSecret: 's3cr3t',

@@ -74,6 +74,28 @@ describe('agent loop', () => {
     expect(events.at(-1)).toEqual({ type: 'text-delta', delta: 'Final answer from what was fetched.' });
   });
 
+  it('forced final answer accepts tool results that are not plain JSON', async () => {
+    let calls = 0;
+    const model = new MockLanguageModelV3({
+      doStream: async () => toolCallStep(`c${++calls}`),
+      doGenerate: async () => ({
+        content: [{ type: 'text', text: 'Done.' }],
+        finishReason: { unified: 'stop', raw: 'stop' },
+        usage,
+        warnings: [],
+      }),
+    });
+    const result = await runAgentLoop({
+      model,
+      system: 'system',
+      messages: [{ role: 'user', content: 'Why?' }],
+      tools: [probe(async () => ({ note: undefined, at: new Date('2026-12-09T00:00:00Z'), items: [{ x: 1, y: undefined }] }))],
+      onEvent: () => {},
+    });
+
+    expect(result).toMatchObject({ answer: 'Done.', truncated: true });
+  });
+
   it('streams text and returns tool errors as data', async () => {
     const steps = [toolCallStep('c1'), textStep('The page is fine.')];
     const model = new MockLanguageModelV3({ doStream: async () => steps.shift()! });
@@ -96,7 +118,7 @@ describe('agent loop', () => {
 
   it('tool result over 8KB truncated', () => {
     const small = { rows: [1, 2, 3] };
-    expect(capToolResult(small)).toBe(small);
+    expect(capToolResult(small)).toEqual(small);
 
     const big = { rows: Array.from({ length: 2000 }, (_, i) => ({ i, text: 'é'.repeat(5) })) };
     const capped = capToolResult(big) as { truncated: boolean; data: string; note: string };

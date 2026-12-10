@@ -6,6 +6,9 @@ import { apiCall, ApiCallError } from '@/lib/api/client';
 
 type Provider = 'SHOPIFY' | 'WOOCOMMERCE' | 'PICOCART';
 type FulfillmentMode = 'merged' | 'split';
+type ShopifyAuthMode = 'app' | 'token';
+
+const SHOPIFY_APP_DOCS_URL = 'https://autonnel.com/docs/settings/shopify-app';
 
 const PROVIDER_LABEL: Record<Provider, string> = {
   SHOPIFY: 'Shopify',
@@ -18,7 +21,7 @@ interface EcommerceConfigPanelProps {
     hasConfig: boolean;
     provider: Provider;
     fulfillmentMode: FulfillmentMode;
-    shopify: { shopDomain: string; apiVersion: string; disableNotifications: boolean };
+    shopify: { shopDomain: string; apiVersion: string; disableNotifications: boolean; clientId: string; authMode: ShopifyAuthMode };
     woo: { siteUrl: string; apiVersion: string };
     picocart: { baseUrl: string; apiVersion: string };
   };
@@ -32,8 +35,11 @@ export default function EcommerceConfigPanel({ initial, shopifyConnectAppUrl = '
     shopDomain: initial.shopify.shopDomain,
     apiVersion: initial.shopify.apiVersion,
     accessToken: '',
+    clientId: initial.shopify.clientId,
+    clientSecret: '',
     disableNotifications: initial.shopify.disableNotifications,
   });
+  const [shopifyAuthMode, setShopifyAuthMode] = useState<ShopifyAuthMode>(initial.shopify.authMode);
   const [woo, setWoo] = useState({
     siteUrl: initial.woo.siteUrl,
     apiVersion: initial.woo.apiVersion,
@@ -74,6 +80,7 @@ export default function EcommerceConfigPanel({ initial, shopifyConnectAppUrl = '
       if (!d || d.source !== 'autonnel-shopify-connect' || typeof d.accessToken !== 'string') return;
       const shopDomain = typeof d.shop === 'string' ? d.shop : '';
       setShopify(prev => ({ ...prev, shopDomain: shopDomain || prev.shopDomain, accessToken: d.accessToken as string }));
+      setShopifyAuthMode('token');
       setConnectedShop(shopDomain);
     }
     window.addEventListener('message', onMessage);
@@ -90,12 +97,17 @@ export default function EcommerceConfigPanel({ initial, shopifyConnectAppUrl = '
     window.open(url, 'autonnel-shopify-connect', 'width=520,height=720');
   };
 
+  const shopifyCredentials = () => {
+    const { accessToken, clientId, clientSecret, ...common } = shopify;
+    return shopifyAuthMode === 'app' ? { ...common, clientId, clientSecret } : { ...common, accessToken };
+  };
+
   const handleSave = async () => {
     setSaving(true);
     setError(null);
     try {
       const credentials =
-        provider === 'SHOPIFY' ? shopify
+        provider === 'SHOPIFY' ? shopifyCredentials()
           : provider === 'WOOCOMMERCE' ? woo
           : picocart;
       await apiCall('PUT /api/ecommerce/config', { provider, credentials, fulfillmentMode });
@@ -133,7 +145,7 @@ export default function EcommerceConfigPanel({ initial, shopifyConnectAppUrl = '
       await apiCall('DELETE /api/ecommerce/config', null);
       setHasConfig(false);
       setEditing(false);
-      setShopify(s => ({ ...s, accessToken: '' }));
+      setShopify(s => ({ ...s, accessToken: '', clientId: '', clientSecret: '' }));
       setWoo(w => ({ ...w, consumerKey: '', consumerSecret: '' }));
       setPicocart(p => ({ ...p, apiKey: '' }));
     } catch (err) {
@@ -148,6 +160,7 @@ export default function EcommerceConfigPanel({ initial, shopifyConnectAppUrl = '
       return [
         { label: 'Store domain', value: shopify.shopDomain || '—' },
         { label: 'API version', value: shopify.apiVersion || '—' },
+        { label: 'Authentication', value: shopifyAuthMode === 'app' ? `Dev Dashboard app ${shopify.clientId}` : 'Access token' },
         { label: 'Customer notifications', value: shopify.disableNotifications ? 'Handled by autonnel' : 'Sent by Shopify' },
       ];
     }
@@ -281,7 +294,36 @@ export default function EcommerceConfigPanel({ initial, shopifyConnectAppUrl = '
                   </div>
                 )}
                 <FormInput label="API Version" value={shopify.apiVersion} onChange={e => setShopify({ ...shopify, apiVersion: e.target.value })} />
-                <FormInput label="Access Token" type="password" value={shopify.accessToken} onChange={e => setShopify({ ...shopify, accessToken: e.target.value })} placeholder={hasConfig ? 'Leave blank to keep' : 'shpat_...'} />
+                <div className="flex flex-col gap-2">
+                  <span className={dsFieldLabelClass}>Authentication</span>
+                  <label className="flex items-start gap-2 cursor-pointer">
+                    <Radio name="shopifyAuthMode" value="app" checked={shopifyAuthMode === 'app'} onChange={() => setShopifyAuthMode('app')} className="mt-1" />
+                    <span className="flex flex-col gap-0.5">
+                      <span className="text-[13px] text-ds-text">Dev Dashboard app</span>
+                      <span className="text-[11.5px] text-ds-muted">
+                        Client ID and secret of an app created from this store&apos;s admin. autonnel renews the access token itself.{' '}
+                        <a href={SHOPIFY_APP_DOCS_URL} target="_blank" rel="noreferrer" className="underline">How to create the app</a>
+                      </span>
+                    </span>
+                  </label>
+                  <label className="flex items-start gap-2 cursor-pointer">
+                    <Radio name="shopifyAuthMode" value="token" checked={shopifyAuthMode === 'token'} onChange={() => setShopifyAuthMode('token')} className="mt-1" />
+                    <span className="flex flex-col gap-0.5">
+                      <span className="text-[13px] text-ds-text">Access token</span>
+                      <span className="text-[11.5px] text-ds-muted">
+                        {shopifyConnectAppUrl ? 'Filled in by Connect, or the Admin API access token of a legacy custom app.' : 'Admin API access token of a legacy custom app created before 2026.'}
+                      </span>
+                    </span>
+                  </label>
+                </div>
+                {shopifyAuthMode === 'app' ? (
+                  <>
+                    <FormInput label="Client ID" value={shopify.clientId} onChange={e => setShopify({ ...shopify, clientId: e.target.value })} />
+                    <FormInput label="Client secret" type="password" value={shopify.clientSecret} onChange={e => setShopify({ ...shopify, clientSecret: e.target.value })} placeholder={hasConfig && initial.shopify.authMode === 'app' ? 'Leave blank to keep' : 'shpss_...'} />
+                  </>
+                ) : (
+                  <FormInput label="Access Token" type="password" value={shopify.accessToken} onChange={e => setShopify({ ...shopify, accessToken: e.target.value })} placeholder={hasConfig && initial.shopify.authMode === 'token' ? 'Leave blank to keep' : 'shpat_...'} />
+                )}
                 <label className="flex items-start gap-2 cursor-pointer">
                   <Checkbox
                     checked={shopify.disableNotifications}

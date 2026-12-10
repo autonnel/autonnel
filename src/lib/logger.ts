@@ -3,6 +3,7 @@ import { readEnv } from "./runtime/env";
 
 type Level = "debug" | "info" | "warn" | "error";
 const ORDER: Record<Level, number> = { debug: 0, info: 1, warn: 2, error: 3 };
+const MAX_CAUSE_CHARS = 2000;
 
 function activeLevel(): Level {
   const raw = (readEnv("LOG_LEVEL") ?? "info").toLowerCase();
@@ -14,7 +15,8 @@ function normalizeMeta(meta?: Record<string, unknown>): Record<string, unknown> 
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(meta)) {
     if (k === "error" && v instanceof Error) {
-      out.error = { message: v.message, name: v.name, stack: v.stack };
+      const cause = v.cause instanceof Error ? v.cause.message : v.cause === undefined ? undefined : String(v.cause);
+      out.error = { message: v.message, name: v.name, stack: v.stack, ...(cause ? { cause: cause.slice(0, MAX_CAUSE_CHARS) } : {}) };
     } else {
       out[k] = v;
     }
