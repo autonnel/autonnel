@@ -1,3 +1,4 @@
+import { CORE_FUNNEL_TAB_IDS } from '@/lib/dashboard/funnel-tab-ids';
 import type { AutonnelPlugin, AdsPlatformMeta, PolicyHooks } from '@/lib/plugins/types';
 import {
   setActiveAuthProvider,
@@ -78,6 +79,15 @@ const isKnownFeature = (p: AutonnelPlugin, feature: string) =>
   (p.features ?? []).some((f) => f.id === feature);
 
 const AGENT_TOOL_NAME = /^[a-z][a-z0-9_]{0,63}$/;
+const REST_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
+
+function assertToolRest(p: AutonnelPlugin, name: string, rest: { method: string; path: string }): void {
+  const fail = (message: string) => new InvalidPluginContractError(p.name, `agent tool "${name}" ${message}`);
+  if (!REST_METHODS.includes(rest.method)) throw fail(`rest method "${rest.method}" must be one of ${REST_METHODS.join(', ')}`);
+  if (!rest.path.startsWith('/api/v1.1/')) throw fail(`rest path "${rest.path}" must start with /api/v1.1/`);
+  const pattern = rest.path.replace(/:([A-Za-z0-9_]+)/g, '[$1]');
+  if (!(p.routes ?? []).some((r) => r.pattern === pattern)) throw fail(`rest path "${rest.path}" has no route "${pattern}" in the plugin`);
+}
 
 function collectAgentTools(p: AutonnelPlugin, parts: PluginRuntimeParts): void {
   for (const tool of p.agentTools ?? []) {
@@ -87,6 +97,7 @@ function collectAgentTools(p: AutonnelPlugin, parts: PluginRuntimeParts): void {
     if (!isKnownFeature(p, tool.requiredFeature)) {
       throw new InvalidPluginContractError(p.name, `agent tool "${tool.name}" requiredFeature "${tool.requiredFeature}" must be a core feature or one of the plugin's own features`);
     }
+    if (tool.rest) assertToolRest(p, tool.name, tool.rest);
     const full = pluginToolName(p.name, tool.name);
     if (!AGENT_TOOL_NAME.test(full)) {
       throw new InvalidPluginContractError(p.name, `agent tool "${full}" must match ${AGENT_TOOL_NAME}`);
@@ -110,6 +121,18 @@ function collectAgentGuides(p: AutonnelPlugin, parts: PluginRuntimeParts): void 
     if (new TextEncoder().encode(guide.body).length > AGENT_GUIDE_MAX_BYTES) throw new InvalidPluginContractError(p.name, `agent guide "${guide.key}" is over 6 KB`);
     seen.add(guide.key);
     parts.agentGuides.push({ pluginName: p.name, guide });
+  }
+}
+
+const TAGGABLE_TYPE = /^plugin:[a-z0-9][a-z0-9-]{0,62}$/;
+
+function collectTaggables(p: AutonnelPlugin, parts: PluginRuntimeParts): void {
+  for (const taggable of p.taggables ?? []) {
+    if (!TAGGABLE_TYPE.test(taggable.type)) throw new InvalidPluginContractError(p.name, `taggable type "${taggable.type}" must match ${TAGGABLE_TYPE}`);
+    if (!taggable.label?.trim() || !taggable.plural?.trim()) throw new InvalidPluginContractError(p.name, `taggable type "${taggable.type}" needs a label and a plural`);
+    const owner = parts.taggables.find((t) => t.taggable.type === taggable.type);
+    if (owner) throw new InvalidPluginContractError(p.name, `taggable type "${taggable.type}" is already registered by ${owner.pluginName}`);
+    parts.taggables.push({ pluginName: p.name, taggable });
   }
 }
 
@@ -138,6 +161,7 @@ function collectRuntimeParts(p: AutonnelPlugin, parts: PluginRuntimeParts, menu:
   collectAgentTools(p, parts);
   collectAgentGuides(p, parts);
   collectAuditActions(p, parts);
+  collectTaggables(p, parts);
   if (p.orderFacts) parts.orderFacts.push({ pluginName: p.name, orderFacts: p.orderFacts });
   if (p.checkoutGuard) parts.checkoutGuards.push({ pluginName: p.name, handle: p.checkoutGuard });
   if (p.storefrontGuard) parts.storefrontGuards.push({ pluginName: p.name, handle: p.storefrontGuard });
@@ -200,7 +224,7 @@ function collectPaymentProviders(p: AutonnelPlugin, into: Map<string, PluginPaym
 
 export const RESERVED_TOP_LEVEL_SEGMENTS = [
   'api', 'account', 'agent', 'settings', 'login', 'register', 'logout', 'setup', 'storefront', 'funnel', 'funnels', 'pages', 'page', 'analytics',
-  'auth', 'orders', 'products', 'payment', 'payments', 'cloaking', 'dashboard', 'media', 'n', 'preview', 'marketing',
+  'auth', 'orders', 'products', 'payment', 'payments', 'cloaking', 'dashboard', 'media', 'n', 'preview', 'marketing', 'marketplace',
   '404', 'api-settings', 'dashboard-preview', 'permissions', 'refunds', 'transactions', 'overview', 'design', 'no-access', 'robots.txt', '_astro', '_image', '_actions',
   '_errors', '_server-islands',
 ];
@@ -250,9 +274,9 @@ const CORE_ANALYTICS_TAB_IDS = ['overview', 'interest', 'ads'];
 
 export function registerPlugins(plugins: AutonnelPlugin[], options: { checkEngines?: boolean } = {}): void {
   let policyHooks: Required<PolicyHooks> = { ...DEFAULT_POLICY_HOOKS };
-  const uiSlots: ActiveUiSlots = { single: {}, menuAppend: [], sidebarSystemAppend: [], sidebarWorkspaceAppend: [], analyticsTabsAppend: [], navHidden: [] };
+  const uiSlots: ActiveUiSlots = { single: {}, menuAppend: [], sidebarSystemAppend: [], sidebarWorkspaceAppend: [], analyticsTabsAppend: [], funnelTabsAppend: [], navHidden: [] };
   const adsPlatforms: AdsPlatformMeta[] = [];
-  const runtimeParts: PluginRuntimeParts = { checkoutGuards: [], storefrontGuards: [], conversionSubscribers: [], jobHandlers: {}, settingsPanels: [], crons: [], orderFacts: [], agentTools: [], agentGuides: [], models: {}, auditActions: {} };
+  const runtimeParts: PluginRuntimeParts = { checkoutGuards: [], storefrontGuards: [], conversionSubscribers: [], jobHandlers: {}, settingsPanels: [], crons: [], orderFacts: [], agentTools: [], agentGuides: [], taggables: [], models: {}, auditActions: {} };
   const paymentProviders = new Map<string, PluginPaymentProviderEntry>();
   const features = new Map<string, { pluginName: string; def: PluginFeatureDef }>();
   const publicRoutes = collectPublicRoutes(plugins);
@@ -284,6 +308,12 @@ export function registerPlugins(plugins: AutonnelPlugin[], options: { checkEngin
           if (CORE_ANALYTICS_TAB_IDS.includes(tab.id)) throw new InvalidPluginContractError(p.name, `analytics tab id "${tab.id}" collides with a core analytics tab`);
         }
         uiSlots.analyticsTabsAppend.push(...s['analytics.tabs.append']);
+      }
+      if (s['funnel.tabs.append']) {
+        for (const tab of s['funnel.tabs.append']) {
+          if ((CORE_FUNNEL_TAB_IDS as readonly string[]).includes(tab.id)) throw new InvalidPluginContractError(p.name, `funnel tab id "${tab.id}" collides with a core funnel tab`);
+        }
+        uiSlots.funnelTabsAppend.push(...s['funnel.tabs.append']);
       }
       if (s['nav.hidden']) uiSlots.navHidden.push(...s['nav.hidden']);
     }

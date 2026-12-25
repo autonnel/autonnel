@@ -3,7 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const { prismaMock } = vi.hoisted(() => ({
   prismaMock: {
     page: { findFirst: vi.fn(), findMany: vi.fn() },
-    funnel: { findMany: vi.fn() },
+    funnel: { findMany: vi.fn(), findFirst: vi.fn().mockResolvedValue(null) },
     domain: { findFirst: vi.fn() },
     pageDomain: { findMany: vi.fn() },
     domainPaymentAccount: { findMany: vi.fn() },
@@ -125,7 +125,8 @@ describe('getStorefrontPageData parallelization', () => {
     prismaMock.page.findFirst.mockResolvedValue(null);
     const data = await getStorefrontPageData(HOST, 'does-not-exist', null);
     expect(data).toBeNull();
-    expect(prismaMock.funnel.findMany).not.toHaveBeenCalled();
+    // Only the funnel URL lookup.
+    expect(prismaMock.funnel.findMany.mock.calls.map(([args]) => args.where.urlPath)).toEqual(['does-not-exist']);
     expect(prismaMock.funnelScript.findMany).not.toHaveBeenCalled();
   });
 });

@@ -8,6 +8,8 @@ const { mocks } = vi.hoisted(() => ({
     canAccessPermissionsPageAsync: vi.fn(),
     validateApiToken: vi.fn(),
     getCurrentTenantId: vi.fn(() => 'default'),
+    getCurrentPrincipal: vi.fn((): unknown => null),
+    getConfig: vi.fn(async (_key: string): Promise<unknown> => null),
     readEnv: vi.fn((_key: string) => undefined as string | undefined),
   },
 }));
@@ -35,7 +37,9 @@ vi.mock('@/lib/auth/apiAuth', () => ({
 }));
 vi.mock('@/lib/tenant/context', () => ({
   getCurrentTenantId: mocks.getCurrentTenantId,
+  getCurrentPrincipal: mocks.getCurrentPrincipal,
 }));
+vi.mock('@/lib/config/get-config', () => ({ getConfig: mocks.getConfig }));
 vi.mock('@/lib/runtime/env', () => ({
   readEnv: mocks.readEnv,
 }));
@@ -73,7 +77,40 @@ function buildCtx(opts: {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.getCurrentTenantId.mockReturnValue('default');
+  mocks.getCurrentPrincipal.mockReturnValue(null);
   mocks.readEnv.mockReturnValue(undefined);
+  mocks.getConfig.mockResolvedValue(null);
+});
+
+describe('apiGuard with the REST API switched off', () => {
+  const V1 = 'http://localhost/api/v1.1/things';
+  const handler = vi.fn(async () => json({ ok: true }));
+  const key = (features: string[]) => ({ kind: 'apiClient', userId: 'u1', writeAccess: true, permissions: { has: (f: string) => features.includes(f) } });
+  const call = (opts: object, url = V1) => apiGuard({ auth: 'externalApi', ...opts }, handler)(buildCtx({ url }));
+  beforeEach(() => mocks.getConfig.mockResolvedValue({ mcpEnabled: true, restEnabled: false }));
+
+  it('answers 403 rest_disabled on /api/v1.1 with and without a feature', async () => {
+    mocks.getCurrentPrincipal.mockReturnValue(key(['ORDERS']));
+    mocks.validateApiToken.mockResolvedValue({ valid: true, userId: 'u1', writeAccess: true });
+    for (const opts of [{ feature: 'ORDERS' }, {}]) {
+      const res = (await call(opts)) as Response;
+      expect(res.status).toBe(403);
+      const { error } = (await res.json()) as any;
+      expect(error).toMatchObject({ code: 'rest_disabled', message: expect.stringContaining('http://localhost/api/mcp') });
+    }
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it('still answers 401 without a valid key', async () => {
+    expect(((await call({ feature: 'ORDERS' })) as Response).status).toBe(401);
+  });
+
+  it('leaves other paths, and everything while REST is on, alone', async () => {
+    mocks.getCurrentPrincipal.mockReturnValue(key(['ORDERS']));
+    expect(((await call({ feature: 'ORDERS' }, 'http://localhost/api/other')) as Response).status).toBe(200);
+    mocks.getConfig.mockResolvedValue(null);
+    expect(((await call({ feature: 'ORDERS' })) as Response).status).toBe(200);
+  });
 });
 
 describe('apiGuard — session auth', () => {
@@ -354,14 +391,37 @@ describe('Backwards compatibility — legacy helpers preserve old shape', () => 
   // authenticated a key WITHOUT resolving its feature grants. Their replacement lives in
   // @/composition/external-auth and is covered by v1.1/external-api-authz.test.ts.
 
-  it('apiGuard externalApi + feature fails closed instead of skipping the grant check', async () => {
+  const keyPrincipal = (keys: string[], writeAccess = true) => ({
+    kind: 'apiClient', apiKeyId: 'key1', userId: 'k1', tenantId: 'default', writeAccess,
+    permissions: { has: (k: string) => keys.includes(k) },
+  });
+
+  it('apiGuard externalApi + feature checks the key principal and never trusts validateApiToken alone', async () => {
     mocks.validateApiToken.mockResolvedValue({ valid: true, userId: 'k1', writeAccess: true });
-    const route = apiGuard(
-      { auth: 'externalApi', feature: FEATURES.ORDERS, tenant: 'none' },
-      async () => json({ ok: true }),
-    );
-    const res = await route(buildCtx({ headers: { Authorization: 'Bearer x' } }));
-    expect(res.status).toBe(403);
+    const route = apiGuard({ auth: 'externalApi', feature: FEATURES.ORDERS, tenant: 'none' }, async (ctx) => json({ apiKey: ctx.apiKey }));
+    // No key principal (path that does not accept API keys): refused even with a valid token.
+    expect((await route(buildCtx({ headers: { Authorization: 'Bearer x' } }))).status).toBe(401);
+    // A session user is not an API key.
+    mocks.getCurrentPrincipal.mockReturnValue({ kind: 'user', userId: 'u1', tenantId: 'default', permissions: { has: () => true } });
+    expect((await route(buildCtx())).status).toBe(401);
+    // Key without the grant (owner lacks it or the key's ceiling excludes it).
+    mocks.getCurrentPrincipal.mockReturnValue(keyPrincipal(['PAGES']));
+    expect((await route(buildCtx({ headers: { Authorization: 'Bearer x' } }))).status).toBe(403);
+    mocks.getCurrentPrincipal.mockReturnValue(keyPrincipal(['ORDERS']));
+    const ok = await route(buildCtx({ headers: { Authorization: 'Bearer x' } }));
+    expect(ok.status).toBe(200);
+    expect(((await ok.json()) as any).apiKey).toEqual({ userId: 'k1', writeAccess: true });
+    expect(mocks.validateApiToken).not.toHaveBeenCalled();
+  });
+
+  it('apiGuard externalApi + feature maps plugin feature ids and still enforces writeAccess', async () => {
+    const route = apiGuard({ auth: 'externalApi', feature: 'paypal-token.read', writeAccess: true, tenant: 'none' }, async () => json({ ok: true }));
+    mocks.getCurrentPrincipal.mockReturnValue(keyPrincipal(['PAYPAL_TOKEN_READ'], false));
+    const denied = await route(buildCtx());
+    expect(denied.status).toBe(403);
+    expect(((await denied.json()) as any).error.code).toBe('write_access_denied');
+    mocks.getCurrentPrincipal.mockReturnValue(keyPrincipal(['PAYPAL_TOKEN_READ']));
+    expect((await route(buildCtx())).status).toBe(200);
   });
 
   it('apiGuard externalApi without a feature still works', async () => {

@@ -5,7 +5,7 @@ import type { PublishState } from '../../domain/value-objects/publish-state';
 import type { Transition } from '../../domain/value-objects/routing-rule';
 import type { PinnedPage } from '../../domain/services/publication-assembler';
 import { invalidateFunnelContextForPages } from '@/lib/adapters/cache';
-import { invalidateFunnelRedirects } from '@/lib/adapters/cache/page-host-keys';
+import { invalidateFunnelRedirects, invalidateFunnelUrls } from '@/lib/adapters/cache/page-host-keys';
 import { getCurrentTenantId } from '@/lib/tenant/context';
 import { createLogger } from '@/lib/logger';
 import { assertPagesUnlocked } from '@/lib/pages/page-lock';
@@ -75,6 +75,7 @@ export class PrismaFunnelRepository implements FunnelRepositoryPort {
       await Promise.all([
         pageIds.length ? invalidateFunnelContextForPages(tenantId, pageIds) : undefined,
         invalidateFunnelRedirects(tenantId, funnel.id),
+        invalidateFunnelUrls(tenantId),
       ]);
     } catch (error) {
       logger.warn('Failed to invalidate funnel context cache after save', { error, funnelId: funnel.id });

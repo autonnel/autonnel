@@ -51,4 +51,22 @@ describe('dashboard nav permissions', () => {
     expect(firstAccessibleHref(new Set([FEATURES.SETTINGS_COUPON]))).toBe('/settings/coupons');
     expect(firstAccessibleHref(new Set())).toBeNull();
   });
+
+  it('shows Marketplace as a top-level item after Marketing with the MARKETPLACE feature', () => {
+    const ids = WORKSPACE_NAV.map((g) => g.id);
+    expect(ids.indexOf('marketplace')).toBe(ids.indexOf('marketing') + 1);
+    const group = WORKSPACE_NAV.find((g) => g.id === 'marketplace');
+    expect(group).toMatchObject({ label: 'Marketplace', href: '/marketplace', features: [FEATURES.MARKETPLACE], ossOnly: true });
+    expect(navVisibility(new Set<FeatureId>([FEATURES.MARKETPLACE]), false).marketplace).toBe(true);
+    expect(navVisibility(new Set<FeatureId>([FEATURES.OVERVIEW]), false).marketplace).toBe(false);
+  });
+
+  it('hides oss-only items in an overlay deployment', () => {
+    const granted = new Set<FeatureId>([FEATURES.MARKETPLACE, FEATURES.MARKETING]);
+    const v = navVisibility(granted, true);
+    expect(v.marketplace).toBe(false);
+    expect(v.marketing).toBe(true);
+    expect(firstAccessibleHref(new Set([FEATURES.MARKETPLACE]), undefined, true)).toBeNull();
+    expect(firstAccessibleHref(new Set([FEATURES.MARKETPLACE]), undefined, false)).toBe('/marketplace');
+  });
 });

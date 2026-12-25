@@ -1,3 +1,4 @@
+import { makeFunnelDashboard } from "@/composition/make-funnel-dashboard";
 import { z } from "zod";
 import { makeAuthoring } from "@/composition/make-authoring";
 import { authoringDepsFromLocals } from "@/composition/authoring-runtime";
@@ -260,7 +261,7 @@ export function domainTools(): AnyMcpToolDefinition[] {
       name: "remove_domain",
       title: "Remove domain",
       description:
-        "Unbind a domain, by its id or hostname. Its page attachments and custom code are deleted and pages stop being served on that host. The fallback default domain (isPrimary) cannot be removed while other domains exist: make another one the fallback default first.",
+        "Unbind a domain, by its id or hostname. Its page attachments and custom code are deleted and pages stop being served on that host; funnels whose own url is on it go back to their first page's address. The fallback default domain (isPrimary) cannot be removed while other domains exist: make another one the fallback default first.",
       requiredFeature: "SETTINGS_DOMAINS",
       writeAccess: true,
       inputSchema: z.object({ domain: z.string().min(1) }).strict(),
@@ -279,7 +280,9 @@ export function domainTools(): AnyMcpToolDefinition[] {
           if (err instanceof DomainNotFoundError) throw new McpNotFoundError(err.message);
           throw err;
         });
-        return { changes: [], note: `Removes domain ${target.host}. Pages attached only to it stop being served.` };
+        const funnels = (await makeFunnelDashboard().funnels.list()).filter((f) => f.url?.domainId === target.id).map((f) => `"${f.name}"`);
+        const lost = funnels.length > 0 ? ` Funnels losing their own URL: ${funnels.join(", ")}.` : "";
+        return { changes: [], note: `Removes domain ${target.host}. Pages attached only to it stop being served.${lost}` };
       },
     },
   ];

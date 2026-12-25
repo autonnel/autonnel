@@ -24,7 +24,7 @@ export interface PaymentRequestContext {
 export interface ProviderCreateIntentInput { amountMinor: number; currencyCode: string; captureMethod: 'automatic' | 'manual'; idempotencyKey: string; saleRef: string; vaultForReuse?: boolean; context?: PaymentRequestContext; }
 export interface ProviderCreateIntentResult { providerRef: { provider: PspSlug; providerIntentId: string }; clientHandle: { provider: PspSlug; kind: ClientHandleKind; value: string }; vaultCustomerId?: string; }
 export interface ProviderOffSessionChargeInput { customerId?: string; paymentMethodId: string; amountMinor: number; currencyCode: string; idempotencyKey: string; saleRef: string; context?: PaymentRequestContext; }
-export interface ProviderPayer { email?: string; name?: string; address?: { line1?: string; line2?: string; city?: string; region?: string; countryCode?: string; postalCode?: string } }
+export interface ProviderPayer { email?: string; name?: string; phone?: string; address?: { line1?: string; line2?: string; city?: string; region?: string; countryCode?: string; postalCode?: string } }
 export interface ProviderCaptureResult { providerChargeId: string; capturedAmountMinor: number; currencyCode: string; feeMinor?: number; cardBrand?: string; cardNetwork?: string; last4?: string; capturedAt: string; payer?: ProviderPayer; vaultRef?: string; }
 export interface ProviderConfirmResult { status: 'CAPTURED' | 'AUTHORIZED' | 'REQUIRES_ACTION' | 'FAILED'; clientSecret?: string; capture?: ProviderCaptureResult; error?: { code?: string; message?: string }; }
 export interface ProviderRefundResult { providerRefundRef: string; }

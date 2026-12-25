@@ -6,6 +6,8 @@ vi.mock('@/composition/order-fulfillment-deps', () => ({
   makeOrderDashboardQuery: () => ({ forExport: state.forExport }),
 }));
 
+vi.mock('@/composition/make-tags', () => ({ makeTags: () => ({ defaultKey: async () => 'name' }) }));
+
 import { GET } from '../export';
 import { runWithContext } from '@/modules/identity/infra/als-tenant-context';
 import { PermissionSet } from '@/modules/identity/domain/permission-set';
@@ -56,6 +58,11 @@ describe('GET /api/order/export: formula neutralization', () => {
 });
 
 describe('GET /api/order/export: columns and filters', () => {
+  it('exports tags of every key', async () => {
+    state.forExport.mockResolvedValue([order({ tags: ['VIP'], attributes: { name: ['VIP'], Reason: ['late'] } })]);
+    expect(await (await run()).text()).toContain('VIP, Reason: late');
+  });
+
   it('has the storefront domain before the tags column, blank when unknown', async () => {
     state.forExport.mockResolvedValue([order(), order({ orderNumber: '1002', storefrontHost: null })]);
     const lines = (await (await run()).text()).replace(/^﻿/, '').split('\n');
@@ -83,7 +90,7 @@ describe('GET /api/order/export: columns and filters', () => {
 
 describe('GET /api/order/export: tags', () => {
   it('adds a Tags column joined with commas and passes the tag filter through', async () => {
-    state.forExport.mockResolvedValue([order({ tags: ['VIP', 'late'] }), order({ orderNumber: '1002', tags: [] })]);
+    state.forExport.mockResolvedValue([order({ tags: ['VIP', 'late'], attributes: { name: ['VIP', 'late'] } }), order({ orderNumber: '1002', tags: [] })]);
     const csv = await (await run('?tags=vip')).text();
     const [header, first, second] = csv.replace('\uFEFF', '').split('\n');
     expect(header.split(',').at(-1)).toBe('Tags');

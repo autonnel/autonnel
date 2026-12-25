@@ -1,5 +1,5 @@
-import { readFileSync, writeFileSync, existsSync, rmSync, mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { readFileSync, writeFileSync, existsSync, rmSync, mkdirSync, cpSync, renameSync } from 'node:fs';
+import { basename, join, resolve } from 'node:path';
 import {
   MarketplaceClient,
   MarketplaceError,
@@ -12,15 +12,25 @@ import {
   validateExtractedPack,
   packageDirName,
   addFileDependency,
+  conflictingDependency,
   renderIntegrationSnippet,
-  importIdentifier,
   type ConsumerPackageJson,
 } from './pack-install.js';
+import { isOssCheckout, resolveInstalledAutonnelVersion } from './checkout.js';
+import {
+  DEFAULT_CLI_FILE,
+  activateInCheckout,
+  isPublishedCliInCheckout,
+  probePackHasSchema,
+  type ProbeHasSchema,
+} from './plugin-activation.js';
+import { sanitizeExtractedPack } from './pack-sanitize.js';
 
 interface InstallArgs {
   base?: string;
   item?: string;
   version?: string;
+  fromDir?: string;
 }
 
 function parseArgs(args: string[]): InstallArgs {
@@ -31,23 +41,12 @@ function parseArgs(args: string[]): InstallArgs {
     else if (args[i].startsWith('--base=')) out.base = args[i].slice('--base='.length);
     else if (args[i] === '--version' && args[i + 1]) out.version = args[++i];
     else if (args[i].startsWith('--version=')) out.version = args[i].slice('--version='.length);
+    else if (args[i] === '--from-dir' && args[i + 1]) out.fromDir = args[++i];
+    else if (args[i].startsWith('--from-dir=')) out.fromDir = args[i].slice('--from-dir='.length);
     else positional.push(args[i]);
   }
   out.item = positional[0];
   return out;
-}
-
-// The engines.autonnel gate must check the CONSUMER's installed autonnel, not the CLI's
-// own version — a consumer may pin a different autonnel than the CLI was published with.
-function resolveConsumerAutonnelVersion(consumerRoot: string): string | null {
-  const pkgPath = join(consumerRoot, 'node_modules', 'autonnel', 'package.json');
-  if (!existsSync(pkgPath)) return null;
-  try {
-    const pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as { version?: string };
-    return typeof pkg.version === 'string' ? pkg.version : null;
-  } catch {
-    return null;
-  }
 }
 
 // A consumer may keep astro.config.mjs OR astro.config.cloudflare.mjs (deploy-example
@@ -65,23 +64,60 @@ export interface RunInstallDeps {
   log?: (msg: string) => void;
   fetchImpl?: (url: string) => Promise<{ ok: boolean; status: number; arrayBuffer(): Promise<ArrayBuffer> }>;
   consumerAutonnelVersion?: string | null;
+  cliFile?: string;
+  probeHasSchema?: ProbeHasSchema;
 }
 
-export async function runInstallWith(args: string[], deps: RunInstallDeps): Promise<boolean> {
-  const parsed = parseArgs(args);
-  const log = deps.log ?? ((m: string) => process.stdout.write(m + '\n'));
-  const client = deps.client ?? new MarketplaceClient({ base: parsed.base });
+interface StagedPack {
+  slug: string;
+  dirName: string;
+  version: string;
+}
 
-  if (!parsed.item) {
-    log('Usage: npx autonnel install <item> [--version <v>]');
-    return false;
+function stagingDir(root: string, dirName: string): string {
+  return join(root, 'packages', `.${dirName}.staging`);
+}
+
+function dirNameOrNull(name: string, log: (m: string) => void): string | null {
+  try {
+    return packageDirName(name);
+  } catch (err) {
+    log((err as Error).message);
+    return null;
   }
+}
 
+function freshDir(dir: string): void {
+  if (existsSync(dir)) rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+}
+
+function stageFromDir(root: string, item: string, fromDir: string, log: (m: string) => void): StagedPack | null {
+  const source = resolve(root, fromDir);
+  if (!existsSync(join(source, 'package.json'))) {
+    log(`No package.json in ${source}.`);
+    return null;
+  }
+  const dirName = dirNameOrNull(item, log);
+  if (!dirName) return null;
+  const staging = stagingDir(root, dirName);
+  freshDir(staging);
+  cpSync(source, staging, { recursive: true, filter: (path) => basename(path) !== 'node_modules' });
+  const pkg = JSON.parse(readFileSync(join(staging, 'package.json'), 'utf8')) as { version?: unknown };
+  return { slug: item, dirName, version: typeof pkg.version === 'string' ? pkg.version : '0.0.0' };
+}
+
+async function stageFromMarketplace(
+  parsed: InstallArgs & { item: string },
+  deps: RunInstallDeps,
+  log: (m: string) => void,
+): Promise<StagedPack | null> {
+  const client = deps.client ?? new MarketplaceClient({ base: parsed.base });
   const creds = readCredentials(deps.consumerRoot);
   const entitlements = await getEntitlements(creds, client);
   if (!entitlements.ok) {
     log(entitlements.message ?? 'Run: npx autonnel authorize');
-    return false;
+    return null;
   }
 
   const owned = (entitlements.items ?? []).find(
@@ -90,7 +126,7 @@ export async function runInstallWith(args: string[], deps: RunInstallDeps): Prom
   if (!owned) {
     log(`You have not purchased "${parsed.item}".`);
     log('Run `npx autonnel orders` to see what you own, or buy it on the marketplace.');
-    return false;
+    return null;
   }
 
   let download;
@@ -105,7 +141,7 @@ export async function runInstallWith(args: string[], deps: RunInstallDeps): Prom
     else if (status === 404) log('No built artifact exists for the requested version.');
     else if (status === 503) log('The marketplace download service is currently unavailable.');
     else log(`Download request failed: ${(err as Error).message}`);
-    return false;
+    return null;
   }
 
   log(`Downloading ${parsed.item}@${download.version}...`);
@@ -114,62 +150,115 @@ export async function runInstallWith(args: string[], deps: RunInstallDeps): Prom
   const res = await fetchImpl(download.url);
   if (!res.ok) {
     log(`Download failed (HTTP ${res.status}).`);
-    return false;
+    return null;
   }
   const buf = Buffer.from(await res.arrayBuffer());
 
-  // Verify integrity BEFORE extracting — never write attacker-controlled bytes to disk.
+  // Verify integrity BEFORE extracting: never write attacker-controlled bytes to disk.
   const actual = sha256(buf);
   if (actual !== download.sha256) {
     log('Integrity check failed: the downloaded archive does not match its expected sha256.');
-    return false;
+    return null;
   }
 
-  const dirName = packageDirName(owned.item ?? owned.slug);
-  const destDir = join(deps.consumerRoot, 'packages', dirName);
-  if (existsSync(destDir)) rmSync(destDir, { recursive: true, force: true });
-  mkdirSync(destDir, { recursive: true });
-
+  const dirName = dirNameOrNull(owned.item ?? owned.slug, log);
+  if (!dirName) return null;
+  const staging = stagingDir(deps.consumerRoot, dirName);
+  freshDir(staging);
   try {
-    unzipToDir(buf, destDir);
+    unzipToDir(buf, staging);
   } catch (err) {
-    rmSync(destDir, { recursive: true, force: true });
+    rmSync(staging, { recursive: true, force: true });
     log(`Extraction failed: ${(err as Error).message}`);
+    return null;
+  }
+  return { slug: owned.slug ?? parsed.item, dirName, version: download.version };
+}
+
+export async function runInstallWith(args: string[], deps: RunInstallDeps): Promise<boolean> {
+  const parsed = parseArgs(args);
+  const log = deps.log ?? ((m: string) => process.stdout.write(m + '\n'));
+  const root = deps.consumerRoot;
+
+  if (!parsed.item) {
+    const runner = isOssCheckout(root) ? 'pnpm autonnel' : 'npx autonnel';
+    log(`Usage: ${runner} install <item> [--version <v>]`);
     return false;
   }
+  const item = parsed.item;
+  if (isPublishedCliInCheckout(root, deps.cliFile ?? DEFAULT_CLI_FILE)) {
+    log(`This is an Autonnel source checkout. Run: pnpm autonnel install ${item}`);
+    return false;
+  }
+  if (parsed.fromDir !== undefined && process.env.AUTONNEL_INSTALL_LOCAL !== '1') {
+    log('--from-dir is for local testing only');
+    return false;
+  }
+
+  const staged = parsed.fromDir !== undefined
+    ? stageFromDir(root, item, parsed.fromDir, log)
+    : await stageFromMarketplace({ ...parsed, item }, deps, log);
+  if (!staged) return false;
+  const staging = stagingDir(root, staged.dirName);
 
   const installedVersion =
     deps.consumerAutonnelVersion !== undefined
       ? deps.consumerAutonnelVersion
-      : resolveConsumerAutonnelVersion(deps.consumerRoot);
+      : resolveInstalledAutonnelVersion(root);
   if (!installedVersion) {
-    rmSync(destDir, { recursive: true, force: true });
-    log('Could not resolve the installed autonnel version (node_modules/autonnel/package.json).');
+    rmSync(staging, { recursive: true, force: true });
+    log('Could not resolve the installed autonnel version (checkout package.json or node_modules/autonnel/package.json).');
     log('Run `pnpm install` in this project first, then retry.');
     return false;
   }
 
-  const validation = validateExtractedPack(destDir, installedVersion);
+  const validation = validateExtractedPack(staging, installedVersion);
   if (!validation.ok) {
-    rmSync(destDir, { recursive: true, force: true });
+    rmSync(staging, { recursive: true, force: true });
     log('The downloaded pack failed validation:');
     for (const e of validation.errors) log(`  - ${e}`);
     return false;
   }
 
-  const packageName = validation.packageName ?? owned.item ?? owned.slug;
-  const fileSpec = `file:./packages/${dirName}`;
-  mergeConsumerDependency(deps.consumerRoot, packageName, fileSpec, log);
+  const packageName = validation.packageName ?? item;
+  const consumerPkg = readConsumerPackage(root);
+  const conflict = consumerPkg ? conflictingDependency(consumerPkg, packageName) : null;
+  if (conflict !== null) {
+    rmSync(staging, { recursive: true, force: true });
+    log(`package.json already depends on ${packageName} (${conflict}). Remove that dependency before installing this pack.`);
+    return false;
+  }
+
+  const checkout = isOssCheckout(root);
+  if (checkout) for (const note of sanitizeExtractedPack(staging)) log(`Adjusted pack: ${note}`);
+
+  const destDir = join(root, 'packages', staged.dirName);
+  rmSync(destDir, { recursive: true, force: true });
+  renameSync(staging, destDir);
+
+  const factory = validation.factory ?? 'default';
+  mergeConsumerDependency(root, packageName, `file:./packages/${staged.dirName}`, log);
 
   log('');
-  log(`Installed ${packageName}@${download.version} into packages/${dirName}`);
+  log(`Installed ${packageName}@${staged.version} into packages/${staged.dirName}`);
+
+  if (checkout) {
+    await activateInCheckout(
+      root,
+      { slug: staged.slug, packageName, version: staged.version, dir: staged.dirName, factory },
+      deps.probeHasSchema ?? probePackHasSchema,
+      log,
+    );
+    return true;
+  }
+
   log('');
   log('Add this to your astro.config to enable the pack:');
   log('');
-  log(renderIntegrationSnippet([{ packageName, importName: importIdentifier(packageName) }]));
+  log(renderIntegrationSnippet([{ packageName, factory }]));
   log('');
 
-  const configs = detectAstroConfigs(deps.consumerRoot);
+  const configs = detectAstroConfigs(root);
   if (configs.length > 1) {
     log(`Apply the same change to each config file: ${configs.join(', ')}`);
     log('');
@@ -179,6 +268,14 @@ export async function runInstallWith(args: string[], deps: RunInstallDeps): Prom
   }
   log('Next: pnpm install && npm run build');
   return true;
+}
+
+function readConsumerPackage(root: string): ConsumerPackageJson | null {
+  try {
+    return JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as ConsumerPackageJson;
+  } catch {
+    return null;
+  }
 }
 
 function mergeConsumerDependency(

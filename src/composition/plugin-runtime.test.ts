@@ -46,6 +46,9 @@ vi.mock('../lib/payments/accounts', () => ({
   getPaymentAccountCredentials: (id: string) => credentials(id),
 }));
 
+const tags = { attributesOf: vi.fn(async () => new Map([['x/1', { Owner: ['Maria'] }]])), set: vi.fn(async () => ({ Owner: ['Maria'] })) };
+vi.mock('./make-tags', () => ({ makeTags: () => tags }));
+
 const sweeps: Array<{ name: string; schedule: unknown }> = [];
 vi.mock('../lib/cron/run-sweep', () => ({
   runSweep: vi.fn(async (name: string, fn: () => Promise<unknown>, schedule: unknown) => {
@@ -58,6 +61,7 @@ vi.mock('../lib/cron/run-sweep', () => ({
   }),
 }));
 
+import { TagValidationError } from '../lib/funnels/tags';
 import { registerPlugins } from '../integration/register-plugins';
 import { resetUiAndPolicyRegistry } from '../lib/plugins/registry';
 import type { PluginConversion } from '../lib/plugins/types';
@@ -265,5 +269,36 @@ describe('plugin runtime activity events and fetch', () => {
   it('passes PUT through to safeFetch', async () => {
     await makePluginRuntime('p').fetch('https://t.example.com', { method: 'PUT', body: '{}' });
     expect(safeFetchMock.mock.calls[0][1]).toMatchObject({ method: 'PUT', body: '{}' });
+  });
+});
+
+describe('plugin runtime tags', () => {
+  const taggable = (name: string, type: `plugin:${string}`) => ({ name, version: '1.0.0', taggables: [{ type, label: 'Things', plural: 'things', labels: async () => new Map() }] });
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetUiAndPolicyRegistry();
+    registerPlugins([taggable('p', 'plugin:thing'), taggable('q', 'plugin:other')]);
+  });
+
+  it('reads and writes the tags of its own type', async () => {
+    const rt = makePluginRuntime('p');
+    expect((await rt.tags.attributes('plugin:thing', ['x/1'])).get('x/1')).toEqual({ Owner: ['Maria'] });
+    expect(tags.attributesOf).toHaveBeenCalledWith('plugin:thing', ['x/1']);
+    expect(await rt.tags.set('plugin:thing', 'x/1', { Owner: ['maria'] }, 'Thing 1')).toEqual({ Owner: ['Maria'] });
+    expect(tags.set).toHaveBeenCalledWith('plugin:thing', 'x/1', { Owner: ['maria'] }, 'Thing 1');
+  });
+
+  it('refuses a type of another plugin or a core type', async () => {
+    const rt = makePluginRuntime('p');
+    for (const type of ['plugin:other', 'order'] as never[]) {
+      await expect(rt.tags.attributes(type, ['x'])).rejects.toThrow(`plugin p did not register taggable type ${type}`);
+      await expect(rt.tags.set(type, 'x', {})).rejects.toThrow(`plugin p did not register taggable type ${type}`);
+    }
+    expect(tags.set).not.toHaveBeenCalled();
+  });
+
+  it('passes a broken rule on under its error name', async () => {
+    tags.set.mockRejectedValueOnce(new TagValidationError('"Owner" takes one value'));
+    await expect(makePluginRuntime('p').tags.set('plugin:thing', 'x', { Owner: ['a', 'b'] })).rejects.toMatchObject({ name: 'TagValidationError', message: '"Owner" takes one value' });
   });
 });

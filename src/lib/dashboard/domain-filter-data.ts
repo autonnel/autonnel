@@ -19,7 +19,7 @@ export async function loadDomainOptions(): Promise<DomainOption[]> {
 async function loadFunnelsWithPageTypes() {
   const db = getTenantPrisma();
   const [funnels, pages] = await Promise.all([
-    db.funnel.findMany({ select: { id: true, steps: true } }),
+    db.funnel.findMany({ select: { id: true, steps: true, urlDomainId: true } }),
     db.page.findMany({ select: { id: true, type: true } }),
   ]);
   return { funnels, typeById: new Map(pages.map((p) => [p.id, String(p.type)])) };
@@ -33,7 +33,7 @@ export async function loadDomainScope(host: string, options: DomainOption[]): Pr
     loadFunnelsWithPageTypes(),
   ]);
   const pageIds = [...new Set(attachments.map((a) => a.pageId))];
-  return { host, pageIds, funnelIds: funnelIdsForPages(funnels, pageIds, typeById) };
+  return { host, pageIds, funnelIds: funnelIdsForPages(funnels, pageIds, typeById, [domain.id]) };
 }
 
 export interface MultiDomainScope {
@@ -56,7 +56,7 @@ export async function loadMultiDomainFilter(url: URL): Promise<MultiDomainFilter
       getTenantPrisma().pageDomain.findMany({ where: { domainId: { in: domainIds } }, select: { pageId: true } }),
       loadFunnelsWithPageTypes(),
     ]);
-    return { options, scope: { hosts, funnelIds: funnelIdsForPages(funnels, attachments.map((a) => a.pageId), typeById) } };
+    return { options, scope: { hosts, funnelIds: funnelIdsForPages(funnels, attachments.map((a) => a.pageId), typeById, domainIds) } };
   } catch {
     return { options, scope: { hosts, funnelIds: [] } };
   }

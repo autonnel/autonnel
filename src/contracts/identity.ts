@@ -92,6 +92,10 @@ export interface IdentityContracts {
     input: { roleIds: string[] };
     output: { success: true; userId: string; roleIds: string[] };
   };
+  'PUT /api/permissions/users/:userId/code': {
+    input: { code: string | null };
+    output: { success: true; userId: string; code: string | null };
+  };
 
   'GET /api/api-keys': { input: null; output: { apiKeys: ApiKeyDto[] } };
   'POST /api/api-keys': {

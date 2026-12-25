@@ -21,8 +21,8 @@ import { getAllProviders, getPaymentDisplayByProvider } from '@/lib/adapters/pay
 import Stat from '@/components/primitives/ds/Stat';
 import TagFilter from '@/components/funnels/TagFilter';
 import OrderBulkTags from '@/components/orders/OrderBulkTags';
-import { makeOrderFulfillment } from '@/composition/make-order-fulfillment';
-import { buildOrderFulfillmentDeps } from '@/composition/order-fulfillment-deps';
+import { makeTags } from '@/composition/make-tags';
+import { tagChips } from '@/lib/tags/filter';
 
 const auth = await checkAuth(Astro);
 if (!auth.authenticated || !auth.user) {
@@ -42,8 +42,9 @@ const dateToStr = url.searchParams.get('to') || '';
 const domainFilter = filters.domain ?? '';
 const paymentFilter = filters.paymentProvider ?? '';
 const tagFilter = filters.tags ?? [];
-const knownTags = await makeOrderFulfillment(buildOrderFulfillmentDeps(Astro.locals)).orderTags.list().catch(() => [] as string[]);
-const tagOptions = [...knownTags, ...tagFilter.filter((t) => !knownTags.some((k) => k.toLowerCase() === t.toLowerCase()))].map((tag) => ({ tag }));
+const [tagGroups, defaultTagKey] = await Promise.all([makeTags().optionGroups('order'), makeTags().defaultKey()]).catch(() => [[], undefined] as const);
+const defaultTagGroup = tagGroups.find((g) => g.key === defaultTagKey);
+const knownTags = defaultTagGroup?.options.map((o) => o.value) ?? [];
 const page = Math.max(1, parseInt(url.searchParams.get('page') || '1', 10) || 1);
 const perPage = 30;
 
@@ -218,7 +219,7 @@ function customerLabel(email: string, name: string | null): { line1: string; lin
                 ))}
               </select>
             )}
-            <TagFilter client:load name="tags" options={tagOptions} value={tagFilter} />
+            <TagFilter client:load name="tags" groups={[...tagGroups]} value={tagFilter} />
             <input
               type="date"
               name="from"
@@ -240,7 +241,7 @@ function customerLabel(email: string, name: string | null): { line1: string; lin
           </form>
         </div>
 
-        <OrderBulkTags client:load suggestions={knownTags} />
+        <OrderBulkTags client:load suggestions={knownTags} restricted={!!defaultTagGroup?.restricted} />
         <div class="overflow-x-auto">
           <table class="w-full border-collapse">
             <thead class="bg-ds-surface2 border-b border-ds-line">
@@ -284,9 +285,9 @@ function customerLabel(email: string, name: string | null): { line1: string; lin
                     </td>
                     <td class="px-4 py-3 text-[13.5px] text-ds-ink border-b border-[#F3F4F6]">
                       <span class="font-ds-mono tabular">{row.orderNumber}</span>
-                      {row.tags.length > 0 && (
+                      {Object.keys(row.attributes).length > 0 && (
                         <div class="mt-1 flex flex-wrap gap-1 max-w-[220px]">
-                          {row.tags.map((tag) => (
+                          {tagChips(row.attributes, defaultTagKey).map((tag) => (
                             <span class="inline-flex items-center rounded-full border border-ds-line bg-ds-surface2 px-1.5 py-[1px] text-[11px] leading-[16px] text-ds-muted">{tag}</span>
                           ))}
                         </div>

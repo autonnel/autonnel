@@ -6,6 +6,19 @@ function text(value: unknown): string | null {
   return typeof value === 'string' && value.length > 0 ? value : null;
 }
 
+// Catalog ads keep the link in template_data and dynamic creatives in asset_feed_spec.link_urls.
+export function metaCreativeLink(creative: unknown): string | null {
+  const c: any = creative && typeof creative === 'object' ? creative : {};
+  const spec = c.object_story_spec;
+  const feedLinks = Array.isArray(c.asset_feed_spec?.link_urls) ? c.asset_feed_spec.link_urls : [];
+  return (
+    text(spec?.link_data?.link) ??
+    text(spec?.video_data?.call_to_action?.value?.link) ??
+    text(spec?.template_data?.link) ??
+    text(feedLinks.map((l: any) => l?.website_url).find((u: unknown) => text(u)))
+  );
+}
+
 export function metaCreativeFormat(creative: any): CreativeFormat {
   const spec = creative?.object_story_spec;
   const linkData = spec?.link_data;

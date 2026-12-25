@@ -9,7 +9,7 @@ export interface PayPalTokenCache {
 }
 
 // PayPal tokens live ~9h; refresh well before expiry so a token never dies mid-request.
-const TOKEN_EXPIRY_MARGIN_SECONDS = 300;
+export const TOKEN_EXPIRY_MARGIN_SECONDS = 300;
 const PAYPAL_TYPE_MAP: Record<string, string> = {
   'PAYMENT.CAPTURE.COMPLETED': 'PAYMENT_CAPTURED',
   'PAYMENT.CAPTURE.DENIED': 'PAYMENT_FAILED',
@@ -63,6 +63,12 @@ export class PayPalProviderAdapter implements PaymentProviderPort {
     const ttl = Number(json.expires_in) - TOKEN_EXPIRY_MARGIN_SECONDS;
     if (cache && ttl > 0) await cache.set(await this.cacheKey(), json.access_token, ttl);
     return json.access_token;
+  }
+
+  // For callers that call PayPal with this account themselves. Same cache as checkout, so the token
+  // is valid for at least TOKEN_EXPIRY_MARGIN_SECONDS more; the client secret never leaves.
+  issueAccessToken(): Promise<string> {
+    return this.accessToken();
   }
 
   // A cached token can be revoked early (credential rotation); on 401 drop it and retry once.
@@ -135,8 +141,10 @@ export class PayPalProviderAdapter implements PaymentProviderPort {
     const ship = json.purchase_units?.[0]?.shipping;
     const addr = ship?.address ?? payerObj.address ?? {};
     const email = payerObj.email_address;
+    const phone = payerObj.phone?.phone_number?.national_number;
     const payer = email ? {
       email,
+      ...(phone ? { phone } : {}),
       name: ship?.name?.full_name || [payerObj.name?.given_name, payerObj.name?.surname].filter(Boolean).join(' ') || undefined,
       address: {
         line1: addr.address_line_1, line2: addr.address_line_2,

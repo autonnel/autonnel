@@ -12,9 +12,10 @@ import PageMetricsPanel from '@/components/analytics/metrics-table/PageMetricsPa
 import { loadPageMetrics, type PageMetricsResult } from '@/composition/analytics/page-metrics';
 import { resolveVisibleFunnels } from '@/lib/policy/visible-funnels';
 import { emptyFunnelMetrics } from '@/lib/analytics/funnel-metrics';
-import TagFilter from '@/components/funnels/TagFilter';
-import { countTags } from '@/pages/api/funnel/tags';
-import { funnelIdsWithAnyTag, parseTagsParam } from '@/lib/funnels/tags';
+import TagFilter, { tagFilterLabel } from '@/components/funnels/TagFilter';
+import { parseTagsParam } from '@/lib/funnels/tags';
+import { matchesTagTerms, parseTagTerms, tagOptionGroups, type TagOptionGroup } from '@/lib/tags/filter';
+import { makeTags } from '@/composition/make-tags';
 import { makeFunnelDashboard } from '@/composition/make-funnel-dashboard';
 
 const logger = createLogger('analytics:pages');
@@ -37,12 +38,13 @@ const timeWindow = resolveAnalyticsWindow({
 
 let result: PageMetricsResult = { sites: [], total: emptyFunnelMetrics(), currency: 'USD', currencyIssue: false };
 let loadError = false;
-let tagOptions: Array<{ tag: string; count: number }> = [];
+let tagGroups: TagOptionGroup[] = [];
 let noTaggedFunnels = false;
 try {
-  const [visible, funnels] = await Promise.all([resolveVisibleFunnels({ id: auth.user.id }), makeFunnelDashboard().funnels.list()]);
-  tagOptions = countTags(funnels);
-  noTaggedFunnels = tags.length > 0 && funnelIdsWithAnyTag(funnels, tags).size === 0;
+  const [visible, funnels, tagKeys] = await Promise.all([resolveVisibleFunnels({ id: auth.user.id }), makeFunnelDashboard().funnels.list(), makeTags().keys('funnel')]);
+  tagGroups = tagOptionGroups(funnels, tagKeys);
+  const terms = parseTagTerms(tags, tagKeys);
+  noTaggedFunnels = terms.length > 0 && !funnels.some((f) => matchesTagTerms(f.attributes, terms));
   result = await loadPageMetrics({ start: timeWindow.start, end: timeWindow.end, clickIdOnly, visible, tags });
 } catch (error) {
   loadError = true;
@@ -67,7 +69,7 @@ const customEnd = timeWindow.range === 'custom' ? timeWindow.endDateStr : '';
             end={customEnd}
             timezone={{ value: timeWindow.tz, options: TIMEZONE_OPTIONS }}
           />
-          <TagFilter client:load name="tags" options={tagOptions} value={tags} />
+          <TagFilter client:load name="tags" groups={tagGroups} value={tags} />
           <ClickIdFilter checked={clickIdOnly} />
           <button
             type="submit"
@@ -79,7 +81,7 @@ const customEnd = timeWindow.range === 'custom' ? timeWindow.endDateStr : '';
         <div class="text-right">
           <div class="text-[12.5px] text-ds-muted">Showing</div>
           <div class="text-[14px] font-semibold text-ds-ink mt-0.5">
-            {clickIdOnly ? 'Click ID & non-DC traffic' : 'All traffic'} · {timeWindow.label}{tags.length > 0 && ` · Tags: ${tags.join(', ')}`}
+            {clickIdOnly ? 'Click ID & non-DC traffic' : 'All traffic'} · {timeWindow.label}{tags.length > 0 && ` · ${tagFilterLabel(tags, tagGroups)}`}
           </div>
         </div>
       </form>

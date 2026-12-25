@@ -9,7 +9,10 @@ import {
   type FeatureId,
 } from '@/lib/rbac';
 import { validateApiToken } from '@/lib/auth/apiAuth';
-import { getCurrentTenantId } from '@/lib/tenant/context';
+import { closedChannelResponse } from '@/lib/agent-access/channel';
+import { getCurrentPrincipal, getCurrentTenantId } from '@/lib/tenant/context';
+import { toGrantKey } from '@/lib/rbac/config';
+import type { FeatureKey } from '@/modules/shared-kernel/feature-key';
 import { createLogger } from '@/lib/logger';
 import { readEnv } from '@/lib/runtime/env';
 import { StorageNotConfiguredError } from '@/lib/s3';
@@ -227,22 +230,29 @@ export function apiGuard<A extends AuthMode, B = unknown, Q = unknown>(
           }
         }
       } else if (opts.auth === 'externalApi') {
-        // validateApiToken resolves no feature grants, so a `feature` declared alongside this
-        // auth mode would be silently ignored — an authorization bypass. Fail closed and route
-        // such cases through withApiPrincipal + requireFeature (@/composition/external-auth).
         if (opts.feature) {
-          logger.error('apiGuard: externalApi auth cannot enforce a feature grant', { feature: opts.feature });
-          return apiError.FORBIDDEN();
+          // validateApiToken resolves no grants, so a feature is checked on the principal the middleware
+          // builds for paths that accept API keys (/api/v1.1/*, /api/mcp): the owner's current permissions
+          // narrowed by the key's ceiling. Anywhere else there is no such principal and the request fails.
+          const principal = getCurrentPrincipal();
+          if (!principal || principal.kind !== 'apiClient') return apiError.UNAUTHORIZED();
+          const closed = await closedChannelResponse(context.request);
+          if (closed) return closed;
+          if (!principal.permissions.has(toGrantKey(opts.feature) as FeatureKey)) return apiError.FORBIDDEN();
+          apiKey = { userId: principal.userId, writeAccess: principal.writeAccess };
+        } else {
+          const authHeader = context.request.headers.get('Authorization');
+          const result = await validateApiToken(authHeader);
+          if (!result.valid) {
+            return apiError.UNAUTHORIZED(result.error || 'Invalid token');
+          }
+          const closed = await closedChannelResponse(context.request);
+          if (closed) return closed;
+          apiKey = {
+            userId: result.userId ?? '',
+            writeAccess: !!result.writeAccess,
+          };
         }
-        const authHeader = context.request.headers.get('Authorization');
-        const result = await validateApiToken(authHeader);
-        if (!result.valid) {
-          return apiError.UNAUTHORIZED(result.error || 'Invalid token');
-        }
-        apiKey = {
-          userId: result.userId ?? '',
-          writeAccess: !!result.writeAccess,
-        };
         if (opts.writeAccess && !apiKey.writeAccess) {
           return buildErrorResponse(
             'write_access_denied',

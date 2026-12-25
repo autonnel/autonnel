@@ -1,15 +1,31 @@
+import type { Attributes, TagKeyInfo, TagOptionGroup } from '@/lib/tags/filter';
+
+export interface FunnelUrlDto {
+  domain: string;
+  /** Without a leading slash. */
+  path: string;
+  /** The domain is the first page's and changes with it. */
+  followsPage: boolean;
+}
+
+export interface FunnelUrlInputDto {
+  /** Omit it to follow the first page's domain. */
+  domain?: string | null;
+  path: string;
+}
+
 export interface FunnelDto {
   id: string;
   name: string;
   description: string | null;
+  /** Values of the default tag key. */
   tags: string[];
+  /** Tag key name to its values. */
+  attributes: Attributes;
+  /** The funnel's own address; null means its first page's address is used. */
+  url: FunnelUrlDto | null;
   createdAt: string;
   updatedAt: string;
-}
-
-export interface FunnelTagCountDto {
-  tag: string;
-  count: number;
 }
 
 export interface FunnelListDto {
@@ -88,11 +104,11 @@ export interface ExperimentResultsDto {
 
 export interface FunnelContracts {
   'GET /api/funnel': { input: null; output: FunnelListDto };
-  'POST /api/funnel': { input: { name: string; description?: string; tags?: string[] }; output: FunnelDto };
-  'GET /api/funnel/tags': { input: null; output: { tags: FunnelTagCountDto[] } };
+  'POST /api/funnel': { input: { name: string; description?: string; tags?: string[]; attributes?: Attributes; url?: FunnelUrlInputDto | null }; output: FunnelDto };
+  'GET /api/funnel/tags': { input: null; output: { keys: TagKeyInfo[]; groups: TagOptionGroup[] } };
   'GET /api/funnel/:funnelId': { input: null; output: FunnelDto };
   'PUT /api/funnel/:funnelId': {
-    input: { name?: string; description?: string | null; tags?: string[] };
+    input: { name?: string; description?: string | null; tags?: string[]; attributes?: Attributes; url?: FunnelUrlInputDto | null };
     output: FunnelDto;
   };
   'DELETE /api/funnel/:funnelId': { input: null; output: { success: true } };

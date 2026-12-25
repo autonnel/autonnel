@@ -29,6 +29,10 @@ const DEFAULT_LOOKBACK_DAYS = 30;
 // parameter, so the cast at the call site carries no behavioral risk.
 type Locals = APIContext["locals"];
 
+function assertOneTagInput(input: { tags?: string[]; attributes?: Record<string, string[]> }): void {
+  if ((input.tags === undefined) === (input.attributes === undefined)) throw new McpRequestError("Send either tags or attributes.");
+}
+
 function isoDate(d: Date) {
   return d.toISOString().split("T")[0];
 }
@@ -53,7 +57,7 @@ export function reportingTools(): AnyMcpToolDefinition[] {
       name: "list_orders",
       title: "List orders",
       description:
-        "List orders including unpaid ones, with pagination. Filter by status, free-text search (order number or customer email), a created-at date range and domain (the storefront host the checkout was submitted on, e.g. \"shop.example.com\"; exact, case-insensitive match) and tags (an order matches when it has any of the given tags, case-insensitive; over REST repeat ?tags= or comma-join them). Each order carries storefrontHost: the brand domain it was placed on, null when unknown (older orders fall back to the host of their entry URL for display, but only orders that recorded a host match the domain filter). Amounts are converted from minor units assuming a 2-decimal currency.",
+        "List orders including unpaid ones, with pagination. Filter by status, free-text search (order number or customer email), a created-at date range and domain (the storefront host the checkout was submitted on, e.g. \"shop.example.com\"; exact, case-insensitive match) and tags (a value, key:value, or key: for orders without that key; values of one key are alternatives, different keys must all match, case-insensitive; over REST repeat ?tags= or comma-join them). Each order carries storefrontHost: the brand domain it was placed on, null when unknown (older orders fall back to the host of their entry URL for display, but only orders that recorded a host match the domain filter). Amounts are converted from minor units assuming a 2-decimal currency.",
       requiredFeature: "ORDERS",
       writeAccess: false,
       // .strict() because the read model has no funnelId filter; a silently dropped
@@ -99,6 +103,7 @@ export function reportingTools(): AnyMcpToolDefinition[] {
             trackingNumber: o.trackingNumber,
             storefrontHost: o.storefrontHost,
             tags: o.tags,
+            attributes: o.attributes ?? {},
             createdAt: o.createdAt,
           })),
           pagination: {
@@ -140,18 +145,32 @@ export function reportingTools(): AnyMcpToolDefinition[] {
       name: "set_order_tags",
       title: "Set order tags",
       description:
-        "Replace an order's tags with the given list (send [] to clear). Tags are trimmed and deduped case-insensitively; at most 20 per order, 32 characters each, no commas. A tag that matches one already used on any order, ignoring case, is stored with that existing spelling. Returns the stored tags.",
+        "Set an order's tags. Send either tags, which replaces the values of the default key, or attributes, which maps tag keys to their values, e.g. {\"Reason\": [\"late\"]}; only the keys sent are replaced and [] clears a key. Tags are trimmed and deduped case-insensitively; at most 20 per order, 32 characters each, no commas. A tag that matches one already used on any order, ignoring case, is stored with that existing spelling. Returns the stored tags.",
       requiredFeature: "ORDERS",
       writeAccess: true,
-      inputSchema: z.object({ orderId: z.string().min(1), tags: z.array(z.string()) }).strict(),
+      inputSchema: z
+        .object({ orderId: z.string().min(1), tags: z.array(z.string()).optional(), attributes: z.record(z.string(), z.array(z.string())).optional() })
+        .strict(),
       async handler(input, ctx: McpToolContext) {
         const { orderTags } = makeOrderFulfillment(buildOrderFulfillmentDeps(ctx.locals as Locals));
-        const out = await orderTags.set(input.orderId, input.tags);
+        assertOneTagInput(input);
+        const out = input.attributes ? await orderTags.setAttributes(input.orderId, input.attributes) : await orderTags.set(input.orderId, input.tags);
         if (out.state === "NOT_FOUND") throw new McpNotFoundError(`Order not found: ${input.orderId}`);
-        return { orderId: input.orderId, tags: out.tags };
+        return { orderId: input.orderId, tags: out.tags, attributes: out.attributes };
       },
       async preview(input, ctx: McpToolContext) {
         const { orderTags } = makeOrderFulfillment(buildOrderFulfillmentDeps(ctx.locals as Locals));
+        assertOneTagInput(input);
+        if (input.attributes) {
+          const planned = await orderTags.previewAttributes(input.orderId, input.attributes);
+          if (planned.state === "NOT_FOUND") throw new McpNotFoundError(`Order not found: ${input.orderId}`);
+          const keys = [...new Set([...Object.keys(planned.before), ...Object.keys(planned.after)])];
+          return {
+            changes: keys
+              .map((key) => ({ field: key, before: (planned.before[key] ?? []).join(", "), after: (planned.after[key] ?? []).join(", ") }))
+              .filter((c) => c.before !== c.after),
+          };
+        }
         const out = await orderTags.preview(input.orderId, input.tags);
         if (out.state === "NOT_FOUND") throw new McpNotFoundError(`Order not found: ${input.orderId}`);
         return { changes: [{ field: "tags", before: out.before.join(", "), after: out.after.join(", ") }] };

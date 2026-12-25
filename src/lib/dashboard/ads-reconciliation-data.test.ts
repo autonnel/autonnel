@@ -98,7 +98,7 @@ describe('assembleReconciliation', () => {
         onsiteClicks: new Map(),
         onsiteOrders: [],
         failedPostbacks: new Map(),
-        unassigned: [{ creativeId: 'cr-1', platform: 'META', name: 'Ad', destinationUrl: 'https://x/y', normalizedPath: '/y', matchState: 'UNMATCHED', spendMinor: 5000, currency: 'USD', candidateFunnelIds: [] }],
+        unassigned: [{ creativeId: 'cr-1', platform: 'META', name: 'Ad', externalAdId: 'ad-x', campaignName: null, adsetName: null, destinationUrl: 'https://x/y', normalizedPath: '/y', matchState: 'UNMATCHED', spendMinor: 5000, currency: 'USD', candidateFunnelIds: [] }],
       },
       ctx,
     );
@@ -150,8 +150,8 @@ describe('assembleReconciliation', () => {
         onsiteOrders: [],
         failedPostbacks: new Map(),
         unassigned: [
-          { creativeId: 'a', platform: 'META', name: 'small', destinationUrl: null, normalizedPath: null, matchState: 'UNMATCHED', spendMinor: 10, currency: 'USD', candidateFunnelIds: [] },
-          { creativeId: 'b', platform: 'META', name: 'big', destinationUrl: null, normalizedPath: null, matchState: 'UNMATCHED', spendMinor: 900, currency: 'USD', candidateFunnelIds: [] },
+          { creativeId: 'a', platform: 'META', name: 'small', externalAdId: 'ad-x', campaignName: null, adsetName: null, destinationUrl: null, normalizedPath: null, matchState: 'UNMATCHED', spendMinor: 10, currency: 'USD', candidateFunnelIds: [] },
+          { creativeId: 'b', platform: 'META', name: 'big', externalAdId: 'ad-x', campaignName: null, adsetName: null, destinationUrl: null, normalizedPath: null, matchState: 'UNMATCHED', spendMinor: 900, currency: 'USD', candidateFunnelIds: [] },
         ],
       },
       ctx,
@@ -173,7 +173,7 @@ describe('assembleReconciliation', () => {
         onsiteOrders: [],
         failedPostbacks: new Map(),
         unassigned: [
-          { creativeId: 'cr-amb', platform: 'META', name: 'Ambiguous ad', destinationUrl: 'https://x/shared', normalizedPath: '/shared', matchState: 'AMBIGUOUS', spendMinor: 300, currency: 'USD', candidateFunnelIds: ['funnel-a', 'funnel-b'] },
+          { creativeId: 'cr-amb', platform: 'META', name: 'Ambiguous ad', externalAdId: 'ad-x', campaignName: null, adsetName: null, destinationUrl: 'https://x/shared', normalizedPath: '/shared', matchState: 'AMBIGUOUS', spendMinor: 300, currency: 'USD', candidateFunnelIds: ['funnel-a', 'funnel-b'] },
         ],
       },
       ctx,
@@ -195,8 +195,8 @@ describe('assembleReconciliation', () => {
         onsiteOrders: [],
         failedPostbacks: new Map(),
         unassigned: [
-          { creativeId: 'cr-1', platform: 'META', name: 'Ambiguous ad', destinationUrl: null, normalizedPath: null, matchState: 'AMBIGUOUS', spendMinor: 100, currency: 'USD', candidateFunnelIds: ['funnel-a'] },
-          { creativeId: 'cr-2', platform: 'META', name: 'Unmatched ad', destinationUrl: null, normalizedPath: null, matchState: 'UNMATCHED', spendMinor: 50, currency: 'USD', candidateFunnelIds: [] },
+          { creativeId: 'cr-1', platform: 'META', name: 'Ambiguous ad', externalAdId: 'ad-x', campaignName: null, adsetName: null, destinationUrl: null, normalizedPath: null, matchState: 'AMBIGUOUS', spendMinor: 100, currency: 'USD', candidateFunnelIds: ['funnel-a'] },
+          { creativeId: 'cr-2', platform: 'META', name: 'Unmatched ad', externalAdId: 'ad-x', campaignName: null, adsetName: null, destinationUrl: null, normalizedPath: null, matchState: 'UNMATCHED', spendMinor: 50, currency: 'USD', candidateFunnelIds: [] },
         ],
       },
       ctx,
@@ -415,6 +415,9 @@ describe('loadAdReconciliation funnel scoping of unassigned creatives', () => {
     creativeId: 'cr-b',
     platform: 'META',
     name: 'Ad for funnel-b',
+    externalAdId: 'ad-b',
+    campaignName: null,
+    adsetName: null,
     destinationUrl: 'https://x/b',
     normalizedPath: '/b',
     matchState: 'UNMATCHED',
@@ -657,7 +660,7 @@ describe('scopeToDomainFunnels', () => {
     linkClicks: null, conversions: 0, initiateCheckout: null, conversionValueMinor: 0,
   });
   const creative = (creativeId: string, candidateFunnelIds: string[]): UnassignedCreativeRow => ({
-    creativeId, platform: 'META', name: creativeId, destinationUrl: null, normalizedPath: null,
+    creativeId, platform: 'META', name: creativeId, externalAdId: creativeId, campaignName: null, adsetName: null, destinationUrl: null, normalizedPath: null,
     matchState: candidateFunnelIds.length > 1 ? 'AMBIGUOUS' : 'UNMATCHED', spendMinor: 100, currency: 'USD', candidateFunnelIds,
   });
 

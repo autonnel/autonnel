@@ -9,6 +9,7 @@ import PagesTable from '@/components/pages/PagesTable.astro';
 import { loadPagesTable, readPagesTableFiltersWithFunnels, type PagesTableData } from '@/lib/dashboard/pages-table';
 import DomainsPanel from '@/components/pages/DomainsPanel';
 import type { ComponentProps } from 'react';
+import { makeFunnelDashboard } from '@/composition/make-funnel-dashboard';
 import { makeSiteConfig } from '@/composition/make-site-config';
 import { getSiteNoindex } from '@/lib/config/keys';
 import { listPaymentAccounts } from '@/lib/payments/accounts';
@@ -49,6 +50,7 @@ const TABS: Array<{ id: 'pages' | 'domains'; label: string }> = [
 let domainsPanelProps: Omit<ComponentProps<typeof DomainsPanel>, 'canManage' | 'canManagePages'> | null = null;
 if (tab === 'domains') {
   const counts = new Map(domainSummaries.map((d) => [d.id, d.pageCount]));
+  const funnelsWithUrl = (await makeFunnelDashboard().funnels.list().catch(() => [])).filter((f) => f.url);
   const rawDomains = await makeSiteConfig().domains.list().catch(() => []);
   const paymentAccounts = canManageDomains ? await listPaymentAccounts().catch(() => null) : null;
   const unboundPayment = paymentAccounts
@@ -66,6 +68,7 @@ if (tab === 'domains') {
       ownStorage: canManageDomains ? Boolean(d.storage) : undefined,
       paymentBound: unboundPayment ? !unboundPayment.has(d.id) : undefined,
       pageCount: counts.get(d.id) ?? 0,
+      funnelUrls: canManageDomains ? funnelsWithUrl.filter((f) => f.url!.domainId === d.id).map((f) => `${f.name} (/${f.url!.path})`) : undefined,
     })),
     initialNoindex: await getSiteNoindex().catch(() => false),
   };

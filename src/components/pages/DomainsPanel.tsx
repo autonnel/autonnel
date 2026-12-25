@@ -7,6 +7,8 @@ import type { DomainDto } from '@/contracts/site-config';
 
 type Domain = Pick<DomainDto, 'id' | 'domain' | 'isPrimary' | 'storeName' | 'fromEmail' | 'noindex'> & {
   pageCount?: number;
+  /** Funnels whose own URL is on this domain. */
+  funnelUrls?: string[];
   ownStorage?: boolean;
   /** Bound to at least one active payment account; only sent to domain managers. */
   paymentBound?: boolean;
@@ -77,7 +79,7 @@ export default function DomainsPanel({ initialDomains, initialNoindex, canManage
       const prevById = new Map(prev.map((d) => [d.id, d]));
       const next = base
         ? mergePageCounts(
-            base.map((d) => ({ ...d, paymentBound: prevById.get(d.id)?.paymentBound ?? false })),
+            base.map((d) => ({ ...d, paymentBound: prevById.get(d.id)?.paymentBound ?? false, funnelUrls: prevById.get(d.id)?.funnelUrls })),
             prev.map((d) => ({ id: d.id, pageCount: d.pageCount ?? 0 })),
           )
         : prev;
@@ -255,6 +257,7 @@ export default function DomainsPanel({ initialDomains, initialNoindex, canManage
                   <ul className="list-disc pl-5 text-ds-muted">
                     <li>{domain.pageCount ?? 0} page attachment{(domain.pageCount ?? 0) === 1 ? '' : 's'} and this domain's custom code are deleted; pages on other domains stay;</li>
                     <li>funnel links that lead only to this domain stop working;</li>
+                    {!!domain.funnelUrls?.length && <li>the URLs of these funnels move to their first page's domain: {domain.funnelUrls.join(', ')};</li>}
                     <li>emails for its past orders fall back to the fallback default domain's brand.</li>
                   </ul>
                   <FormInput label={`Type ${domain.domain} to confirm`} value={confirmText} onChange={e => setConfirmText(e.target.value)} placeholder={domain.domain} />

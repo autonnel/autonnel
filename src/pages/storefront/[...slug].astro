@@ -8,7 +8,7 @@ import PaymentSDKPreload from '@/components/storefront/PaymentSDKPreload.astro';
 import { resolvePageLanguage } from '@/lib/i18n/format-money';
 import { renderPuckToHtml, renderPuckToHtmlWithIslands } from '@/lib/puck-ssr';
 import {
-  getStorefrontPageData,
+  openStorefrontPath,
   getTenantInfo,
   getOrderDataForThankYou,
   countPublishedPagesOnHost,
@@ -54,7 +54,11 @@ const timing = new ServerTiming();
 const probe = await readStorefrontProbe(Astro.request, url);
 const noTrack = depthMarker !== null || probe !== null;
 const storefrontHost = requestHost(Astro.request);
-let pageData = await getStorefrontPageData(storefrontHost, pageSlug, funnelIdFromQuery);
+const opening = await openStorefrontPath(storefrontHost, pageSlug, url.searchParams);
+if (opening?.kind === 'redirect') {
+  return new Response(null, { status: 302, headers: { Location: opening.url, 'Cache-Control': 'no-store' } });
+}
+let pageData = opening?.pageData ?? null;
 timing.mark('data');
 
 if (!pageData) {
@@ -68,6 +72,9 @@ if (!pageData) {
   countStorefrontNotFound(Astro.locals, { request: Astro.request, url, host: storefrontHost, untracked: noTrack });
   return Astro.rewrite(`/_errors/storefront-not-found?slug=${encodeURIComponent(pageSlug)}`);
 }
+
+// Checkout resolves its step by page slug, which is not the path on a funnel's own URL.
+const stepPageSlug: string = pageData.urlFunnelId ? pageData.page.slug : pageSlug;
 
 function generateServerTrackingId(): string {
   const ts = Date.now().toString(36);
@@ -118,7 +125,15 @@ const guardOutcome = await runStorefrontGuards({
 timing.mark('guard');
 if (guardOutcome.kind === 'response') return guardOutcome.response;
 const guardSwapped = guardOutcome.kind === 'page';
-if (guardOutcome.kind === 'page') pageData = guardOutcome.pageData;
+// Behaviour events belong to the funnel and step the visitor requested, whatever page is shown.
+// Scripts, links and checkout stay with the shown page.
+let visitFunnelId = pageData.funnelId;
+let visitStepType = pageData.funnelPageType;
+if (guardOutcome.kind === 'page') {
+  visitFunnelId = guardOutcome.visitFunnelId;
+  visitStepType = visitFunnelId ? (pageData.funnelPageType ?? pageData.page.type) : null;
+  pageData = guardOutcome.pageData;
+}
 
 // First-touch ad attribution: store click identifiers + cookies keyed by the visitor anid so a
 // later checkout can bridge them onto the sale and the server-side CAPI postback carries them.
@@ -368,6 +383,8 @@ const bodyEndScriptsHtml = isHtmlEditor
     bodyEndScriptsHtml={bodyEndScriptsHtml}
     funnelId={funnelId}
     funnelPageType={funnelPageType}
+    visitFunnelId={visitFunnelId}
+    visitStepType={visitStepType}
     stepIndex={stepIndex}
     funnelCtaUrl={funnelCtaUrl}
     ssrUrlParams={htmlUrlParams}
@@ -401,6 +418,8 @@ const bodyEndScriptsHtml = isHtmlEditor
       stepIndexValue: stepIndex,
       tenantNameValue: tenantName,
       serverAnid: serverGeneratedAnid,
+      visitFunnelIdValue: visitFunnelId,
+      visitStepTypeValue: visitStepType,
       noTrackValue: noTrack,
       siblingHostsValue: siblingHosts,
     }}>
@@ -410,6 +429,8 @@ const bodyEndScriptsHtml = isHtmlEditor
       window.__AUTONNEL_FUNNEL_ID__ = funnelIdValue || null;
       window.__AUTONNEL_FUNNEL_PAGE_TYPE__ = funnelPageTypeValue || null;
       window.__AUTONNEL_STEP_INDEX__ = stepIndexValue || 0;
+      window.__AUTONNEL_VISIT_FUNNEL_ID__ = visitFunnelIdValue || null;
+      window.__AUTONNEL_VISIT_STEP_TYPE__ = visitStepTypeValue || null;
       window.__AUTONNEL_TENANT_NAME__ = tenantNameValue;
       window.__AUTONNEL_NO_TRACK__ = noTrackValue;
       window.__AUTONNEL_SIBLING_HOSTS__ = siblingHostsValue;
@@ -423,7 +444,7 @@ const bodyEndScriptsHtml = isHtmlEditor
     <script define:vars={{
       pageId: page.id,
       pageType: page.type,
-      pageSlugValue: pageSlug,
+      pageSlugValue: stepPageSlug,
       tenantIdValue: tenant.id,
       paymentConfigData: paymentConfig,
       googleMapsApiKeyValue: googleMapsApiKey,

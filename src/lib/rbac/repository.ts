@@ -22,8 +22,12 @@ export interface UserWithRoles {
   email: string | null;
   name: string | null;
   avatar: string | null;
+  code: string | null;
   roles: Array<{ id: string; name: string }>;
 }
+
+export class UserCodeTakenError extends Error {}
+export class MemberNotFoundError extends Error {}
 
 export interface IPermissionRepository {
   listRoles(): Promise<RoleRecord[]>;
@@ -43,6 +47,9 @@ export interface IPermissionRepository {
   assignUserRole(userId: string, roleId: string): Promise<void>;
   removeUserRole(userId: string, roleId: string): Promise<void>;
   setUserRoles(userId: string, roleIds: string[]): Promise<void>;
+  getUserCode(userId: string): Promise<string | null>;
+  // Unique within the tenant; null clears it.
+  setUserCode(userId: string, code: string | null): Promise<void>;
 
   listAllUsersWithRoles(): Promise<UserWithRoles[]>;
   listUsers(): Promise<Array<{ id: string; email: string | null; name: string | null; avatar: string | null }>>;
@@ -298,12 +305,43 @@ export class PrismaPermissionRepository implements IPermissionRepository {
     await recordUserRoleChange(tenantId, userId, before, after);
   }
 
+  async getUserCode(userId: string): Promise<string | null> {
+    const member = await getBasePrisma().membership.findUnique({
+      where: { tenantId_userId: { tenantId: getCurrentTenantId(), userId } },
+      select: { code: true },
+    });
+    return member?.code ?? null;
+  }
+
+  async setUserCode(userId: string, code: string | null): Promise<void> {
+    const db = getBasePrisma();
+    const where = { tenantId_userId: { tenantId: getCurrentTenantId(), userId } };
+    const member = await db.membership.findUnique({ where, select: { code: true } });
+    if (!member) throw new MemberNotFoundError('User not found');
+    if (member.code === code) return;
+    try {
+      await db.membership.update({ where, data: { code } });
+    } catch (err) {
+      if ((err as { code?: string } | null)?.code === 'P2002') throw new UserCodeTakenError(`Code ${code} is already used by another user`);
+      throw err;
+    }
+    const user = await db.user.findUnique({ where: { id: userId }, select: { email: true } }).catch(() => null);
+    recordAudit({
+      action: 'user.code_changed',
+      entityType: 'user',
+      entityId: userId,
+      entityLabel: user?.email ?? null,
+      summary: `Changed code of ${user?.email ?? 'a user'}`,
+      changes: [{ field: 'code', before: member.code, after: code }],
+    });
+  }
+
   async listAllUsersWithRoles(): Promise<UserWithRoles[]> {
     const tenantId = getCurrentTenantId();
     const memberships = await getBasePrisma().membership.findMany({
       where: { tenantId },
       orderBy: { createdAt: 'asc' },
-      select: { userId: true, roleIds: true },
+      select: { userId: true, roleIds: true, code: true },
     });
     const userIds = memberships.map((m) => m.userId);
     if (userIds.length === 0) return [];
@@ -320,6 +358,7 @@ export class PrismaPermissionRepository implements IPermissionRepository {
     const roleNameById = new Map(roles.map((r) => [r.id, r.name] as const));
     const adminRoleId = roles.find((r) => r.name === VIRTUAL_ADMIN_ROLE_NAME)?.id ?? null;
     const linksByUser = new Map<string, string[]>(memberships.map((m) => [m.userId, m.roleIds] as const));
+    const codeByUser = new Map(memberships.map((m) => [m.userId, m.code] as const));
     const userById = new Map(users.map((u) => [u.id, u] as const));
 
     return userIds.map((id) => {
@@ -334,6 +373,7 @@ export class PrismaPermissionRepository implements IPermissionRepository {
         email: userById.get(id)?.email ?? null,
         name: userById.get(id)?.name ?? null,
         avatar: null,
+        code: codeByUser.get(id) ?? null,
         roles: [...adminFirst, ...custom],
       };
     });

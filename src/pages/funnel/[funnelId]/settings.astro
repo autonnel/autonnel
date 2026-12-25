@@ -1,9 +1,12 @@
 ---
 import CopyAdLinkMenu from '@/components/funnel/copy-ad-link-menu';
+import FunnelTabs from '@/components/funnel/FunnelTabs.astro';
 import DashboardLayout from '@/layouts/DashboardLayout.astro';
 import { checkAuth } from '@/lib/auth/middleware';
 import { userHasFeature, FEATURES } from '@/lib/rbac';
 import { FunnelSettings } from '@/components/funnel';
+import { loadFunnelViewUrl } from '@/lib/dashboard/funnels-data';
+import { getTenantPrisma } from '@/modules/platform/infra/prisma-tenant-extension';
 import { loadFunnelHeader } from '@/lib/dashboard/funnel-dashboard-loader';
 
 const auth = await checkAuth(Astro);
@@ -27,17 +30,11 @@ if (!header) {
 const funnel = header.funnel;
 const serializedFunnel = funnel;
 const viewUrl = header.viewUrl;
+const [pageUrl, domains] = await Promise.all([
+  funnel.url ? loadFunnelViewUrl(funnel.id, { ignoreOwnUrl: true }) : viewUrl,
+  getTenantPrisma().domain.findMany({ orderBy: [{ isPrimary: 'desc' }, { host: 'asc' }], select: { host: true } }),
+]);
 
-const tabs = [
-  { id: 'overview', label: 'Overview', href: `/funnel/${funnelId}` },
-  { id: 'pages', label: 'Pages', href: `/funnel/${funnelId}/pages` },
-  { id: 'analytics', label: 'Analytics', href: `/funnel/${funnelId}/analytics` },
-  { id: 'marketing', label: 'Marketing', href: `/funnel/${funnelId}/marketing` },
-  { id: 'experiment', label: 'Experiment', href: `/funnel/${funnelId}/experiment` },
-  { id: 'custom-code', label: 'Custom Code', href: `/funnel/${funnelId}/custom-code` },
-  { id: 'settings', label: 'Settings', href: `/funnel/${funnelId}/settings` },
-];
-const activeTab = 'settings';
 ---
 
 <DashboardLayout
@@ -73,21 +70,7 @@ const activeTab = 'settings';
     </a>
   )}
 
-  <div class="-mt-2 mb-5 border-b border-ds-line">
-    <nav class="flex items-center gap-1 overflow-x-auto" aria-label="Funnel sections">
-      {tabs.map((t) => {
-        const active = t.id === activeTab;
-        const cls = active
-          ? 'inline-flex items-center px-3 py-2.5 text-[13px] font-medium text-ds-ink border-b-2 border-ds-ink no-underline'
-          : 'inline-flex items-center px-3 py-2.5 text-[13px] font-medium text-ds-muted hover:text-ds-ink border-b-2 border-transparent no-underline';
-        return (
-          <a href={t.href} class={cls}>
-            {t.label}
-          </a>
-        );
-      })}
-    </nav>
-  </div>
+  <FunnelTabs funnelId={funnelId!} active="settings" userId={auth.user.id} />
 
-  <FunnelSettings client:load funnel={serializedFunnel} />
+  <FunnelSettings client:load funnel={serializedFunnel} domains={domains.map((d) => d.host)} pageUrl={pageUrl} />
 </DashboardLayout>

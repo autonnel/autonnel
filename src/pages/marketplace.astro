@@ -1,0 +1,24 @@
+---
+import DashboardLayout from '@/layouts/DashboardLayout.astro';
+import Footer from '@/components/layout/Footer.astro';
+import MarketplacePage from '@/components/marketplace/MarketplacePage';
+import { checkAuth } from '@/lib/auth/middleware';
+import { userHasFeature, FEATURES } from '@/lib/rbac';
+import { landingHrefFor } from '@/lib/dashboard/landing';
+
+const auth = await checkAuth(Astro);
+if (!auth.authenticated || !auth.user) {
+  return Astro.redirect('/login');
+}
+if (!(await userHasFeature(auth.user.id, FEATURES.MARKETPLACE))) {
+  return Astro.redirect(await landingHrefFor(auth.user.id));
+}
+---
+
+<DashboardLayout title="Marketplace" activeNav="marketplace" hideHeading>
+  <div class="px-4 md:px-8 pt-6 md:pt-8 pb-10">
+    {/* The catalog must be fetched in the browser: autonnel.com counts installs by the request Referer. */}
+    <MarketplacePage client:load />
+  </div>
+  <Footer />
+</DashboardLayout>

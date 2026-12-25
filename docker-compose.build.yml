@@ -1,0 +1,21 @@
+# Builds the image from this checkout, including plugins installed with
+# `pnpm autonnel install`:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.build.yml up --build
+#
+# prisma/composed exists in the image only when an installed plugin ships a schema.
+
+services:
+  schema:
+    build: .
+    image: autonnel-local
+    command:
+      - sh
+      - -c
+      - >-
+        if [ -d prisma/composed ]; then s=prisma/composed; else s=prisma/schema.prisma; fi;
+        exec node_modules/.bin/prisma db push --schema="$$s" --url "$$DATABASE_URL"
+
+  app:
+    build: .
+    image: autonnel-local

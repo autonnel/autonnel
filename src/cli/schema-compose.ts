@@ -1,9 +1,9 @@
-import { createRequire } from 'node:module';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { composePluginSchema } from '@/lib/plugins/schema-extension';
-import type { AutonnelPlugin } from '@/lib/plugins/types';
+import { coreSourceLoaderPlugins, loadPlugins } from '../integration/load-plugins-module';
+import { isOssCheckout } from './checkout';
 
 interface ComposeOptions {
   pluginsModule: string;
@@ -20,37 +20,13 @@ function parseArgs(args: string[]): ComposeOptions {
   return opts;
 }
 
-// The plugins module is bundler-style TS (extensionless imports, linked workspace packages), so it is
-// loaded through the consumer's own Vite rather than Node.
-async function loadVite(root: string): Promise<{ runnerImport: (id: string, config?: object) => Promise<{ module: any }> }> {
-  const consumer = createRequire(join(root, 'package.json'));
-  let entry: string;
-  try {
-    entry = consumer.resolve('vite');
-  } catch {
-    entry = createRequire(consumer.resolve('astro/package.json')).resolve('vite');
-  }
-  return import(pathToFileURL(entry).href);
-}
-
-export async function loadPlugins(root: string, pluginsModule: string): Promise<AutonnelPlugin[]> {
-  const file = isAbsolute(pluginsModule) ? pluginsModule : resolve(root, pluginsModule);
-  if (!existsSync(file)) throw new Error(`plugins module not found: ${file}`);
-  const { runnerImport } = await loadVite(root);
-  const { module } = await runnerImport(file, { root, configFile: false, logLevel: 'error' });
-  const plugins = typeof module.createPlugins === 'function' ? module.createPlugins() : module.plugins;
-  if (!Array.isArray(plugins)) throw new Error(`${pluginsModule} must export createPlugins() or a plugins array`);
-  return plugins;
-}
-
 export function readCoreSchema(): string {
   return readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../../prisma/schema.prisma'), 'utf8');
 }
 
-export async function runSchemaCompose(args: string[]): Promise<void> {
+export async function runSchemaCompose(args: string[], root = process.cwd()): Promise<void> {
   const opts = parseArgs(args);
-  const root = process.cwd();
-  const plugins = await loadPlugins(root, opts.pluginsModule);
+  const plugins = await loadPlugins(root, opts.pluginsModule, isOssCheckout(root) ? coreSourceLoaderPlugins() : []);
   const fragments = plugins
     .filter((p) => p.schemaExtension)
     .map((p) => ({ pluginName: p.name, schema: p.schemaExtension! }));

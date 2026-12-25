@@ -23,6 +23,7 @@ const parts = (auditActions: PluginRuntimeParts['auditActions'] = {}): PluginRun
   orderFacts: [],
   agentTools: [],
   agentGuides: [],
+  taggables: [],
   models: {},
   auditActions,
 });
@@ -56,6 +57,8 @@ describe('audit action registry', () => {
     expect(featureForAction('goal.reviewed')).toBe('AGENT_WATCHES');
     expect(featureForAction('goal.paused')).toBe('AGENT_WATCHES');
     expect(featureForAction('goal.resumed')).toBe('AGENT_WATCHES');
+    expect(featureForAction('tag_key.created')).toBe('SETTINGS_TAGS');
+    expect(featureForAction('tag_value.moved')).toBe('SETTINGS_TAGS');
     expect(featureForAction('request')).toBe('SETTINGS_AUDIT');
     expect(featureForAction('nope.x')).toBeNull();
     for (const action of CORE_AUDIT_ACTIONS) expect(featureForAction(action), action).not.toBeNull();

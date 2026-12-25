@@ -1,7 +1,8 @@
 import type { PrismaClient, Prisma } from '@prisma/client';
 import { chooseDefaultDomainId, type CoveragePage, type DomainRef } from '../../domain/page-domains';
-import { PageSlugConflictError, type PageDomainPort } from '../../application/page-dashboard-service';
+import { PageSlugConflictError, type AttachResult, type FunnelCoverage, type PageDomainPort, type SlugConflict } from '../../application/page-dashboard-service';
 import { assertPagesUnlocked, PageLockedError } from '@/lib/pages/page-lock';
+import { FUNNEL_URL_SELECT, type FunnelUrlRow } from '@/lib/funnels/funnel-url';
 
 type PageDomainClient = Pick<Prisma.TransactionClient, 'pageDomain'>;
 
@@ -117,6 +118,8 @@ function stepPageIds(steps: unknown): string[] {
   return [...new Set(ids)];
 }
 
+const urlDomainOf = (row: FunnelUrlRow | null) => (row?.urlPath && row.urlDomain ? row.urlDomain : null);
+
 export class PrismaPageDomainRepository implements PageDomainPort {
   constructor(
     private readonly db: PrismaClient,
@@ -157,7 +160,7 @@ export class PrismaPageDomainRepository implements PageDomainPort {
     slug: string,
     domainIds: string[],
     exceptPageId?: string,
-  ): Promise<Array<{ host: string; pageName: string }>> {
+  ): Promise<SlugConflict[]> {
     if (domainIds.length === 0) return [];
     const where: Prisma.PageDomainWhereInput = { slug, domainId: { in: domainIds } };
     if (exceptPageId) where.pageId = { not: exceptPageId };
@@ -166,13 +169,22 @@ export class PrismaPageDomainRepository implements PageDomainPort {
       orderBy: DOMAIN_ORDER,
       select: { domain: { select: { host: true } }, page: { select: { name: true } } },
     });
-    return rows.map((r) => ({ host: r.domain.host, pageName: r.page.name }));
+    const funnels = (await this.db.funnel.findMany({
+      where: { urlPath: slug, OR: [{ urlDomainId: { in: domainIds } }, { urlDomainId: null }] },
+      select: { name: true, urlDomain: { select: { host: true } } },
+    })) as Array<{ name: string; urlDomain: { host: string } | null }>;
+    return [
+      ...rows.map((r) => ({ host: r.domain.host, pageName: r.page.name })),
+      ...funnels.map((f) => ({ host: f.urlDomain?.host ?? '', funnelName: f.name })),
+    ];
   }
 
-  async attach(
-    domainId: string,
-    pageIds: string[],
-  ): Promise<{ attached: string[]; conflicts: Array<{ pageId: string; slug: string; pageName: string }> }> {
+  async funnelUrlDomain(funnelId: string): Promise<{ id: string; host: string } | null> {
+    const row = (await this.db.funnel.findFirst({ where: { id: funnelId }, select: FUNNEL_URL_SELECT })) as FunnelUrlRow | null;
+    return urlDomainOf(row);
+  }
+
+  async attach(domainId: string, pageIds: string[]): Promise<AttachResult> {
     const ids = [...new Set(pageIds)];
     if (ids.length === 0) return { attached: [], conflicts: [] };
     return this.db.$transaction(async (tx) => {
@@ -186,7 +198,7 @@ export class PrismaPageDomainRepository implements PageDomainPort {
     db: Prisma.TransactionClient,
     domainId: string,
     ids: string[],
-  ): Promise<{ attached: string[]; conflicts: Array<{ pageId: string; slug: string; pageName: string }> }> {
+  ): Promise<AttachResult> {
     const pages = await db.page.findMany({
       where: { id: { in: ids } },
       select: { id: true, slug: true, name: true, lockedAt: true },
@@ -198,7 +210,12 @@ export class PrismaPageDomainRepository implements PageDomainPort {
       select: { pageId: true, slug: true, page: { select: { name: true } } },
     });
     const holders = new Map(taken.map((t) => [t.slug, { pageId: t.pageId, name: t.page.name }]));
-    const conflicts: Array<{ pageId: string; slug: string; pageName: string }> = [];
+    const funnelUrls = (await db.funnel.findMany({
+      where: { urlPath: { in: pages.map((p) => p.slug) }, OR: [{ urlDomainId: domainId }, { urlDomainId: null }] },
+      select: { name: true, urlPath: true },
+    })) as Array<{ name: string; urlPath: string | null }>;
+    const funnelByPath = new Map(funnelUrls.map((f) => [f.urlPath, f.name]));
+    const conflicts: AttachResult['conflicts'] = [];
     const toCreate: Array<{ tenantId: string; pageId: string; domainId: string; slug: string }> = [];
     for (const p of pages) {
       const holder = holders.get(p.slug);
@@ -207,6 +224,11 @@ export class PrismaPageDomainRepository implements PageDomainPort {
         continue;
       }
       if (holder) continue;
+      const funnelName = funnelByPath.get(p.slug);
+      if (funnelName !== undefined) {
+        conflicts.push({ pageId: p.id, slug: p.slug, pageName: '', funnelName });
+        continue;
+      }
       holders.set(p.slug, { pageId: p.id, name: p.name });
       toCreate.push({ tenantId: this.tenantId, pageId: p.id, domainId, slug: p.slug });
     }
@@ -263,10 +285,10 @@ export class PrismaPageDomainRepository implements PageDomainPort {
     return pages.map((p) => ({ id: p.id, name: p.name, type: p.type.toUpperCase(), domains: domains.get(p.id) ?? [] }));
   }
 
-  async funnelCoveragePages(pageId: string): Promise<Array<{ funnelName: string; pages: CoveragePage[] }>> {
-    const funnels = await this.db.funnel.findMany({ select: { name: true, steps: true } });
+  async funnelCoveragePages(pageId: string): Promise<FunnelCoverage[]> {
+    const funnels = (await this.db.funnel.findMany({ select: { name: true, steps: true, ...FUNNEL_URL_SELECT } })) as Array<{ name: string; steps: unknown } & FunnelUrlRow>;
     const relevant = funnels
-      .map((f) => ({ name: f.name, pageIds: stepPageIds(f.steps) }))
+      .map((f) => ({ name: f.name, pageIds: stepPageIds(f.steps), urlDomain: urlDomainOf(f) }))
       .filter((f) => f.pageIds.includes(pageId));
     if (relevant.length === 0) return [];
     const ids = [...new Set(relevant.flatMap((f) => f.pageIds))];
@@ -275,6 +297,7 @@ export class PrismaPageDomainRepository implements PageDomainPort {
     const domains = await this.listForPages(ids);
     return relevant.map((f) => ({
       funnelName: f.name,
+      urlDomain: f.urlDomain,
       pages: f.pageIds.flatMap((id) => {
         const p = byId.get(id);
         return p ? [{ id, name: p.name, type: p.type.toUpperCase(), domains: domains.get(id) ?? [] }] : [];

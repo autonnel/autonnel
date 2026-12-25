@@ -30,6 +30,8 @@ export interface PageDomainConflictDto {
   pageId: string;
   slug: string;
   pageName: string;
+  /** Set when the address is a funnel's URL rather than another page's. */
+  funnelName?: string;
 }
 
 export interface PageListItemDto {

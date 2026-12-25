@@ -5,25 +5,29 @@ import { PrismaExperimentRepository } from './experiment.repository';
 import { FunnelScript } from '../../domain/funnel-script';
 import { Experiment, ExperimentArm } from '../../domain/experiment';
 
+// The slug-uniqueness probe also looks for funnel URLs; none exist here.
+const withoutUrls = (find: (args: any) => unknown) => (args: any) => (args.where.urlPath ? Promise.resolve(null) : find(args));
+
 describe('PrismaFunnelDashboardRepository', () => {
   it('maps rows to summaries', async () => {
     const now = new Date();
     const findMany = vi.fn().mockResolvedValue([
-      { id: 'f1', name: 'A', description: 'd', tags: ['vip'], steps: [], transitions: [], createdAt: now, updatedAt: now },
+      { id: 'f1', name: 'A', description: 'd', steps: [], transitions: [], createdAt: now, updatedAt: now },
     ]);
     const repo = new PrismaFunnelDashboardRepository({ funnel: { findMany } } as never);
     const out = await repo.list();
-    expect(out[0]).toEqual({ id: 'f1', name: 'A', description: 'd', tags: ['vip'], createdAt: now, updatedAt: now });
+    expect(out[0]).toEqual({ id: 'f1', name: 'A', description: 'd', url: null, createdAt: now, updatedAt: now });
   });
 
   it('duplicate copies steps/transitions under a new name', async () => {
-    const findFirst = vi.fn().mockResolvedValue({ id: 'f1', name: 'A', description: 'd', tags: ['vip'], steps: [{ stepSlug: 's' }], transitions: [{ from: 's' }], createdAt: new Date(), updatedAt: new Date() });
+    const findFirst = vi.fn().mockResolvedValue({ id: 'f1', name: 'A', description: 'd', steps: [{ stepSlug: 's' }], transitions: [{ from: 's' }], createdAt: new Date(), updatedAt: new Date() });
     const create = vi.fn().mockResolvedValue({ id: 'f2', name: 'A (Copy)', description: 'd', createdAt: new Date(), updatedAt: new Date() });
     const repo = new PrismaFunnelDashboardRepository({ funnel: { findFirst, create } } as never);
     const out = await repo.duplicate('f1', 'A (Copy)');
     expect(create).toHaveBeenCalledWith({
-      data: { name: 'A (Copy)', description: 'd', tags: ['vip'], steps: [{ stepSlug: 's' }], transitions: [{ from: 's' }] },
+      data: { name: 'A (Copy)', description: 'd', steps: [{ stepSlug: 's' }], transitions: [{ from: 's' }] },
     });
+    expect(create.mock.calls[0][0].data).not.toHaveProperty('urlPath');
     expect(out?.id).toBe('f2');
   });
 
@@ -31,6 +35,19 @@ describe('PrismaFunnelDashboardRepository', () => {
     const updateMany = vi.fn().mockResolvedValue({ count: 0 });
     const repo = new PrismaFunnelDashboardRepository({ funnel: { updateMany } } as never);
     expect(await repo.update('x', { name: 'n' })).toBeNull();
+  });
+
+  it('writes and reads the URL columns, and reports a lost race as a conflict', async () => {
+    const url = { domainId: 'd1', domain: 'shop.com', path: 'sale' };
+    const row = { id: 'f1', name: 'A', description: null, urlPath: 'sale', urlDomain: { id: 'd1', host: 'shop.com' }, createdAt: new Date(), updatedAt: new Date() };
+    const updateMany = vi.fn().mockResolvedValue({ count: 1 });
+    const repo = new PrismaFunnelDashboardRepository({ funnel: { updateMany, findFirst: vi.fn().mockResolvedValue(row) } } as never);
+    expect((await repo.update('f1', { url }))?.url).toEqual(url);
+    expect(updateMany).toHaveBeenLastCalledWith({ where: { id: 'f1' }, data: { urlDomainId: 'd1', urlPath: 'sale' } });
+    await repo.update('f1', { url: null });
+    expect(updateMany).toHaveBeenLastCalledWith({ where: { id: 'f1' }, data: { urlDomainId: null, urlPath: null } });
+    updateMany.mockRejectedValue(Object.assign(new Error('unique'), { code: 'P2002' }));
+    await expect(repo.update('f1', { url })).rejects.toMatchObject({ status: 409 });
   });
 
   it('clonePages gives the copy its own pages and rewrites every step pageId', async () => {
@@ -60,7 +77,7 @@ describe('PrismaFunnelDashboardRepository', () => {
     const pageCreate = vi.fn().mockImplementation(() => Promise.resolve({ id: `clone${++n}` }));
 
     const repo = new PrismaFunnelDashboardRepository({
-      funnel: { findFirst: funnelFindFirst, create: funnelCreate },
+      funnel: { findFirst: withoutUrls(funnelFindFirst), create: funnelCreate },
       page: { findFirst: pageFindFirst, create: pageCreate },
       pageDomain: { findMany: vi.fn().mockResolvedValue([]), createMany: vi.fn() },
     } as never);
@@ -97,7 +114,7 @@ describe('PrismaFunnelDashboardRepository', () => {
     const pageCreate = vi.fn().mockResolvedValue({ id: 'cloneShared' });
 
     const repo = new PrismaFunnelDashboardRepository({
-      funnel: { findFirst: funnelFindFirst, create: funnelCreate },
+      funnel: { findFirst: withoutUrls(funnelFindFirst), create: funnelCreate },
       page: { findFirst: pageFindFirst, create: pageCreate },
       pageDomain: { findMany: vi.fn().mockResolvedValue([]), createMany: vi.fn() },
     } as never);
@@ -123,7 +140,7 @@ describe('clonePage domains', () => {
     const pageDomainFindMany = vi.fn().mockResolvedValue(sourceRows);
     const pageDomainCreateMany = vi.fn().mockResolvedValue({ count: 2 });
     const repo = new PrismaFunnelDashboardRepository({
-      funnel: { findFirst: funnelFindFirst, create: funnelCreate },
+      funnel: { findFirst: withoutUrls(funnelFindFirst), create: funnelCreate },
       page: { findFirst: pageFindFirst, create: pageCreate },
       pageDomain: { findMany: pageDomainFindMany, createMany: pageDomainCreateMany },
     } as never);

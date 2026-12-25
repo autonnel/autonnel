@@ -1,6 +1,7 @@
 
 
 
+import type { Attributes, PluginTagType, TagEntity, TagKeyInfo } from '@/lib/tags/filter';
 import type { User } from '@prisma/client';
 import type { ZodType } from 'zod';
 import type { ActionPreview } from '@/lib/agent/types';
@@ -115,6 +116,8 @@ export interface UiSlots {
   'sidebar.workspace.append'?: MenuItem[];
   // Items in the Analytics sidebar submenu, before Currency. The page at each href passes activeNav="analytics.<id>".
   'analytics.tabs.append'?: MenuItem[];
+  // Tabs inside every funnel, before Custom Code. `[funnelId]` in href is replaced; the page at it renders FunnelTabs itself.
+  'funnel.tabs.append'?: MenuItem[];
   'settings.domains.afterForm'?: ComponentRef;
   'maintenance.toggle.tooltip'?: ComponentRef;
   'topbar.org.name'?: ComponentRef;
@@ -132,6 +135,7 @@ export type ListSlotId =
   | 'sidebar.system.append'
   | 'sidebar.workspace.append'
   | 'analytics.tabs.append'
+  | 'funnel.tabs.append'
   | 'nav.hidden';
 
 
@@ -268,10 +272,21 @@ export interface PluginRuntime {
   // Writes `plugin.<pluginName>.<event>` to the audit log with the current actor; throws for an event
   // missing from the plugin's auditActions. Secret-looking fields in changes are redacted.
   recordAudit(entry: PluginAuditEntry): void;
+  // Tags on objects of the plugin's own `taggables` types; any other type throws.
+  tags: PluginTagsPort;
   // Starts a background re-pull of the ad accounts that spent in the last days. One start per
   // tenant per two minutes; 'busy' when a sync is already running.
   refreshAdSpend(): Promise<PluginAdSpendRefresh>;
   logger: PluginLogger;
+}
+
+export interface PluginTagsPort {
+  // One entry per id; key names follow Settings > Tags.
+  attributes(type: PluginTagType, ids: string[]): Promise<Map<string, Attributes>>;
+  // Replaces only the keys sent, [] clears one, and returns the result. A broken rule (unknown key, value not
+  // listed, ...) throws an error named TagValidationError; check the name, not the class.
+  // label: the object's name for the audit log, saves a call to `labels`.
+  set(type: PluginTagType, id: string, patch: Attributes, label?: string): Promise<Attributes>;
 }
 
 export type PluginAdSpendRefresh =
@@ -436,6 +451,9 @@ export interface PluginReadAdFallbackAccount {
 export interface PluginReadBuyerOrder { saleRef: string; status: string; capturedTotal: number; currencyCode: string; createdAt: string; paymentProvider: string | null; host: string | null; funnelId: string | null }
 export interface PluginReadBuyerIntent { saleRef: string; provider: string; amountMinor: number; currencyCode: string; createdAt: string; host: string | null; funnelId: string | null }
 
+// accessToken is valid for at least validForSeconds; null with `error` when PayPal refused the account.
+export interface PluginReadPaypalToken { accountId: string; name: string; mode: 'live' | 'sandbox'; accessToken: string | null; validForSeconds: number; error: string | null }
+
 export interface PluginReadPort {
   // An omitted or empty `kinds` means no kind filter.
   activityEvents(args: { after?: ReadCursor; limit: number; kinds?: string[] }): Promise<{ rows: PluginReadActivityEvent[]; next: ReadCursor | null }>;
@@ -469,7 +487,12 @@ export interface PluginReadPort {
   // lastRunAt: start of the latest account sync, failed ones included. syncing: a sync started in
   // the last 15 minutes has not finished.
   adSyncStatus(): Promise<{ oauthConnections: number; lastSyncAt: string | null; lastRunAt: string | null; syncing: boolean }>;
-  funnels(): Promise<Array<{ id: string; name: string; tags: string[]; steps: Array<{ pageId: string; stepSlug: string }> }>>;
+  // firstPageId is the first page in workflow order (landing before checkout), not steps[0].
+  // url is the funnel's own address (path without a leading slash); null means its first page's address is used.
+  // attributes maps tag key names to values; tags is the default key's values.
+  funnels(): Promise<Array<{ id: string; name: string; tags: string[]; attributes: Attributes; steps: Array<{ pageId: string; stepSlug: string }>; firstPageId: string | null; url: { host: string; path: string } | null }>>;
+  // In display order. Names can change, ids do not.
+  tagKeys(entity: TagEntity): Promise<TagKeyInfo[]>;
   catalogProducts(): Promise<Array<{ productId: string; title: string; variantIds: string[] }>>;
   // At most 5000 visitor ids (more throws) and 50000 rows; `truncated` is true when more matched.
   pageEngagement(args: { pageId: string; from: string; to: string; visitorIds?: string[] }): Promise<{ rows: Array<{ visitorId: string; maxScrollPct: number | null; viewportPct: number | null; activeMs: number | null }>; truncated: boolean }>;
@@ -478,12 +501,18 @@ export interface PluginReadPort {
   convertMinor(amountMinor: number, from: string, to: string, date: string): Promise<number | null>;
   // Funnels the user may see; { all: true } unless a plugin restricts it.
   visibleFunnels(userId: string): Promise<VisibleFunnels>;
+  // Short code set for the user under Settings > Users; null when unset.
+  userCode(userId: string): Promise<string | null>;
+  // Everyone with a membership, suspended ones included.
+  members(): Promise<Array<{ id: string; name: string | null; code: string | null }>>;
   // Newest first, at most 500, every status. Matches the lowercased email or attribution.visitorId; both null returns [].
   ordersByBuyer(args: { email: string | null; visitorId: string | null; since: string }): Promise<PluginReadBuyerOrder[]>;
   // PROCESSING or AUTHORIZED intents whose saleRef has no order yet, newest first, at most 100.
   pendingIntentsByBuyer(args: { email: string | null; visitorId: string | null; since: string }): Promise<PluginReadBuyerIntent[]>;
   paymentMethods(): Promise<Array<{ provider: string; displayName: string }>>;
   domains(): Promise<Array<{ id: string; host: string }>>;
+  // Access tokens of the active core PAYPAL accounts, from the checkout's token cache. Never the client secret.
+  paypalAccessTokens(): Promise<PluginReadPaypalToken[]>;
   reportingCurrency(): Promise<string>;
   siteTimezone(): Promise<string>;
 }
@@ -576,6 +605,9 @@ export interface StorefrontGuardInput {
   path: string;
   pageId: string;
   pageSlug: string;
+  // `entryOf`: funnels whose first page is this one, oldest first. `id`: the one this request
+  // certainly belongs to; null when the page starts none, or several and the URL does not say which.
+  funnel: { id: string | null; entryOf: string[] };
   // Visitor tracking id (anid), possibly just minted for this request.
   trackingId: string;
   // The operator looking at their own page (check=1, draft=true or a depth deep link).
@@ -615,6 +647,10 @@ export interface PluginAgentTool {
   inputSchema: ZodType;
   respectsFunnelVisibility?: boolean;
   writeAccess?: boolean;
+  // Also offers the tool to API keys: over MCP, and in GET /api/v1.1/tools under this address, which one of the
+  // plugin's routes must serve (`:id` for `[id]`). Without it only the admin assistant has the tool.
+  rest?: { method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; path: string };
+  // Throw an error named PluginToolError to show its message to the caller; any other error stays in the log.
   handler(input: any, ctx: { runtime: PluginRuntime; userId: string }): Promise<unknown>;
   preview?(input: any, ctx: { runtime: PluginRuntime; userId: string }): Promise<ActionPreview>;
 }
@@ -624,6 +660,17 @@ export interface PluginAgentGuide {
   title: string;
   summary: string;
   body: string;
+}
+
+// Objects of the plugin that take the tags defined under Settings > Tags. `type` is stored with every tag:
+// keep it once released. Ids are the plugin's own, unique within a tenant.
+export interface PluginTaggable {
+  type: PluginTagType;
+  label: string;
+  // Lower case, as in "still used on 3 conversions".
+  plural: string;
+  // Display names for the audit log and conflict messages; ids left out show as they are.
+  labels(runtime: PluginRuntime, ids: string[]): Promise<Map<string, string>>;
 }
 
 export interface AutonnelPlugin {
@@ -640,8 +687,9 @@ export interface AutonnelPlugin {
   checkoutGuard?: CheckoutGuard;
   orderFacts?: (runtime: PluginRuntime, order: { saleRef: string; paymentProvider: string | null }) => Promise<OrderFact[]>;
   settingsPanels?: PluginSettingsPanel[];
-  // Tools with writeAccess run only after the user confirms a card.
+  // In the assistant, tools with writeAccess run only after the user confirms a card.
   agentTools?: PluginAgentTool[];
+  taggables?: PluginTaggable[];
   // Read-only guides for the admin assistant, listed as guide:<plugin>/<key>.
   agentGuides?: PluginAgentGuide[];
   authProvider?: AuthProvider;

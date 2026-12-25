@@ -31,11 +31,15 @@ Usage:
   npx autonnel ads:mark-token-connections          Mark pixel/token ad connections as conversions-only so the insights sync skips them
   npx autonnel ads:backfill-breakdowns [--days 90] Backfill hourly and per-country ad spend history (max 400 days)
   npx autonnel ads:backfill-thumbnails [--connection <id>] Copy Meta ad thumbnails of the last 30 days into the site bucket (run once after deploying)
+  npx autonnel tags:migrate                          Copy the old flat funnel and order tags under the default tag key (safe to repeat)
   npx autonnel api-keys:assign-owner [--email a@b.c] Give API keys without an owner to the first Admin (or the given member)
   npx autonnel orders:backfill-payment-provider    Record the payment provider on existing orders from their payment intents (idempotent)
   npx autonnel payments:migrate-accounts           Turn the old payment config into payment accounts (no domain is bound)
   npx autonnel schema:compose [--plugins src/plugins.ts] [--out prisma/schema]
                                                      Merge plugin schemaExtension models into a multi-file schema
+  npx autonnel schema:sync                           Compose prisma/composed from autonnel.plugins.json (or remove it when no plugin has a schema)
+  pnpm autonnel install <item>                       Install a purchased plugin or template pack into this checkout
+  pnpm autonnel uninstall <item>                     Remove an installed plugin or template pack
   npx autonnel --help                                Show this message
   npx autonnel --version                             Print version
 
@@ -110,6 +114,11 @@ async function runCommand(command: string, rest: string[]): Promise<void> {
       await runPagesBackfillDomains(rest);
       return;
     }
+    case 'tags:migrate': {
+      const { runTagsMigrate } = await import('./tags-migrate.js');
+      await runTagsMigrate();
+      return;
+    }
     case 'api-keys:assign-owner': {
       const { runApiKeysAssignOwner } = await import('./api-keys-assign-owner.js');
       await runApiKeysAssignOwner(rest);
@@ -155,6 +164,11 @@ async function runCommand(command: string, rest: string[]): Promise<void> {
       await runSchemaCompose(rest);
       return;
     }
+    case 'schema:sync': {
+      const { runSchemaSync } = await import('./schema-sync.js');
+      await runSchemaSync(resolveConsumerRoot());
+      return;
+    }
     case 'authorize': {
       const { runAuthorize } = await import('./authorize.js');
       await runAuthorize(rest);
@@ -168,6 +182,11 @@ async function runCommand(command: string, rest: string[]): Promise<void> {
     case 'install': {
       const { runInstall } = await import('./install.js');
       await runInstall(rest);
+      return;
+    }
+    case 'uninstall': {
+      const { runUninstall } = await import('./uninstall.js');
+      await runUninstall(rest);
       return;
     }
     default:

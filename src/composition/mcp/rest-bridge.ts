@@ -12,6 +12,7 @@ import { CommerceNotConfiguredError } from "@/composition/make-commerce-gateway"
 import { UnsafeUrlError, ResponseTooLargeError } from "@/lib/utils/safe-url";
 import { StorageNotConfiguredError } from "@/lib/s3";
 import { createLogger } from "@/lib/logger";
+import { FunnelUrlError } from "@/lib/funnels/funnel-url-path";
 import { TagValidationError } from "@/lib/funnels/tags";
 import { McpConflictError, McpNotFoundError, McpPayloadTooLargeError, McpRequestError } from "./tool-errors";
 import { allToolDefinitions } from "./tools";
@@ -148,6 +149,7 @@ export function toolRoute(toolName: string, opts: { status?: number } = {}): API
         if (err instanceof PageLockedError) return json({ error: err.message, code: err.code }, 423);
         if (err instanceof PageDashboardError) return json({ error: err.message }, err.status);
         if (err instanceof FunnelNotFoundError) return json({ error: err.message }, 404);
+        if (err instanceof FunnelUrlError) return json({ error: err.message }, err.status);
         if (err instanceof TagValidationError) return json({ error: err.message }, 400);
         if (err instanceof DomainNotFoundError) return json({ error: err.message }, 404);
         if (err instanceof DomainConflictError) return json({ error: err.message }, 409);

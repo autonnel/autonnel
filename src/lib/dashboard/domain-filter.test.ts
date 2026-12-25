@@ -92,6 +92,15 @@ describe('funnelIdsForPages', () => {
     expect(funnelIdsForPages(funnels, [])).toEqual([]);
   });
 
+  it('also keeps funnels whose own URL is on the domain', () => {
+    const funnels = [
+      { id: 'f1', steps: [{ pageId: 'p1' }], urlDomainId: 'd2' },
+      { id: 'f2', steps: [{ pageId: 'p1' }], urlDomainId: null },
+    ];
+    expect(funnelIdsForPages(funnels, [], new Map(), ['d2'])).toEqual(['f1']);
+    expect(funnelIdsForPages(funnels, ['p1'], new Map(), ['d1'])).toEqual(['f1', 'f2']);
+  });
+
   it('decides by landing pages, not by shared error or thank-you pages', () => {
     const funnels = [
       { id: 'f1', steps: [{ pageId: 'ty' }, { pageId: 'err' }, { pageId: 'lp-a' }] },

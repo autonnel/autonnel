@@ -80,6 +80,32 @@ describe('PrismaPageDomainRepository', () => {
     expect(await repo.findSlugConflicts('home', [])).toEqual([]);
   });
 
+  it('findSlugConflicts also reports a funnel URL at that address', async () => {
+    const { db, repo } = makeDb();
+    db.funnel.findMany.mockResolvedValue([{ name: 'Sale', urlDomain: { host: 'a.com' } }]);
+    expect(await repo.findSlugConflicts('home', ['d1'], 'p1')).toEqual([{ host: 'a.com', funnelName: 'Sale' }]);
+    expect(db.funnel.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { urlPath: 'home', OR: [{ urlDomainId: { in: ['d1'] } }, { urlDomainId: null }] } }));
+  });
+
+  it('attach leaves out a page whose slug is a funnel URL on the domain', async () => {
+    const { db, repo } = makeDb();
+    db.page.findMany.mockResolvedValue([{ id: 'p1', slug: 'sale', name: 'Sale page' }]);
+    db.funnel.findMany.mockResolvedValue([{ name: 'Sale', urlPath: 'sale' }]);
+    expect(await repo.attach('d1', ['p1'])).toEqual({
+      attached: [], conflicts: [{ pageId: 'p1', slug: 'sale', pageName: '', funnelName: 'Sale' }],
+    });
+    expect(db.pageDomain.createMany).not.toHaveBeenCalled();
+  });
+
+  it('funnelUrlDomain counts only a complete URL', async () => {
+    const { db, repo } = makeDb();
+    const find = vi.fn().mockResolvedValue({ urlPath: 'x', urlDomain: { id: 'd1', host: 'a.com' } });
+    (db.funnel as never as { findFirst: unknown }).findFirst = find;
+    expect(await repo.funnelUrlDomain('f1')).toEqual({ id: 'd1', host: 'a.com' });
+    find.mockResolvedValue({ urlPath: null, urlDomain: { id: 'd1', host: 'a.com' } });
+    expect(await repo.funnelUrlDomain('f1')).toBeNull();
+  });
+
   it('attach creates free pages and reports conflicts without failing the batch', async () => {
     const { db, repo } = makeDb();
     db.page.findMany.mockResolvedValue([
@@ -194,7 +220,7 @@ describe('PrismaPageDomainRepository', () => {
     const res = await repo.funnelCoveragePages('up');
     expect(res).toEqual([
       {
-        funnelName: 'Main',
+        funnelName: 'Main', urlDomain: null,
         pages: [
           { id: 'co', name: 'Checkout', type: 'CHECKOUT', domains: [{ id: 'd1', host: 'a.com', isPrimary: true, attachedAt: at('1') }] },
           { id: 'up', name: 'Upsell', type: 'UPSELL', domains: [] },

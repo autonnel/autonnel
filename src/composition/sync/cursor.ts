@@ -1,4 +1,4 @@
-export type SyncStream = 'orders' | 'ad-spend' | 'ad-objects';
+export type SyncStream = 'orders' | 'ad-spend' | 'ad-objects' | 'tag-values';
 
 export class InvalidSyncCursorError extends Error {
   constructor() {
@@ -11,12 +11,15 @@ const VERSION = 1;
 const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const LEVELS = new Set(['campaign', 'adset', 'ad']);
+const TAG_KINDS = new Set(['campaign', 'funnel']);
+const isTime = (v: string) => ISO_TIME.test(v) && !Number.isNaN(Date.parse(v));
 
-// Key parts after the leading ordering timestamp; see each reader for the full tuple.
+// The parts of each reader's ordering tuple.
 const KEY_SHAPE: Record<SyncStream, Array<(v: string) => boolean>> = {
-  orders: [(v) => v.length > 0],
-  'ad-spend': [() => true, () => true, () => true, (v) => DAY.test(v)],
-  'ad-objects': [(v) => v.length > 0, () => true, (v) => LEVELS.has(v)],
+  orders: [isTime, (v) => v.length > 0],
+  'ad-spend': [isTime, () => true, () => true, () => true, (v) => DAY.test(v)],
+  'ad-objects': [isTime, (v) => v.length > 0, () => true, (v) => LEVELS.has(v)],
+  'tag-values': [(v) => TAG_KINDS.has(v), (v) => v.length > 0],
 };
 
 function toBase64Url(text: string): string {
@@ -45,9 +48,7 @@ export function decodeCursor(stream: SyncStream, raw: string): string[] {
   const { v, s, k } = (body ?? {}) as { v?: unknown; s?: unknown; k?: unknown };
   if (v !== VERSION || s !== stream || !Array.isArray(k)) throw new InvalidSyncCursorError();
   const shape = KEY_SHAPE[stream];
-  if (k.length !== shape.length + 1 || !k.every((part) => typeof part === 'string')) throw new InvalidSyncCursorError();
-  const [at, ...rest] = k as string[];
-  if (!ISO_TIME.test(at) || Number.isNaN(Date.parse(at))) throw new InvalidSyncCursorError();
-  if (!rest.every((part, i) => shape[i](part))) throw new InvalidSyncCursorError();
+  if (k.length !== shape.length || !k.every((part) => typeof part === 'string')) throw new InvalidSyncCursorError();
+  if (!(k as string[]).every((part, i) => shape[i](part))) throw new InvalidSyncCursorError();
   return k as string[];
 }

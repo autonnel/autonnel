@@ -17,6 +17,7 @@ export interface SyncOrder {
   paidAt: string | null;
   refunds: Array<{ amountMinor: number; at: string }>;
   attribution: SyncAttribution | null;
+  funnelId: string | null;
   country: string | null;
   lines: Array<{ sku: string; quantity: number }>;
   createdAt: string;
@@ -61,6 +62,11 @@ function country(address: unknown): string | null {
   return COUNTRY.test(upper) ? upper : null;
 }
 
+function funnelId(attribution: unknown): string | null {
+  const id = field(attribution, 'funnelId');
+  return typeof id === 'string' && id ? id : null;
+}
+
 export const isCod = (provider: string | null) => provider?.toUpperCase() === 'COD';
 
 async function loadRelated(rows: OrderRow[]) {
@@ -102,6 +108,7 @@ function toSyncOrder(row: OrderRow, related: Awaited<ReturnType<typeof loadRelat
       at: (related.refundAt.get(String(r.transactionId)) ?? row.updatedAt).toISOString(),
     })),
     attribution: adAttributionFromUrl(field(row.attribution, 'firstSeenUrl') as string | undefined),
+    funnelId: funnelId(row.attribution),
     country: country(row.address),
     lines: list(row.lines).map((l) => ({
       sku: related.sku.get(String(l.externalRef)) ?? String(l.externalRef ?? ''),

@@ -45,6 +45,7 @@ describe('OrderBulkTags', () => {
       new Response(JSON.stringify({ updated: ['o1'], skipped: [{ id: 'o2', reason: 'TOO_MANY_TAGS' }] }), { status: 200 }),
     );
     fireEvent.change(screen.getByLabelText('Tag'), { target: { value: 'x' } });
+    fireEvent.blur(screen.getByLabelText('Tag'));
     fireEvent.click(screen.getByRole('button', { name: 'Add tag' }));
     await waitFor(() => expect(screen.getByText('1 updated, 1 skipped (too many tags)')).toBeTruthy());
     expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ orderIds: ['o1', 'o2'], add: ['x'] });
@@ -56,8 +57,24 @@ describe('OrderBulkTags', () => {
     render(<OrderBulkTags suggestions={[]} onDone={reload} />);
     fetchMock.mockResolvedValue(new Response(JSON.stringify({ updated: ['o1'], skipped: [] }), { status: 200 }));
     fireEvent.change(screen.getByLabelText('Tag'), { target: { value: 'VIP' } });
+    fireEvent.blur(screen.getByLabelText('Tag'));
     fireEvent.click(screen.getByRole('button', { name: 'Remove tag' }));
     await waitFor(() => expect(screen.getByText('1 updated')).toBeTruthy());
     expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ orderIds: ['o1'], remove: ['VIP'] });
+  });
+
+  it('only takes a listed tag when the key is restricted', async () => {
+    checkbox('o1', true);
+    render(<OrderBulkTags restricted suggestions={['VIP', 'Wholesale']} onDone={reload} />);
+    const input = screen.getByLabelText('Tag');
+    fireEvent.change(input, { target: { value: 'other' } });
+    fireEvent.blur(input);
+    expect((screen.getByRole('button', { name: 'Add tag' }) as HTMLButtonElement).disabled).toBe(true);
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({ updated: ['o1'], skipped: [] }), { status: 200 }));
+    fireEvent.change(input, { target: { value: 'whole' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    fireEvent.click(screen.getByRole('button', { name: 'Add tag' }));
+    await waitFor(() => expect(screen.getByText('1 updated')).toBeTruthy());
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ orderIds: ['o1'], add: ['Wholesale'] });
   });
 });

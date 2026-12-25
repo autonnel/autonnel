@@ -24,6 +24,7 @@ export const REST_ROUTES: Record<string, RestRoute> = {
   get_funnel: { method: "GET", path: "/api/v1.1/funnels/:funnelId" },
   update_funnel: { method: "PUT", path: "/api/v1.1/funnels/:funnelId" },
   delete_funnel: { method: "DELETE", path: "/api/v1.1/funnels/:funnelId" },
+  list_tag_keys: { method: "GET", path: "/api/v1.1/tag-keys" },
   add_funnel_page: { method: "POST", path: "/api/v1.1/funnels/:funnelId/pages" },
   replace_funnel_page: { method: "PUT", path: "/api/v1.1/funnels/:funnelId/pages" },
   set_funnel_step_slug: { method: "PATCH", path: "/api/v1.1/funnels/:funnelId/pages" },
@@ -46,6 +47,7 @@ export const REST_ROUTES: Record<string, RestRoute> = {
   set_order_tags: { method: "PUT", path: "/api/v1.1/orders/:orderId/tags" },
   get_stats: { method: "GET", path: "/api/v1.1/analytics" },
   query_metric: { method: "GET", path: "/api/v1.1/analytics/metrics" },
+  diagnose_funnel: { method: "GET", path: "/api/v1.1/funnels/:funnelId/diagnosis" },
   get_ad_spend: { method: "GET", path: "/api/v1.1/ad-spend" },
   get_payment_health: { method: "GET", path: "/api/v1.1/payments/health" },
   list_dispatches: { method: "GET", path: "/api/v1.1/dispatches" },
@@ -58,4 +60,5 @@ export const REST_ROUTES: Record<string, RestRoute> = {
   sync_orders: { method: "GET", path: "/api/v1.1/sync/orders" },
   sync_ad_spend: { method: "GET", path: "/api/v1.1/sync/ad-spend" },
   sync_ad_objects: { method: "GET", path: "/api/v1.1/sync/ad-objects" },
+  sync_tag_values: { method: "GET", path: "/api/v1.1/sync/tag-values" },
 };

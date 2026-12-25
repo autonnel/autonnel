@@ -100,7 +100,7 @@ describe('readSyncOrders', () => {
         backendOrderNumber: '1015',
         status: 'PARTIALLY_REFUNDED',
         refunds: [{ transactionId: 'rf-1', amountMinor: 3000 }],
-        attribution: { firstSeenUrl: 'https://shop.test/lp?utm_source=facebook&campaign_id=c1&adset_id=as1&ad_id=ad1', visitorId: 'v1' },
+        attribution: { firstSeenUrl: 'https://shop.test/lp?utm_source=facebook&campaign_id=c1&adset_id=as1&ad_id=ad1', visitorId: 'v1', funnelId: 'f1' },
         address: { line1: 'x', city: 'y', countryCode: 'us', postalCode: '1' },
         updatedAt: t('2026-11-18T08:00:00.000Z'),
       }),
@@ -124,6 +124,7 @@ describe('readSyncOrders', () => {
         paidAt: '2026-11-15T10:00:05.000Z',
         refunds: [{ amountMinor: 3000, at: '2026-11-18T07:59:00.000Z' }],
         attribution: { campaignId: 'c1', adsetId: 'as1', adId: 'ad1', platform: 'meta' },
+        funnelId: 'f1',
         country: 'US',
         lines: [{ sku: 'SKU-A', quantity: 1 }],
         createdAt: '2026-11-15T10:00:00.000Z',
@@ -186,6 +187,7 @@ describe('readSyncOrders', () => {
     const [item] = (await readSyncOrders({ limit: 10, now: NOW })).items;
     expect(item.country).toBeNull();
     expect(item.attribution).toBeNull();
+    expect(item.funnelId).toBeNull();
     expect(item.backendOrderRef).toBeNull();
     expect(item.lines).toEqual([{ sku: 'gid://shopify/ProductVariant/v1', quantity: 1 }]);
   });

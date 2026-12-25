@@ -61,17 +61,20 @@ export function buildFunnelRedirect(input: {
   target: FunnelRedirectTarget;
   requestHost: string;
   search: string;
-  anid: string | null;
+  cookieAnid: string | null;
 }): FunnelRedirect {
   const href = nextStepHref({ requestHost: input.requestHost, ...input.target });
   if (!href) return { status: 404, message: 'Next page has no domain' };
 
   const params = new URLSearchParams(input.search);
+  const urlAnid = params.get('anid');
   params.delete('anid');
   params.delete('goid');
   params.set('funnelId', input.target.funnelId);
-  // The anid cookie is per host, so identity has to ride in the URL onto another domain.
-  if (!href.startsWith('/') && input.anid) params.set('anid', input.anid);
+  // The anid cookie is per host, so identity has to ride in the URL onto another domain,
+  // and onto the same one when the browser sent no cookie.
+  const anid = input.cookieAnid || urlAnid;
+  if (anid && (!href.startsWith('/') || !input.cookieAnid)) params.set('anid', anid);
 
   return { status: 302, location: `${href}${href.includes('?') ? '&' : '?'}${params.toString()}` };
 }

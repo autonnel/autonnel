@@ -201,12 +201,12 @@ describe('buildFunnelViewUrl', () => {
       funnelId: 'f1',
       pages: [page(), page({ pageType: 'CHECKOUT', order: 1, stepSlug: 'co', pageSlug: '/co' })],
     });
-    expect(url).toBe('https://shop.example.com/lp');
+    expect(url).toBe('https://shop.example.com/lp?funnelId=f1');
   });
 
   it('uses the landing page host even when another host is the tenant primary', () => {
     const url = buildFunnelViewUrl({ funnelId: 'f1', pages: [page({ hosts: ['b.com', 'a.com'] })] });
-    expect(url).toBe('https://b.com/lp');
+    expect(url).toBe('https://b.com/lp?funnelId=f1');
   });
 
   it('returns null when the landing page has no host (no /n or /storefront fallback)', () => {
@@ -232,7 +232,7 @@ describe('buildFunnelViewUrl', () => {
       funnelId: 'f1',
       pages: [page({ pageType: 'CHECKOUT', stepSlug: null, pageSlug: '/co', hosts: ['c.com'] })],
     });
-    expect(url).toBe('https://c.com/co');
+    expect(url).toBe('https://c.com/co?funnelId=f1');
   });
 
   it('returns null when no usable url can be built', () => {
@@ -245,7 +245,7 @@ describe('buildFunnelViewUrl', () => {
 
   it('uses http for localhost host', () => {
     const url = buildFunnelViewUrl({ funnelId: 'f1', pages: [page({ hosts: ['localhost:4321'] })] });
-    expect(url).toBe('http://localhost:4321/lp');
+    expect(url).toBe('http://localhost:4321/lp?funnelId=f1');
   });
 });
 
@@ -324,7 +324,7 @@ describe('funnel entry URL — regression: thankyou step at index 0', () => {
       hosts: ['shop.example.com'],
     }));
     const url = buildFunnelViewUrl({ funnelId: 'f1', pages });
-    expect(url).toBe('https://shop.example.com/checkout');
+    expect(url).toBe('https://shop.example.com/checkout?funnelId=f1');
   });
 
   it('prefers a landing page over checkout once one is added', () => {
@@ -342,7 +342,7 @@ describe('funnel entry URL — regression: thankyou step at index 0', () => {
       hosts: ['shop.example.com'],
     }));
     const url = buildFunnelViewUrl({ funnelId: 'f1', pages });
-    expect(url).toBe('https://shop.example.com/lp');
+    expect(url).toBe('https://shop.example.com/lp?funnelId=f1');
   });
 
   it('reports hasErrorPage=true once the page roles are resolved', () => {

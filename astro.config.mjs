@@ -6,7 +6,8 @@ import { config } from 'dotenv';
 config()
 import { fileURLToPath } from 'url';
 import path from 'path';
-import { builderExtVitePlugin } from './src/integration/builder-ext-virtual.ts';
+import autonnelPlugins from './src/integration/plugins-integration.ts';
+import { ossPluginsOptions } from './scripts/plugin-config.mjs';
 import { resolveCommitId } from './src/integration/git-commit.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -32,6 +33,7 @@ export default defineConfig({
   }),
   integrations: [
     react(),
+    autonnelPlugins(ossPluginsOptions(__dirname)),
   ],
   output: 'server',
   vite: {
@@ -45,7 +47,7 @@ export default defineConfig({
     preview: {
       allowedHosts: true,
     },
-    plugins: [tailwindcss(), builderExtVitePlugin([])],
+    plugins: [tailwindcss()],
     // Pre-bundle React in one upfront pass. Aliasing the template-pack source builders
     // (served via /@fs/ from outside the root) otherwise makes Vite re-optimize deps
     // mid-load, yielding two React optimize hashes -> "more than one copy of React" and

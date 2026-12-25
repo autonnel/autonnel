@@ -51,7 +51,12 @@ function AssignRow({
     <Tr>
       <Td>{item.platform}</Td>
       <Td>
+        <div className="font-medium">{item.campaignName ?? '-'}</div>
+        {item.adsetName && <div className="text-[11px] text-ds-muted">{item.adsetName}</div>}
+      </Td>
+      <Td>
         <div className="font-medium">{item.name}</div>
+        <div className="text-[11px] text-ds-faint font-mono">{item.externalAdId}</div>
         {item.destinationUrl && <div className="text-[11px] text-ds-faint truncate max-w-[260px]">{item.destinationUrl}</div>}
       </Td>
       <Td className="text-[12px] text-ds-muted">{item.normalizedPath ?? '-'}</Td>
@@ -92,6 +97,7 @@ export default function UnassignedCreativesTable({ items, funnelOptions }: Unass
         <Thead>
           <Tr>
             <Th>Platform</Th>
+            <Th>Campaign / Ad set</Th>
             <Th>Ad</Th>
             <Th>Path</Th>
             <Th align="right">Spend</Th>

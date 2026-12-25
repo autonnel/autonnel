@@ -1,0 +1,32 @@
+---
+import { getUserFeatures } from '@/lib/rbac';
+import { getFunnelTabsAppend } from '@/lib/plugins/registry';
+import { buildFunnelTabs } from './funnel-tabs';
+
+interface Props {
+  funnelId: string;
+  active: string;
+  userId: string;
+}
+
+const { funnelId, active: activeTab, userId } = Astro.props;
+const appended = getFunnelTabsAppend();
+const granted: ReadonlySet<string> = new Set<string>(appended.length > 0 ? await getUserFeatures(userId) : []);
+const tabs = buildFunnelTabs(funnelId, appended, granted);
+---
+
+<div class="-mt-2 mb-5 border-b border-ds-line">
+  <nav class="flex items-center gap-1 overflow-x-auto" aria-label="Funnel sections">
+    {tabs.map((t) => {
+      const active = t.id === activeTab;
+      const cls = active
+        ? 'inline-flex items-center px-3 py-2.5 text-[13px] font-medium text-ds-ink border-b-2 border-ds-ink no-underline'
+        : 'inline-flex items-center px-3 py-2.5 text-[13px] font-medium text-ds-muted hover:text-ds-ink border-b-2 border-transparent no-underline';
+      return (
+        <a href={t.href} class={cls}>
+          {t.label}
+        </a>
+      );
+    })}
+  </nav>
+</div>

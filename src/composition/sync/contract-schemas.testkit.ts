@@ -26,6 +26,7 @@ export const orderSchema = z.object({
       platform: z.string().optional(),
     })
     .nullable(),
+  funnelId: z.string().min(1).nullable(),
   country,
   lines: z.array(z.object({ sku: z.string(), quantity: z.number().int() })),
   createdAt: isoTime,
@@ -55,6 +56,13 @@ export const adObjectSchema = z.object({
   parentId: z.string().nullable(),
   name: z.string(),
   updatedAt: isoTime,
+}).strict();
+
+export const tagValueSchema = z.object({
+  kind: z.enum(['campaign', 'funnel']),
+  id: z.string().min(1),
+  value: z.string().min(1).nullable(),
+  conflict: z.boolean(),
 }).strict();
 
 export function pageSchema<T extends z.ZodType>(item: T) {

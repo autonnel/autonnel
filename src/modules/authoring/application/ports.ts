@@ -18,4 +18,6 @@ export interface DomainEventPort {
 
 export interface FunnelPageCoveragePort {
   coveragePages(pageIds: string[]): Promise<CoveragePage[]>;
+  /** Domain of the funnel's own URL, if it has one. */
+  funnelUrlDomain?(funnelId: string): Promise<{ id: string; host: string } | null>;
 }

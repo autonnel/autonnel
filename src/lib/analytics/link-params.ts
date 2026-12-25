@@ -2,12 +2,13 @@ declare global {
   interface Window {
     __AUTONNEL_LINK_PARAMS__?: Record<string, string>;
     __AUTONNEL_SIBLING_HOSTS__?: string[];
+    __AUTONNEL_VISITOR_ID__?: string;
   }
 }
 
-// Identity travels on the domain-scoped anid cookie and `_ad` is the operator-only
-// depth deep link, so neither may follow a visitor onto the next page. Everything
-// else -- ad click ids above all -- has to survive every hop, or the conversion
+// Identity travels on the domain-scoped anid cookie (funnel step links excepted, see
+// nextStepParams) and `_ad` is the operator-only depth deep link, so neither is copied
+// from the page URL onto the next page. Everything else -- ad click ids above all -- has to survive every hop, or the conversion
 // postback fires without the click id that paid for the visit.
 const BLOCKED_PARAMS = new Set(['anid', 'goid', '_ad']);
 
@@ -53,6 +54,18 @@ export function crossDomainParams(
   }
   if (host === baseHost || !crossDomain.siblingHosts.includes(host)) return {};
   return { anid: crossDomain.anid };
+}
+
+export function readVisitorId(): string {
+  return (typeof window !== 'undefined' && window.__AUTONNEL_VISITOR_ID__) || '';
+}
+
+// iOS in-app browsers can lose the anid cookie between two pages of one host. The
+// funnel step route keeps this param only when the request arrives without the cookie.
+function nextStepParams(target: URL, baseHref: string): Record<string, string> {
+  const anid = readVisitorId();
+  if (!anid || !target.pathname.startsWith('/n/')) return {};
+  return target.host === new URL(baseHref).host ? { anid } : {};
 }
 
 export function collectPropagatedParams(
@@ -101,7 +114,7 @@ export function applyParamsToHref(
   if (!FORWARDABLE_PROTOCOLS.has(target.protocol)) return null;
 
   let changed = false;
-  const all = { ...params, ...crossDomainParams(target, baseHref, crossDomain) };
+  const all = { ...params, ...crossDomainParams(target, baseHref, crossDomain), ...nextStepParams(target, baseHref) };
   for (const [key, value] of Object.entries(all)) {
     if (target.searchParams.has(key)) continue;
     target.searchParams.set(key, value);

@@ -15,6 +15,7 @@ import {
   type StorefrontScript,
 } from './storefront-data.loaders';
 import { findPublishedPageByHost, findPublishedPageById } from './find-page-by-host';
+import { findFunnelEntryByUrl, type FunnelEntry } from './funnel-url-lookup';
 import { nextStepHref } from './next-step-href';
 import { siblingHostsFor } from './sibling-hosts';
 import { findTenantDomain } from '@/lib/branding/domain-identity';
@@ -39,6 +40,8 @@ export interface StorefrontPageData {
   /** Next-step hosts other than the request host, for cross-domain anid propagation. */
   siblingHosts: string[];
   funnelId: string | null;
+  /** Set when the request opened the page through this funnel's own URL. */
+  urlFunnelId?: string;
   funnelPageType: string | null;
   stepIndex: number;
   paymentConfig: PaymentConfigPublic;
@@ -51,12 +54,42 @@ export interface StorefrontPageData {
   googleMapsApiKey: string;
 }
 
+export type StorefrontOpening =
+  | { kind: 'page'; pageData: StorefrontPageData }
+  | { kind: 'redirect'; url: string };
+
+// What a storefront path opens: a page at that address, or the first page of the funnel whose own URL it is.
+export async function openStorefrontPath(host: string, pageSlug: string, query: URLSearchParams): Promise<StorefrontOpening | null> {
+  const pageData = await loadStorefrontPage(host, findPublishedPageByHost(host, pageSlug), query.get('funnelId'));
+  if (pageData) return { kind: 'page', pageData };
+  const entry = await findFunnelEntryByUrl(host, pageSlug);
+  if (!entry) return null;
+  const opened = await openFunnelEntry(host, entry, query);
+  if (opened && (opened.kind === 'redirect' || opened.pageData.funnelId === entry.funnelId)) return opened;
+  // The cached entry can name a page that has since been replaced, deleted or unpublished.
+  const fresh = await findFunnelEntryByUrl(host, pageSlug, { fresh: true });
+  if (!fresh) return null;
+  const unchanged = fresh.funnelId === entry.funnelId && fresh.pageId === entry.pageId && !fresh.redirectTo;
+  return unchanged ? opened : openFunnelEntry(host, fresh, query);
+}
+
 export async function getStorefrontPageData(
   host: string,
   pageSlug: string,
   funnelIdFromQuery: string | null,
 ): Promise<StorefrontPageData | null> {
-  return loadStorefrontPage(host, findPublishedPageByHost(host, pageSlug), funnelIdFromQuery);
+  const opening = await openStorefrontPath(host, pageSlug, new URLSearchParams(funnelIdFromQuery ? { funnelId: funnelIdFromQuery } : {}));
+  return opening?.kind === 'page' ? opening.pageData : null;
+}
+
+async function openFunnelEntry(host: string, entry: FunnelEntry, query: URLSearchParams): Promise<StorefrontOpening | null> {
+  if (entry.redirectTo) {
+    const params = new URLSearchParams(query);
+    params.set('funnelId', entry.funnelId);
+    return { kind: 'redirect', url: `${entry.redirectTo}?${params}` };
+  }
+  const opened = await loadStorefrontPage(host, findPublishedPageById(entry.pageId), entry.funnelId);
+  return opened && { kind: 'page', pageData: { ...opened, urlFunnelId: entry.funnelId } };
 }
 
 // Published only and not domain-gated; the page renders on the current host.

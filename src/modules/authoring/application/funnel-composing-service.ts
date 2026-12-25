@@ -1,5 +1,5 @@
 import { FunnelStepError, type Funnel } from '../domain/funnel';
-import { findPostCheckoutCoverageViolation, postCheckoutCoverageMessage, type DomainRef } from '../domain/page-domains';
+import { checkoutEntryMessage, checkoutEntryOffDomain, findPostCheckoutCoverageViolation, postCheckoutCoverageMessage, type CoveragePage, type DomainRef } from '../domain/page-domains';
 import type { FunnelRepositoryPort, PageExistencePort, DomainEventPort, FunnelPageCoveragePort } from './ports';
 import { recordAudit } from '@/lib/audit/record';
 import { auditPagesBefore } from '@/lib/audit/snapshot';
@@ -18,6 +18,8 @@ interface Deps {
   events: DomainEventPort;
   coverage?: FunnelPageCoveragePort;
   publisher?: { publish(funnel: Funnel): Promise<unknown> };
+  /** Gives a new funnel its own address once its first page is in. Must not throw. */
+  defaultUrl?: { assign(funnelId: string, addedPageId: string): Promise<void> };
 }
 
 export class FunnelComposingService {
@@ -34,6 +36,7 @@ export class FunnelComposingService {
     await this.deps.events.publish(events);
     recordStepChange(funnel, 'funnel.step_added', `Added step "${input.stepSlug}" to funnel "${funnel.name}"`,
       { field: `steps.${input.stepSlug}`, before: null, after: input.pageId }, { pageIds: stepPages(funnel) });
+    await this.deps.defaultUrl?.assign(funnel.id, input.pageId);
   }
 
   async removeStep(input: { funnelId: string; pageId: string }): Promise<void> {
@@ -105,12 +108,25 @@ export class FunnelComposingService {
     const candidate = { id: '', name: input.page.name, type: input.page.type.toUpperCase(), domains: input.page.domains };
     const violation = findPostCheckoutCoverageViolation([...existing, candidate]);
     if (violation) throw new FunnelStepError(postCheckoutCoverageMessage(violation));
+    await this.assertUrlEntry(funnel, [...existing, candidate]);
   }
 
   private async assertPostCheckoutCoverage(funnel: Funnel): Promise<void> {
     if (!this.deps.coverage) return;
     const pageIds = [...new Set(funnel.steps.map((s) => s.pageId))];
-    const violation = findPostCheckoutCoverageViolation(await this.deps.coverage.coveragePages(pageIds));
+    const pages = await this.deps.coverage.coveragePages(pageIds);
+    const violation = findPostCheckoutCoverageViolation(pages);
     if (violation) throw new FunnelStepError(postCheckoutCoverageMessage(violation));
+    await this.assertUrlEntry(funnel, pages);
+  }
+
+  // Pages that are not a step yet (a page about to be created) come after the existing ones.
+  private async assertUrlEntry(funnel: Funnel, pages: CoveragePage[]): Promise<void> {
+    const domain = await this.deps.coverage?.funnelUrlDomain?.(funnel.id);
+    if (!domain) return;
+    const order = new Map(funnel.steps.map((s, i) => [s.pageId, i]));
+    const at = (p: CoveragePage) => order.get(p.id) ?? funnel.steps.length;
+    const entry = checkoutEntryOffDomain([...pages].sort((a, b) => at(a) - at(b)), domain.id);
+    if (entry) throw new FunnelStepError(checkoutEntryMessage(entry.name, domain.host));
   }
 }

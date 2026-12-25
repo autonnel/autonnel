@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync, existsSync, readFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, existsSync, readFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import JSZip from 'jszip';
@@ -112,7 +112,7 @@ describe('pack-install pure helpers', () => {
     expect(validateExtractedPack(tmp, '0.2.0').ok).toBe(true);
   });
 
-  it('rejects a pack whose package.json is missing the ./builder export', async () => {
+  it('validates a pack without the ./builder export as a plugin', async () => {
     const files = goodPackFiles();
     files['package.json'] = JSON.stringify({
       name: '@autonnel/template-broken',
@@ -122,8 +122,8 @@ describe('pack-install pure helpers', () => {
     const zip = await buildZip(files);
     unzipToDir(zip, tmp);
     const result = validateExtractedPack(tmp, '0.1.0');
-    expect(result.ok).toBe(false);
-    expect(result.errors.join(' ')).toContain('exports["./builder"]');
+    expect(result.ok).toBe(true);
+    expect(result.kind).toBe('plugin');
   });
 
   it('rejects a pack missing src/builder.ts', async () => {
@@ -166,6 +166,12 @@ describe('pack-install pure helpers', () => {
     expect(packageDirName('plugin-ads')).toBe('plugin-ads');
   });
 
+  it('packageDirName rejects names that resolve to the packages dir or its parent', () => {
+    for (const bad of ['', '.', '..', '@scope/..', '@scope/.', '@scope/', '.hidden']) {
+      expect(() => packageDirName(bad), bad).toThrow(/not a usable package directory name/);
+    }
+  });
+
   it('importIdentifier produces a camelCase default import name', () => {
     expect(importIdentifier('@autonnel/template-atelier')).toBe('templateAtelier');
     expect(importIdentifier('@autonnel/plugin-oauth2')).toBe('pluginOauth2');
@@ -183,12 +189,84 @@ describe('pack-install pure helpers', () => {
 
   it('renderIntegrationSnippet produces the exact astro.config lines', () => {
     const snippet = renderIntegrationSnippet([
-      { packageName: '@autonnel/template-atelier', importName: 'templateAtelier' },
+      { packageName: '@autonnel/template-atelier', factory: 'default' },
     ]);
     expect(snippet).toContain("import templateAtelier from '@autonnel/template-atelier';");
     expect(snippet).toContain('autonnel({');
     expect(snippet).toContain('plugins: [');
     expect(snippet).toContain('templateAtelier(),');
+  });
+
+  describe('validateExtractedPack by kind', () => {
+    function writePack(pkg: Record<string, unknown>, index: string, withBuilder = false): void {
+      mkdirSync(join(tmp, 'src'), { recursive: true });
+      writeFileSync(join(tmp, 'package.json'), JSON.stringify({ name: '@autonnel/plugin-cod', engines: { autonnel: '>=0.1.0' }, ...pkg }));
+      writeFileSync(join(tmp, 'src', 'index.ts'), index);
+      if (withBuilder) writeFileSync(join(tmp, 'src', 'builder.ts'), 'export const b = {};');
+    }
+
+    it('treats a pack with ./builder as a template using the default factory', () => {
+      writePack({ exports: { '.': './src/index.ts', './builder': './src/builder.ts' } }, 'export default function p() {}', true);
+      const r = validateExtractedPack(tmp, '1.0.0');
+      expect(r).toMatchObject({ ok: true, kind: 'template', factory: 'default' });
+    });
+
+    it('rejects a template whose src/index.ts has no default export', () => {
+      writePack({ exports: { '.': './src/index.ts', './builder': './src/builder.ts' } }, 'export function atelier() {}', true);
+      const r = validateExtractedPack(tmp, '1.0.0');
+      expect(r.ok).toBe(false);
+      expect(r.errors).toContain('src/index.ts has no default export (template packs are loaded through it)');
+    });
+
+    it('rejects a missing or invalid package name', () => {
+      for (const name of [undefined, '', '..', '../evil', '@scope/../x', 'Upper', '@a/b/c', 'a b']) {
+        writePack({ name, exports: { '.': './src/index.ts' } }, 'export default function p() {}');
+        const r = validateExtractedPack(tmp, '1.0.0');
+        expect(r.ok, String(name)).toBe(false);
+        expect(r.errors).toContain('package.json name is missing or not a valid npm package name');
+      }
+      writePack({ name: '@autonnel/plugin-cod.v2_x~y', exports: { '.': './src/index.ts' } }, 'export default function p() {}');
+      expect(validateExtractedPack(tmp, '1.0.0').ok).toBe(true);
+    });
+
+    it('treats a pack without ./builder as a plugin with the declared factory', () => {
+      writePack({ exports: { '.': './src/index.ts' }, autonnel: { factory: 'codPlugin' } }, 'export function codPlugin() { return {}; }');
+      const r = validateExtractedPack(tmp, '1.0.0');
+      expect(r).toMatchObject({ ok: true, kind: 'plugin', factory: 'codPlugin' });
+    });
+
+    it('accepts export const and export { } forms', () => {
+      writePack({ exports: { '.': './src/index.ts' }, autonnel: { factory: 'a' } }, 'const x = 1;\nexport { x as a, y };');
+      expect(validateExtractedPack(tmp, '1.0.0').ok).toBe(true);
+      writePack({ exports: { '.': './src/index.ts' }, autonnel: { factory: 'k' } }, 'export const k = () => ({});');
+      expect(validateExtractedPack(tmp, '1.0.0').ok).toBe(true);
+    });
+
+    it('rejects a factory that src/index.ts does not export', () => {
+      writePack({ exports: { '.': './src/index.ts' }, autonnel: { factory: 'nope' } }, 'export function codPlugin() {}');
+      const r = validateExtractedPack(tmp, '1.0.0');
+      expect(r.ok).toBe(false);
+      expect(r.errors).toContain('autonnel.factory "nope" is not exported by src/index.ts');
+    });
+
+    it('rejects a plugin with no factory and no default export', () => {
+      writePack({ exports: { '.': './src/index.ts' } }, 'export function codPlugin() {}');
+      const r = validateExtractedPack(tmp, '1.0.0');
+      expect(r.errors).toContain('package.json autonnel.factory is missing and src/index.ts has no default export');
+    });
+
+    it('rejects a factory that is not a valid identifier', () => {
+      writePack({ exports: { '.': './src/index.ts' }, autonnel: { factory: 'a-b; evil()' } }, 'export default 1');
+      const r = validateExtractedPack(tmp, '1.0.0');
+      expect(r.ok).toBe(false);
+      expect(r.errors).toContain('autonnel.factory "a-b; evil()" is not a valid identifier');
+    });
+  });
+
+  it('renderIntegrationSnippet uses a named import for a named factory', () => {
+    const snippet = renderIntegrationSnippet([{ packageName: '@autonnel/plugin-cod', factory: 'codPlugin' }]);
+    expect(snippet).toContain("import { codPlugin } from '@autonnel/plugin-cod';");
+    expect(snippet).toContain('codPlugin(),');
   });
 
   it('renderIntegrationSnippet returns empty for no imports', () => {

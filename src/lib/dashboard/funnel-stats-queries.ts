@@ -42,7 +42,8 @@ function visitorIdClause(visitorIds: string[] | null | undefined, params: unknow
 // alias, otherwise it resolves to the subquery's own row.
 export { CLICK_ID_PARAMS };
 
-const CLICK_ID_MATCH = `(ce."metadata"->'clickIds' <> '{}'::jsonb OR ce."url" ~ '${CLICK_ID_URL_PATTERN}')
+// Binds the events table as `ce`.
+export const CLICK_ID_MATCH = `(ce."metadata"->'clickIds' <> '{}'::jsonb OR ce."url" ~ '${CLICK_ID_URL_PATTERN}')
          AND ${notCrawlerAsnSql('ce."asn"')}`;
 
 export function clickIdVisitorClause(enabled: boolean | undefined, visitorColumn: string): string {

@@ -1,3 +1,6 @@
+import { FUNNEL_URL_SELECT, type FunnelUrlRow } from '@/lib/funnels/funnel-url';
+import { withFollowedDomains } from '@/lib/funnels/followed-url';
+import { funnelUrlsByPage } from '@/lib/funnels/funnel-url-pages';
 import { createHash } from 'node:crypto';
 import { disposeRequestDb, getBasePrisma, getRequestDb, runWithRequestDb } from '@/lib/db';
 import { createLogger } from '@/lib/logger';
@@ -106,8 +109,8 @@ async function loadPageRefs(tenantId: string, pageIds: string[], preferredHost?:
   if (pageIds.length === 0) return [];
   const [urls, funnels] = await Promise.all([
     runWithTenant(tenantId, () => loadPageEntryUrls(pageIds, preferredHost)),
-    (getBasePrisma() as any).funnel.findMany({ where: { tenantId }, select: { id: true, steps: true } }) as Promise<
-      Array<{ id: string; steps: unknown }>
+    (getBasePrisma() as any).funnel.findMany({ where: { tenantId }, select: { id: true, steps: true, ...FUNNEL_URL_SELECT } }) as Promise<
+      Array<{ id: string; steps: unknown } & FunnelUrlRow>
     >,
   ]);
   const funnelsByPage = new Map<string, string[]>();
@@ -116,7 +119,11 @@ async function loadPageRefs(tenantId: string, pageIds: string[], preferredHost?:
       funnelsByPage.set(pageId, [...(funnelsByPage.get(pageId) ?? []), funnel.id]);
     }
   }
-  return pageIds.map((pageId) => ({ pageId, url: urls.get(pageId) ?? null, funnelIds: funnelsByPage.get(pageId) ?? [] }));
+  const funnelUrls = await funnelUrlsByPage(
+    await withFollowedDomains(getBasePrisma(), funnels.filter((f) => pageIds.some((id) => !urls.has(id) && funnelsByPage.get(id)?.includes(f.id)))),
+    (ids) => (getBasePrisma() as any).page.findMany({ where: { tenantId, id: { in: ids } }, select: { id: true, type: true } }),
+  );
+  return pageIds.map((pageId) => ({ pageId, url: urls.get(pageId) ?? funnelUrls.get(pageId)?.[0].href ?? null, funnelIds: funnelsByPage.get(pageId) ?? [] }));
 }
 
 // For changes that remove or detach pages: call before the change and pass the result as

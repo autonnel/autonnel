@@ -1,5 +1,6 @@
 ---
 import CopyAdLinkMenu from '@/components/funnel/copy-ad-link-menu';
+import FunnelTabs from '@/components/funnel/FunnelTabs.astro';
 import DashboardLayout from '@/layouts/DashboardLayout.astro';
 import { checkAuth } from '@/lib/auth/middleware';
 import { userHasFeature, FEATURES } from '@/lib/rbac';
@@ -72,16 +73,6 @@ const adVm = await loadAdReconciliation({
 // group and must still filter it out here.
 const adGroupsWithData = adVm?.currencyGroups.filter((g) => g.rows.length > 0) ?? [];
 
-const tabs = [
-  { id: 'overview', label: 'Overview', href: `/funnel/${funnelId}` },
-  { id: 'pages', label: 'Pages', href: `/funnel/${funnelId}/pages` },
-  { id: 'analytics', label: 'Analytics', href: `/funnel/${funnelId}/analytics` },
-  { id: 'marketing', label: 'Marketing', href: `/funnel/${funnelId}/marketing` },
-  { id: 'experiment', label: 'Experiment', href: `/funnel/${funnelId}/experiment` },
-  { id: 'custom-code', label: 'Custom Code', href: `/funnel/${funnelId}/custom-code` },
-  { id: 'settings', label: 'Settings', href: `/funnel/${funnelId}/settings` },
-];
-const activeTab = 'analytics';
 ---
 
 <DashboardLayout
@@ -121,21 +112,7 @@ const activeTab = 'analytics';
     />
   </div>
 
-  <div class="-mt-2 mb-5 border-b border-ds-line">
-    <nav class="flex items-center gap-1 overflow-x-auto" aria-label="Funnel sections">
-      {tabs.map((t) => {
-        const active = t.id === activeTab;
-        const cls = active
-          ? 'inline-flex items-center px-3 py-2.5 text-[13px] font-medium text-ds-ink border-b-2 border-ds-ink no-underline'
-          : 'inline-flex items-center px-3 py-2.5 text-[13px] font-medium text-ds-muted hover:text-ds-ink border-b-2 border-transparent no-underline';
-        return (
-          <a href={t.href} class={cls}>
-            {t.label}
-          </a>
-        );
-      })}
-    </nav>
-  </div>
+  <FunnelTabs funnelId={funnelId!} active="analytics" userId={auth.user.id} />
 
   <FunnelAnalyticsTab
     client:load

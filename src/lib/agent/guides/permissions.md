@@ -13,7 +13,7 @@ Roles hold feature keys (Settings → Roles & Permissions, `/settings/permission
 | `pages` | `list_pages`, `get_page`, `update_page`, templates, `list_products`, `upload_media`, `list_live_pages`, `list_live_links`, `get_page_links`, `probe_url`, `render_page` |
 | `pages.create` / `pages.delete` | `create_page` (also needs `pages`) / `delete_template` |
 | `orders` | `list_orders`, `deliver_order`, `set_order_tags`, `get_payment_health`, `sync_orders` |
-| `analytics` | `query_metric`, `get_stats`, `list_not_found_hits`, `sync_ad_spend`, `sync_ad_objects` |
+| `analytics` | `query_metric`, `diagnose_funnel`, `get_stats`, `list_not_found_hits`, `sync_ad_spend`, `sync_ad_objects`, `sync_tag_values` |
 | `marketing` | `get_ad_spend`, `get_postback_health` |
 | `settings.domains` | domain and domain file tools |
 | `settings.payment` | `set_domain_payment_account` |
@@ -26,7 +26,7 @@ Plugin tools declare their own features. Operators can add general instructions 
 
 A deployment (through a plugin or the hosting platform) can limit a person to some funnels. For such a person:
 
-- Only tools that respect funnel visibility are offered: `query_metric`, `get_postback_health`, `list_live_pages`, `list_live_links`, `get_page_links` and `list_audit_log`, plus memory and watch tools. Other tools, such as `list_funnels` or `list_orders`, are not available even with the feature.
+- Only tools that respect funnel visibility are offered: `query_metric`, `diagnose_funnel`, `get_postback_health`, `list_live_pages`, `list_live_links`, `get_page_links` and `list_audit_log`, plus memory and watch tools. Other tools, such as `list_funnels` or `list_orders`, are not available even with the feature.
 - Those tools return only that person's funnels; an unknown or hidden funnel id gets the same "not found or not visible" answer. Do not infer anything about hidden funnels.
 - Notes scoped to a funnel or page they cannot see are invisible to them, and watches read data with their owner's visibility.
 

@@ -23,6 +23,7 @@ vi.mock('./storefront-data.loaders', () => ({
   extractScriptsFromHtml: () => ({ htmlWithoutScripts: '', scripts: [] }),
   extractProductCurrencyFromPuckData: () => null,
 }));
+vi.mock('./funnel-url-lookup', () => ({ findFunnelEntryByUrl: vi.fn(async () => null) }));
 vi.mock('./find-page-by-host', () => ({
   findPublishedPageByHost: vi.fn(async () => page),
   findPublishedPageById: vi.fn(async () => page),
@@ -33,8 +34,10 @@ vi.mock('@/lib/branding/domain-identity', () => ({
 vi.mock('@/lib/config/keys', () => ({ getGoogleMapsApiKey: async () => '' }));
 vi.mock('@/components/builder/migrate-keys', () => ({ migratePuckData: (d: unknown) => d }));
 
-import { getStorefrontPageData } from './load-storefront-page';
-import { getPaymentConfig } from './storefront-data.loaders';
+import { getStorefrontPageData, openStorefrontPath } from './load-storefront-page';
+import { getFunnelContext, getPaymentConfig } from './storefront-data.loaders';
+import { findPublishedPageByHost, findPublishedPageById } from './find-page-by-host';
+import { findFunnelEntryByUrl } from './funnel-url-lookup';
 
 beforeEach(() => {
   ctx.nextSlug = 'checkout';
@@ -87,5 +90,54 @@ describe('loadStorefrontPage payment config', () => {
     await getStorefrontPageData('b.com', 'lp', null);
     await getStorefrontPageData('unbound.com', 'lp', null);
     expect(vi.mocked(getPaymentConfig).mock.calls.map((c) => c[1])).toEqual(['dom-a', 'dom-b', null]);
+  });
+});
+
+describe('funnel URL', () => {
+  it('opens the first page of the funnel when no page has the address, ignoring the query funnel', async () => {
+    vi.mocked(findPublishedPageByHost).mockResolvedValueOnce(null);
+    vi.mocked(findFunnelEntryByUrl).mockResolvedValueOnce({ funnelId: 'f2', pageId: 'lp' });
+    vi.mocked(getFunnelContext).mockResolvedValueOnce({ ...ctx, funnelId: 'f2' } as never);
+    const data = await getStorefrontPageData('a.com', 'sale', 'f1');
+    expect(data).toMatchObject({ page: { id: 'lp' }, urlFunnelId: 'f2' });
+    expect(findPublishedPageById).toHaveBeenLastCalledWith('lp');
+    expect(getFunnelContext).toHaveBeenLastCalledWith('lp', 'f2');
+  });
+
+  it('looks the funnel up again when the cached page is no longer one of its steps', async () => {
+    vi.mocked(findPublishedPageByHost).mockResolvedValueOnce(null);
+    vi.mocked(findFunnelEntryByUrl).mockResolvedValueOnce({ funnelId: 'f2', pageId: 'old' }).mockResolvedValueOnce({ funnelId: 'f2', pageId: 'new' });
+    vi.mocked(getFunnelContext).mockResolvedValueOnce({ ...ctx, funnelId: null } as never).mockResolvedValueOnce({ ...ctx, funnelId: 'f2' } as never);
+    const data = await getStorefrontPageData('a.com', 'sale', null);
+    expect(findFunnelEntryByUrl).toHaveBeenLastCalledWith('a.com', 'sale', { fresh: true });
+    expect(findPublishedPageById).toHaveBeenLastCalledWith('new');
+    expect(data).toMatchObject({ funnelId: 'f2', urlFunnelId: 'f2' });
+  });
+
+  it('redirects to the checkout that replaced a deleted landing page', async () => {
+    vi.mocked(findPublishedPageByHost).mockResolvedValueOnce(null);
+    vi.mocked(findPublishedPageById).mockResolvedValueOnce(null);
+    vi.mocked(findFunnelEntryByUrl)
+      .mockResolvedValueOnce({ funnelId: 'f2', pageId: 'gone' })
+      .mockResolvedValueOnce({ funnelId: 'f2', pageId: 'co', redirectTo: 'https://b.com/co' });
+    const url = new URL('https://a.com/sale?fbclid=x&funnelId=f1&utm_source=fb');
+    expect(await openStorefrontPath('a.com', 'sale', url.searchParams)).toEqual({
+      kind: 'redirect',
+      url: 'https://b.com/co?fbclid=x&funnelId=f2&utm_source=fb',
+    });
+  });
+
+  it('is not consulted when a page has the address', async () => {
+    vi.mocked(findFunnelEntryByUrl).mockClear();
+    const data = await getStorefrontPageData('a.com', 'lp', null);
+    expect(findFunnelEntryByUrl).not.toHaveBeenCalled();
+    expect(data!.urlFunnelId).toBeUndefined();
+  });
+
+  it('is not found when the first page is not published', async () => {
+    vi.mocked(findPublishedPageByHost).mockResolvedValueOnce(null);
+    vi.mocked(findPublishedPageById).mockResolvedValueOnce(null);
+    vi.mocked(findFunnelEntryByUrl).mockResolvedValueOnce({ funnelId: 'f2', pageId: 'lp' });
+    expect(await getStorefrontPageData('a.com', 'sale', null)).toBeNull();
   });
 });

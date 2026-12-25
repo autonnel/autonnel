@@ -384,6 +384,7 @@ export default function FunnelExperiment({
             <Button
               variant="default"
               leftIcon={<Copy className="w-3.5 h-3.5" />}
+              title="The copy gets its own pages and starts without a funnel URL"
               disabled={duplicating}
               onClick={handleDuplicateAsArm}
             >

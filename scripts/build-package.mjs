@@ -11,6 +11,8 @@ const repoRoot = resolve(here, '..');
 const REQUIRED = [
   'dist/integration/index.js',
   'dist/integration/index.d.ts',
+  'dist/integration/plugins-integration.js',
+  'dist/integration/plugins-integration.d.ts',
   'dist/cli/index.js',
   'dist/lib/hooks/index.js',
   'dist/lib/tenant/index.js',

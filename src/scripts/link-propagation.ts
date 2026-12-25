@@ -4,6 +4,7 @@ import {
   crossDomainParams,
   readCrossDomainContext,
   readExtraLinkParams,
+  readVisitorId,
   type CrossDomainContext,
   LINK_DATA_ATTRS,
   LINK_DATA_ATTR_SELECTOR,
@@ -131,7 +132,7 @@ export function startLinkParamPropagation(): () => void {
 
   params = collectPropagatedParams(window.location.search, readExtraLinkParams());
   crossDomain = readCrossDomainContext();
-  if (Object.keys(params).length === 0 && !crossDomain) return stop;
+  if (Object.keys(params).length === 0 && !crossDomain && !readVisitorId()) return stop;
 
   decorateNode(document.documentElement);
   const disconnect = observeMutations();

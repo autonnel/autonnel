@@ -25,6 +25,9 @@ export interface Props {
   bodyEndScriptsHtml?: string;
   funnelId?: string | null;
   funnelPageType?: string | null;
+  // Funnel and step behaviour events are recorded under; differs from the page's own after a page swap.
+  visitFunnelId?: string | null;
+  visitStepType?: string | null;
   stepIndex?: number;
   funnelCtaUrl?: string | null;
   ssrUrlParams?: Record<string, string>;
@@ -56,6 +59,8 @@ const {
   bodyEndScriptsHtml = '',
   funnelId = null,
   funnelPageType = null,
+  visitFunnelId = funnelId,
+  visitStepType = funnelPageType,
   stepIndex = 0,
   funnelCtaUrl = null,
   ssrUrlParams = {},
@@ -118,6 +123,8 @@ const noindex = await isNoindexHost(requestHost(Astro.request));
     pageType: pageType ?? null,
     funnelId,
     funnelPageType,
+    visitFunnelId,
+    visitStepType,
     stepIndex,
     ctaWithParams,
     serverGeneratedAnid,
@@ -130,6 +137,8 @@ const noindex = await isNoindexHost(requestHost(Astro.request));
     window.__AUTONNEL_FUNNEL_ID__ = funnelId || null;
     window.__AUTONNEL_FUNNEL_PAGE_TYPE__ = funnelPageType || null;
     window.__AUTONNEL_STEP_INDEX__ = stepIndex || 0;
+    window.__AUTONNEL_VISIT_FUNNEL_ID__ = visitFunnelId || null;
+    window.__AUTONNEL_VISIT_STEP_TYPE__ = visitStepType || null;
     window.__AUTONNEL_PRODUCTS__ = [];
     if (pageType) window.__AUTONNEL_PAGE_TYPE__ = pageType;
     window.__FUNNEL_CTA_URL__ = ctaWithParams || null;

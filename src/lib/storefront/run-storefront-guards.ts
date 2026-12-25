@@ -3,6 +3,7 @@ import { makePluginRuntime } from '@/composition/plugin-runtime';
 import { createLogger } from '@/lib/logger';
 import { requestHost } from '@/lib/branding/domain-identity';
 import type { ProbeSide } from '@/lib/agent/probe/signature';
+import { loadEntryFunnelIds, resolveRequestFunnel } from './entry-funnels';
 import { getStorefrontPageDataById, type StorefrontPageData } from './storefront-data.service';
 
 const logger = createLogger('StorefrontGuard');
@@ -26,11 +27,15 @@ export interface RunStorefrontGuardsInput {
 
 export type StorefrontGuardOutcome =
   | { kind: 'pass' }
-  | { kind: 'page'; pageData: StorefrontPageData }
+  // `visitFunnelId`: the funnel the request came in through. Showing another page does not change it.
+  | { kind: 'page'; pageData: StorefrontPageData; visitFunnelId: string | null }
   | { kind: 'response'; response: Response };
 
 export async function runStorefrontGuards(input: RunStorefrontGuardsInput): Promise<StorefrontGuardOutcome> {
-  for (const { pluginName, handle } of getStorefrontGuards()) {
+  const guards = getStorefrontGuards();
+  if (guards.length === 0) return { kind: 'pass' };
+  const funnel = await requestFunnel(input);
+  for (const { pluginName, handle } of guards) {
     let result;
     try {
       result = await handle(
@@ -41,6 +46,7 @@ export async function runStorefrontGuards(input: RunStorefrontGuardsInput): Prom
           path: `/${input.pageSlug.replace(/^\/+/, '')}`,
           pageId: input.pageData.page.id,
           pageSlug: input.pageSlug,
+          funnel,
           trackingId: input.trackingId,
           isPreview: input.isPreview,
           probe: input.probe ?? null,
@@ -74,7 +80,7 @@ export async function runStorefrontGuards(input: RunStorefrontGuardsInput): Prom
     }
 
     const target = await resolvePublishedPage(result.pageId, input);
-    if (target) return { kind: 'page', pageData: target };
+    if (target) return { kind: 'page', pageData: target, visitFunnelId: funnel.id ?? input.pageData.funnelId ?? null };
     logger.warn('storefront guard target page is missing or unpublished, letting the request through', {
       plugin: pluginName,
       pageId: result.pageId,
@@ -83,7 +89,26 @@ export async function runStorefrontGuards(input: RunStorefrontGuardsInput): Prom
   return { kind: 'pass' };
 }
 
+async function requestFunnel(input: RunStorefrontGuardsInput): Promise<{ id: string | null; entryOf: string[] }> {
+  const { urlFunnelId } = input.pageData;
+  try {
+    const entryOf = await loadEntryFunnelIds(input.pageData.page.id);
+    if (urlFunnelId) return { id: urlFunnelId, entryOf: entryOf.includes(urlFunnelId) ? entryOf : [...entryOf, urlFunnelId] };
+    return { id: resolveRequestFunnel(entryOf, input.funnelIdFromQuery), entryOf };
+  } catch (error) {
+    logger.error('entry funnel lookup failed', { pageId: input.pageData.page.id, error });
+    return urlFunnelId ? { id: urlFunnelId, entryOf: [urlFunnelId] } : { id: null, entryOf: [] };
+  }
+}
+
 async function resolvePublishedPage(pageId: string, input: RunStorefrontGuardsInput): Promise<StorefrontPageData | null> {
   if (pageId === input.pageData.page.id) return null;
-  return getStorefrontPageDataById(requestHost(input.request), pageId, input.funnelIdFromQuery);
+  const host = requestHost(input.request);
+  const { urlFunnelId } = input.pageData;
+  if (urlFunnelId) {
+    const target = await getStorefrontPageDataById(host, pageId, urlFunnelId);
+    if (!target) return null;
+    if (target.funnelId === urlFunnelId) return { ...target, urlFunnelId };
+  }
+  return getStorefrontPageDataById(host, pageId, input.funnelIdFromQuery);
 }

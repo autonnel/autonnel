@@ -28,7 +28,7 @@ Order emails (receipt, shipped, delivered, refunded) are sent per brand: from th
 ## Tools for order questions
 
 - `list_orders`: search by status, order number or email, created date range, domain (the storefront host of the checkout) and tags. Amounts are converted from minor units assuming two decimals. It has no funnel filter; for per-funnel counts and revenue use `query_metric`.
-- `set_order_tags`: replaces an order's tags (send the full list). At most 20 tags, 32 characters each, no commas; a tag that matches an existing one ignoring case reuses its spelling. Tags are manual labels; nothing tags orders automatically.
+- `set_order_tags`: replaces an order's tags under the default key (send the full list); values under other keys are kept and are edited on the order page. At most 20 tags, 32 characters each, no commas; a tag that matches an existing one ignoring case reuses its spelling. Tags are manual labels; nothing tags orders automatically.
 - `get_payment_health`: payment intents per provider, including failed and stuck ones, for "are payments failing".
 - `sync_orders`: an incremental export for external systems (it reports shipped and delivered orders as PAID); do not use it to answer questions.
 - `get_postback_health`: whether purchase conversions reached the ad platforms.

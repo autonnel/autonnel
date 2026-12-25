@@ -1,0 +1,31 @@
+---
+import CopyAdLinkMenu from '@/components/funnel/copy-ad-link-menu';
+import { loadFunnelViewUrl } from '@/lib/dashboard/funnels-data';
+
+interface Props {
+  funnelId: string;
+}
+
+const viewUrl = await loadFunnelViewUrl(Astro.props.funnelId);
+---
+
+{viewUrl ? (
+  <div class="flex items-center gap-2">
+    <CopyAdLinkMenu client:load url={viewUrl} />
+    <a
+      href={viewUrl}
+      target="_blank"
+      rel="noopener noreferrer"
+      class="inline-flex items-center justify-center font-medium rounded-[7px] h-8 px-3 text-[13px] gap-2 bg-ds-card border border-ds-line text-ds-ink hover:bg-[#F9FAFB] no-underline"
+    >
+      View
+    </a>
+  </div>
+) : (
+  <a
+    href="/pages?tab=domains"
+    class="inline-flex items-center justify-center rounded-[7px] h-8 px-3 text-[13px] text-ds-faint hover:text-ds-ink no-underline"
+  >
+    Bind a domain
+  </a>
+)}

@@ -1,13 +1,16 @@
 import * as React from 'react';
 import { apiCall, ApiCallError } from '@/lib/api/client';
 import { Input, Textarea } from '@/components/primitives';
+import AttributesEditor from '@/components/tags/AttributesEditor';
+import type { Attributes, TagKeyInfo, TagOptionGroup } from '@/lib/tags/filter';
 
 interface FormState {
   name: string;
   description: string;
+  attributes: Attributes;
 }
 
-const INITIAL: FormState = { name: '', description: '' };
+const INITIAL: FormState = { name: '', description: '', attributes: {} };
 
 function readNewParam(): boolean {
   if (typeof window === 'undefined') return false;
@@ -28,6 +31,14 @@ export default function NewFunnelModal() {
   const [form, setForm] = React.useState<FormState>(INITIAL);
   const [submitting, setSubmitting] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
+  const [tagging, setTagging] = React.useState<{ keys: TagKeyInfo[]; groups: TagOptionGroup[] }>({ keys: [], groups: [] });
+
+  React.useEffect(() => {
+    if (!open) return;
+    apiCall('GET /api/funnel/tags', null)
+      .then((res) => setTagging({ keys: res.keys.filter((k) => k.requiredOn.includes('funnel')), groups: res.groups }))
+      .catch(() => {});
+  }, [open]);
 
   const openModal = React.useCallback(() => {
     setOpen(true);
@@ -79,12 +90,18 @@ export default function NewFunnelModal() {
       setError('Name is required');
       return;
     }
+    const missing = tagging.keys.find((k) => !form.attributes[k.name]?.length);
+    if (missing) {
+      setError(`${missing.name} is required`);
+      return;
+    }
     setSubmitting(true);
     setError(null);
     try {
       const funnel = await apiCall('POST /api/funnel', {
         name: form.name.trim(),
         description: form.description.trim() || undefined,
+        ...(tagging.keys.length > 0 ? { attributes: form.attributes } : {}),
       });
       clearNewParam();
       if (funnel?.id) {
@@ -157,6 +174,16 @@ export default function NewFunnelModal() {
               className="resize-none"
             />
           </label>
+
+          {tagging.keys.length > 0 && (
+            <AttributesEditor
+              entity="funnel"
+              keys={tagging.keys}
+              groups={tagging.groups}
+              value={form.attributes}
+              onChange={(attributes) => setForm((f) => ({ ...f, attributes }))}
+            />
+          )}
 
           {error && (
             <div className="text-[12.5px] text-[#B91C1C] bg-[rgba(220,38,38,0.06)] border border-[rgba(220,38,38,0.2)] rounded-[6px] px-3 py-2">

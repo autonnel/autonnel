@@ -1,5 +1,7 @@
+import type { Attributes } from '@/lib/tags/filter';
 
 import { DB_TO_FUNNEL_PAGE_TYPE } from '@/components/funnel/types';
+import { funnelUrlHref } from '@/lib/funnels/funnel-url';
 import { shortVisitorId, visitorColor, formatDwell } from './activity-visitor';
 
 export interface FunnelStepJson {
@@ -45,7 +47,7 @@ export interface FunnelListRow {
   status: 'ok' | 'warn' | 'bad';
   publicUrl?: string | null;
   hasEntryPage?: boolean;
-  tags?: string[];
+  attributes?: Attributes;
   landingHosts?: string[];
   checkoutHosts?: string[];
 }
@@ -167,7 +169,7 @@ export function funnelHasEntryPage(pages: Array<{ pageType: string; pageSlug: st
   return pages.some((p) => (p.pageType === 'LANDING' || p.pageType === 'CHECKOUT') && !!p.pageSlug);
 }
 
-// The landing page decides; checkout is used only when the funnel has no landing page.
+// The funnel's own URL wins once it has a page to open. Otherwise the landing page decides; checkout is used only when the funnel has no landing page.
 export function buildFunnelViewUrl(input: {
   funnelId: string;
   pages: Array<{
@@ -178,6 +180,7 @@ export function buildFunnelViewUrl(input: {
     pageSlug: string | null;
     hosts: string[];
   }>;
+  url?: { domain: string; path: string } | null;
 }): string | null {
   const sorted = [...input.pages].sort((a, b) => {
     if (a.order !== b.order) return a.order - b.order;
@@ -189,13 +192,13 @@ export function buildFunnelViewUrl(input: {
     if (!host || !p.pageSlug) return null;
     const slug = p.pageSlug.startsWith('/') ? p.pageSlug : `/${p.pageSlug}`;
     const protocol = host.includes('localhost') ? 'http' : 'https';
-    return `${protocol}://${host}${slug}`;
+    // Several funnels can share this page: the id keeps the visit with this one.
+    return `${protocol}://${host}${slug}?funnelId=${encodeURIComponent(input.funnelId)}`;
   };
 
-  const landing = sorted.find((p) => p.pageType === 'LANDING');
-  if (landing) return pickUrl(landing);
-  const checkout = sorted.find((p) => p.pageType === 'CHECKOUT');
-  return checkout ? pickUrl(checkout) : null;
+  const entry = sorted.find((p) => p.pageType === 'LANDING') ?? sorted.find((p) => p.pageType === 'CHECKOUT');
+  if (!entry) return null;
+  return input.url ? funnelUrlHref(input.url) : pickUrl(entry);
 }
 
 export function toPublicFunnelUrl(viewUrl: string | null, primaryHost: string | null): string | null {

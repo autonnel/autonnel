@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { TagValidationError } from '@/lib/funnels/tags';
 
-const svc = vi.hoisted(() => ({ list: vi.fn(), set: vi.fn(), bulk: vi.fn() }));
+const svc = vi.hoisted(() => ({ list: vi.fn(), keys: vi.fn(async () => []), groups: vi.fn(async () => []), set: vi.fn(), setAttributes: vi.fn(), bulk: vi.fn() }));
 
 vi.mock('@/composition/make-order-fulfillment', () => ({ makeOrderFulfillment: () => ({ orderTags: svc }) }));
 vi.mock('@/composition/order-fulfillment-deps', () => ({ buildOrderFulfillmentDeps: () => ({}) }));
@@ -41,15 +41,22 @@ describe('order tag routes', () => {
     svc.list.mockResolvedValue(['VIP', 'late']);
     const res = await call(GET, 'GET', '/api/order/tags');
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ tags: ['VIP', 'late'] });
+    expect(await res.json()).toEqual({ tags: ['VIP', 'late'], keys: [], groups: [] });
   });
 
   it('PUT returns the stored tags', async () => {
-    svc.set.mockResolvedValue({ state: 'OK', tags: ['VIP'] });
+    svc.set.mockResolvedValue({ state: 'OK', tags: ['VIP'], attributes: { name: ['VIP'] } });
     const res = await call(PUT, 'PUT', '/api/order/o1/tags', { tags: ['vip'] }, { orderId: 'o1' });
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ tags: ['VIP'] });
+    expect(await res.json()).toEqual({ tags: ['VIP'], attributes: { name: ['VIP'] } });
     expect(svc.set).toHaveBeenCalledWith('o1', ['vip']);
+  });
+
+  it('PUT with attributes sets the keys sent', async () => {
+    svc.setAttributes.mockResolvedValue({ state: 'OK', tags: [], attributes: { Reason: ['late'] } });
+    const res = await call(PUT, 'PUT', '/api/order/o1/tags', { attributes: { Reason: ['late'] } }, { orderId: 'o1' });
+    expect(await res.json()).toEqual({ tags: [], attributes: { Reason: ['late'] } });
+    expect(svc.setAttributes).toHaveBeenCalledWith('o1', { Reason: ['late'] });
   });
 
   it('PUT on an unknown order is 404', async () => {

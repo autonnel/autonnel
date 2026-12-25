@@ -141,6 +141,42 @@ describe('FunnelComposingService', () => {
       expect(funnels.save).toHaveBeenCalledOnce();
     });
   });
+
+  describe('funnel URL on a checkout that opens the funnel', () => {
+    const dom = (id: string) => ({ id, host: `${id}.com`, isPrimary: false, isDefault: false, attachedAt: new Date(0) });
+    const setup = (types: Record<string, { type: string; domains: string[] }>, urlDomain: { id: string; host: string } | null) => {
+      const funnel = Funnel.create({ id: 'f1', name: 'F' });
+      funnel.addStep({ stepSlug: 'lp', pageId: 'lp' });
+      funnel.addStep({ stepSlug: 'co', pageId: 'co' });
+      const funnels = { load: vi.fn().mockResolvedValue(funnel), save: vi.fn(), lastPublishedVersion: vi.fn() };
+      const coverage = {
+        // Deliberately not in step order, as a database returns it.
+        coveragePages: vi.fn(async (ids: string[]) => [...ids].reverse().map((id) => ({ id, name: id, type: types[id].type, domains: types[id].domains.map(dom) }))),
+        funnelUrlDomain: vi.fn().mockResolvedValue(urlDomain),
+      };
+      return { funnels, sut: new FunnelComposingService({ funnels, pages: { exists: vi.fn().mockResolvedValue(true) }, events: { publish: vi.fn() }, coverage }) };
+    };
+    const types = { lp: { type: 'CUSTOM', domains: [] }, co: { type: 'CHECKOUT', domains: ['d1'] }, co2: { type: 'CHECKOUT', domains: ['d2'] } };
+
+    it('refuses to remove the landing page when the checkout is not on the URL domain', async () => {
+      const { sut, funnels } = setup(types, { id: 'd2', host: 'd2.com' });
+      await expect(sut.removeStep({ funnelId: 'f1', pageId: 'lp' })).rejects.toThrow('checkout "co" opens the funnel');
+      expect(funnels.save).not.toHaveBeenCalled();
+    });
+
+    it('judges the checkout that comes first in step order', async () => {
+      const { sut, funnels } = setup(types, { id: 'd1', host: 'd1.com' });
+      await sut.addStep({ funnelId: 'f1', stepSlug: 'co2', pageId: 'co2' });
+      await sut.removeStep({ funnelId: 'f1', pageId: 'lp' });
+      expect(funnels.save).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not apply to a funnel without a URL', async () => {
+      const { sut, funnels } = setup(types, null);
+      await sut.removeStep({ funnelId: 'f1', pageId: 'lp' });
+      expect(funnels.save).toHaveBeenCalledOnce();
+    });
+  });
 });
 
 describe('FunnelComposingService new-page preflight', () => {

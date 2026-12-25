@@ -6,6 +6,8 @@ import { createLogger } from '@/lib/logger';
 import { contentLinkUrls, diffLinkUrls } from '@/lib/pages/page-links';
 import type { PageType } from '../domain/page';
 import {
+  checkoutEntryMessage,
+  checkoutEntryOffDomain,
   chooseDefaultDomainId,
   findPostCheckoutCoverageViolation,
   postCheckoutCoverageMessage,
@@ -126,7 +128,22 @@ export interface DomainSummary {
 
 export interface AttachResult {
   attached: string[];
-  conflicts: Array<{ pageId: string; slug: string; pageName: string }>;
+  /** funnelName is set when the address is a funnel's URL rather than another page's. */
+  conflicts: Array<{ pageId: string; slug: string; pageName: string; funnelName?: string }>;
+}
+
+export interface SlugConflict {
+  host: string;
+  pageName?: string;
+  funnelName?: string;
+}
+
+export interface FunnelCoverage {
+  funnelName: string;
+  /** In funnel step order. */
+  pages: CoveragePage[];
+  /** Domain of the funnel's own URL, if it has one. */
+  urlDomain?: { id: string; host: string } | null;
 }
 
 export interface PageDomainPort {
@@ -134,11 +151,11 @@ export interface PageDomainPort {
   listDomains(): Promise<DomainSummary[]>;
   /** Primary domain, else the earliest created one; null when the tenant has no domain. */
   defaultDomainId(): Promise<string | null>;
-  findSlugConflicts(slug: string, domainIds: string[], exceptPageId?: string): Promise<Array<{ host: string; pageName: string }>>;
+  findSlugConflicts(slug: string, domainIds: string[], exceptPageId?: string): Promise<SlugConflict[]>;
   /** attach and detach also keep exactly one default per affected page that has domains. */
   attach(domainId: string, pageIds: string[]): Promise<AttachResult>;
   detach(domainId: string, pageIds: string[]): Promise<void>;
-  funnelCoveragePages(pageId: string): Promise<Array<{ funnelName: string; pages: CoveragePage[] }>>;
+  funnelCoveragePages(pageId: string): Promise<FunnelCoverage[]>;
 }
 
 // Experiment arms live in another module; composition adapts them. Returns a user-facing message
@@ -557,6 +574,7 @@ export class PageDashboardService {
     const before = await auditPagesBefore([pageId]);
     await this.deps.pages.delete(pageId);
     await this.deps.pages.invalidateCache(pageId, existing.slug, hosts);
+    await this.deps.pages.invalidateTenantCaches();
     recordAudit({
       action: 'page.deleted',
       entityType: 'page',
@@ -647,7 +665,9 @@ export class PageDashboardService {
 
   private async slugConflictMessage(slug: string, domainIds: string[], exceptPageId?: string): Promise<string | null> {
     const [hit] = await this.deps.pageDomains.findSlugConflicts(slug, domainIds, exceptPageId);
-    return hit ? `Slug "${slug}" is already used on ${hit.host} by page "${hit.pageName}"` : null;
+    if (!hit) return null;
+    const holder = hit.funnelName !== undefined ? `as the URL of funnel "${hit.funnelName}"` : `by page "${hit.pageName}"`;
+    return `Slug "${slug}" is already used ${hit.host ? `on ${hit.host} ` : ''}${holder}`;
   }
 
   private async assertSlugFree(slug: string, domainIds: string[], exceptPageId?: string): Promise<void> {
@@ -675,12 +695,12 @@ export class PageDashboardService {
     if (message) throw new PageDashboardError(400, message);
   }
 
-  private async loadCoverage(pageIds: string[]): Promise<Array<{ funnelName: string; pages: CoveragePage[] }>> {
+  private async loadCoverage(pageIds: string[]): Promise<FunnelCoverage[]> {
     const seen = new Set<string>();
-    const funnels: Array<{ funnelName: string; pages: CoveragePage[] }> = [];
+    const funnels: FunnelCoverage[] = [];
     for (const pageId of pageIds) {
       for (const funnel of await this.deps.pageDomains.funnelCoveragePages(pageId)) {
-        const key = `${funnel.funnelName}\u0000${funnel.pages.map((p) => p.id).join(',')}`;
+        const key = `${funnel.funnelName}\u0000${funnel.urlDomain?.id ?? ''}\u0000${funnel.pages.map((p) => p.id).join(',')}`;
         if (seen.has(key)) continue;
         seen.add(key);
         funnels.push(funnel);
@@ -689,7 +709,7 @@ export class PageDashboardService {
     return funnels;
   }
 
-  private checkCoverage(funnels: Array<{ funnelName: string; pages: CoveragePage[] }>, changes: Map<string, DomainRef[]>): void {
+  private checkCoverage(funnels: FunnelCoverage[], changes: Map<string, DomainRef[]>): void {
     if (changes.size === 0) return;
     const changed = new Set(changes.keys());
     for (const funnel of funnels) {
@@ -697,6 +717,11 @@ export class PageDashboardService {
       const violation = introducedViolation(funnel.pages, after, changed);
       if (violation) {
         throw new PageDashboardError(400, `Funnel "${funnel.funnelName}": ${postCheckoutCoverageMessage(violation)}`);
+      }
+      const { urlDomain } = funnel;
+      const entry = urlDomain ? checkoutEntryOffDomain(after, urlDomain.id) : null;
+      if (urlDomain && entry && !checkoutEntryOffDomain(funnel.pages, urlDomain.id)) {
+        throw new PageDashboardError(400, `Funnel "${funnel.funnelName}": ${checkoutEntryMessage(entry.name, urlDomain.host)}`);
       }
     }
   }

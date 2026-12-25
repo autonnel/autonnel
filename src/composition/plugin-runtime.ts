@@ -4,9 +4,9 @@ import { createLogger } from '../lib/logger';
 import { safeFetch } from '../lib/utils/safe-url';
 import { runSweep } from '../lib/cron/run-sweep';
 import { PLUGIN_CRON_TRIGGER } from '../lib/cron/catalog';
-import { getConversionSubscribers, getPluginAuditActions, getPluginCrons, getPluginJobHandlers, getPluginModels } from '../lib/plugins/registry';
+import { getConversionSubscribers, getPluginAuditActions, getPluginCrons, getPluginJobHandlers, getPluginModels, getPluginTaggables } from '../lib/plugins/registry';
 import { recordAudit } from '../lib/audit/record';
-import type { PluginCache, PluginConversion, PluginModelDelegate, PluginPageRef, PluginRuntime } from '../lib/plugins/types';
+import type { PluginCache, PluginConversion, PluginModelDelegate, PluginPageRef, PluginRuntime, PluginTagsPort } from '../lib/plugins/types';
 import { getCache } from '../lib/adapters/cache';
 import { enforceRateLimit, rateLimitKey, RATE_LIMITS } from '../lib/adapters/rate-limit';
 import { getCurrentTenantId } from '../lib/tenant/context';
@@ -16,6 +16,7 @@ import { getTenantPrisma } from '../modules/platform/infra/prisma-tenant-extensi
 import { recordExternalConversion } from './plugin-external-conversions';
 import { makeActivityIngest } from './analytics/make-activity';
 import { makePlatform, registerJobHandler } from './make-platform';
+import { makeTags } from './make-tags';
 import { makePluginLlmPort, makePluginReadPort } from './plugin-read-port';
 
 const logger = createLogger('PluginRuntime');
@@ -96,6 +97,7 @@ export function makePluginRuntime(pluginName: string, locals?: Locals): PluginRu
         changes: entry.changes,
       });
     },
+    tags: pluginTags(pluginName),
     refreshAdSpend: async () => {
       const rate = await enforceRateLimit(rateLimitKey('ads:insights:active-refresh'), RATE_LIMITS.ADS_INSIGHTS_ACTIVE_REFRESH);
       if (!rate.allowed) return { started: false, reason: 'cooldown', retryAfterSeconds: Math.max(1, Math.ceil(rate.retryAfterSeconds)) };
@@ -108,6 +110,19 @@ export function makePluginRuntime(pluginName: string, locals?: Locals): PluginRu
       warn: (message, meta) => pluginLogger.warn(message, meta),
       error: (message, meta) => pluginLogger.error(message, meta),
     },
+  };
+}
+
+function pluginTags(pluginName: string): PluginTagsPort {
+  const own = (type: string) => {
+    if (!getPluginTaggables().some((t) => t.pluginName === pluginName && t.taggable.type === type)) {
+      throw new Error(`plugin ${pluginName} did not register taggable type ${type}`);
+    }
+    return makeTags();
+  };
+  return {
+    attributes: async (type, ids) => own(type).attributesOf(type, ids),
+    set: async (type, id, patch, label) => own(type).set(type, id, patch, label),
   };
 }
 

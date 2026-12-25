@@ -6,7 +6,7 @@ const h = vi.hoisted(() => {
   const state = {
     rows,
     failWrites: false,
-    funnels: [] as Array<{ id: string; steps: unknown }>,
+    funnels: [] as Array<{ id: string; steps: unknown; urlPath?: string; urlDomain?: { id: string; host: string } }>,
     urls: new Map<string, string>(),
     visits: [] as Array<{ pageId: string; visits: number; adVisits: number }>,
     reset() {
@@ -44,7 +44,7 @@ const h = vi.hoisted(() => {
 });
 
 vi.mock('@/lib/db', () => ({
-  getBasePrisma: () => ({ auditLog: h.auditLog, funnel: { findMany: h.funnelFindMany }, $queryRawUnsafe: h.queryRawUnsafe }),
+  getBasePrisma: () => ({ auditLog: h.auditLog, funnel: { findMany: h.funnelFindMany }, page: { findMany: async ({ where }: any) => where.id.in.map((id: string) => ({ id, type: 'CUSTOM' })) }, $queryRawUnsafe: h.queryRawUnsafe }),
   getRequestDb: () => undefined,
   runWithRequestDb: (fn: () => unknown) => fn(),
   disposeRequestDb: async () => {},
@@ -293,6 +293,15 @@ describe('coalescing', () => {
 });
 
 describe('context.pages', () => {
+  it('uses the funnel URL for a page that has no address of its own', async () => {
+    h.state.urls.set('p2', 'https://shop.example/two');
+    h.state.funnels = [
+      { id: 'fA', steps: [{ pageId: 'p1' }], urlPath: 'sale', urlDomain: { id: 'd', host: 'shop.example' } },
+      { id: 'fB', steps: [{ pageId: 'p2' }], urlPath: 'b', urlDomain: { id: 'd', host: 'shop.example' } },
+    ];
+    expect((await runWithTenant('t1', () => snapshotAuditPages(['p1', 'p2']))).map((r) => r.url)).toEqual(['https://shop.example/sale', 'https://shop.example/two']);
+  });
+
   it('expands page ids into url, funnel and 3-day visits', async () => {
     h.state.urls.set('p1', 'https://shop.example/landing');
     h.state.funnels = [{ id: 'fA', steps: [{ pageId: 'p1' }, { pageId: 'p9' }] }];

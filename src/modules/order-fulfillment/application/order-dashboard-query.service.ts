@@ -9,6 +9,7 @@ import type {
   OrderVisitView,
   OrderEmailView,
 } from "./order-dashboard-read-model";
+import type { TagTerm } from "@/lib/tags/filter";
 
 export interface OrderDetailBundle {
   order: OrderDetailView;
@@ -22,20 +23,20 @@ export class OrderDashboardQueryService {
     private readonly orders: OrderReadPort,
     private readonly visits: OrderVisitReadPort,
     private readonly emails: OrderEmailReadPort,
-    private readonly tags?: { canonicalize(tags: readonly string[]): Promise<string[]> },
+    private readonly tags?: { terms(raw: readonly string[]): Promise<TagTerm[]> },
   ) {}
 
   async list(filters: OrderListFilters, page: number, limit: number): Promise<OrderListPage> {
-    return this.orders.list({ filters: await this.withCanonicalTags(filters), page: Math.max(1, page), limit: clampLimit(limit) });
+    return this.orders.list({ filters: await this.withTagTerms(filters), page: Math.max(1, page), limit: clampLimit(limit) });
   }
 
   async forExport(filters: OrderListFilters): Promise<OrderListItem[]> {
-    return this.orders.forExport(await this.withCanonicalTags(filters));
+    return this.orders.forExport(await this.withTagTerms(filters));
   }
 
-  private async withCanonicalTags(filters: OrderListFilters): Promise<OrderListFilters> {
+  private async withTagTerms(filters: OrderListFilters): Promise<OrderListFilters> {
     if (!filters.tags?.length || !this.tags) return filters;
-    return { ...filters, tags: await this.tags.canonicalize(filters.tags) };
+    return { ...filters, tagTerms: await this.tags.terms(filters.tags) };
   }
 
   async detail(orderId: string, visitLimit = 50): Promise<OrderDetailBundle | null> {

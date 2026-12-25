@@ -11,6 +11,7 @@ import { FunnelComposingService } from '@/modules/authoring/application/funnel-c
 import { PrismaArmDomainCoverage } from '@/modules/funnel-dashboard/infra/prisma/arm-domain-coverage';
 import { ArmDomainCoverageError } from '@/modules/funnel-dashboard/application/manage-experiment.service';
 import { makeSafeFunnelPublisher } from './funnel-publishing';
+import { assignDefaultFunnelUrl } from './default-funnel-url';
 
 interface MakeAuthoringDeps {
   db: PrismaClient;
@@ -48,7 +49,7 @@ export function makeAuthoring(deps: MakeAuthoringDeps) {
   };
 
   return {
-    funnelComposing: new FunnelComposingService({ funnels, pages, events, coverage: pageDomainRepo, publisher: makeSafeFunnelPublisher(deps.db) }),
+    funnelComposing: new FunnelComposingService({ funnels, pages, events, coverage: pageDomainRepo, publisher: makeSafeFunnelPublisher(deps.db), defaultUrl: { assign: assignDefaultFunnelUrl } }),
     pageDashboard: new PageDashboardService({ pages: pageDashboardRepo, pageDomains: pageDomainRepo, armCoverage }),
     aiChatSessions: new AiChatSessionService({ sessions: chatSessionRepo }),
     pageTemplates: new PageTemplateService({ templates: new PrismaPageTemplateRepository(deps.db), pages: pageDashboardRepo }),

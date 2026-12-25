@@ -4,9 +4,7 @@ import { resolveIdentityDeps } from './identity-deps';
 import { runWithContext } from '@/lib/tenant/context';
 import { ForbiddenError } from '@/modules/identity/published/principal';
 import type { ApiClientPrincipal } from '@/modules/shared-kernel/principal';
-import { getAgentAccess } from '@/lib/agent-access/config';
-import { allToolDefinitions } from '@/composition/mcp/tools';
-import { apiChannelOf, type ApiChannel } from '@/lib/api/api-channel';
+import { closedChannelResponse } from '@/lib/agent-access/channel';
 import { requestAuditActor } from '@/lib/audit/actor';
 
 export class WriteAccessDeniedError extends Error {
@@ -31,32 +29,6 @@ const WRITE_DENIED = {
 
 export { apiChannelOf, type ApiChannel } from '@/lib/api/api-channel';
 
-function channelDisabledResponse(channel: ApiChannel, origin: string): Response {
-  const body =
-    channel === 'rest'
-      ? {
-          error: {
-            code: 'rest_disabled',
-            type: 'permission_error',
-            message: `The REST API is disabled on this instance. Use the MCP server at ${origin}/api/mcp with the same Bearer key.`,
-          },
-        }
-      : {
-          jsonrpc: '2.0',
-          error: {
-            code: -32000,
-            message: `MCP is disabled on this instance. Use the REST API; GET ${origin}/api/v1.1/tools lists every operation.`,
-          },
-          id: null,
-        };
-  return new Response(JSON.stringify(body), { status: 403, headers: { 'Content-Type': 'application/json' } });
-}
-
-async function isChannelDisabled(channel: ApiChannel): Promise<boolean> {
-  const access = await getAgentAccess(allToolDefinitions().map((t) => t.name));
-  return channel === 'mcp' ? !access.mcpEnabled : !access.restEnabled;
-}
-
 export async function withApiPrincipal<T>(
   context: APIContext,
   fn: (principal: ApiClientPrincipal) => Promise<T>,
@@ -67,11 +39,10 @@ export async function withApiPrincipal<T>(
   if (!principal) {
     return new Response(JSON.stringify({ error: 'Unauthorized' }), { status: 401 });
   }
-  const url = new URL(context.request.url);
-  const channel = apiChannelOf(url.pathname);
   const actor = requestAuditActor(principal, context.request);
   return runWithContext({ tenantId: principal.tenantId, principal, actor }, async () => {
-    if (channel && (await isChannelDisabled(channel))) return channelDisabledResponse(channel, url.origin);
+    const closed = await closedChannelResponse(context.request);
+    if (closed) return closed;
     try {
       return await fn(principal);
     } catch (err) {

@@ -101,6 +101,13 @@ describe('DomainsPanel', () => {
     expect(screen.queryByText('Delete domain')).toBeNull();
   });
 
+  it('names the funnels whose URL is on the domain being deleted', () => {
+    const domains = [DOMAINS[0], { ...DOMAINS[1], funnelUrls: ['Summer (/sale)', 'Winter (/w)'] }];
+    render(<DomainsPanel initialDomains={domains} initialNoindex={false} canManage canManagePages />);
+    fireEvent.click(screen.getAllByLabelText('Delete')[1]);
+    expect(screen.getByTestId('domain-confirm').textContent).toContain('Summer (/sale), Winter (/w)');
+  });
+
   it('keeps the list when the settings domain list is forbidden', async () => {
     const { ApiCallError } = await import('@/lib/api/client');
     h.apiCall.mockImplementation(async (key: string) => {

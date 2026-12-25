@@ -19,8 +19,9 @@ import Stat from '@/components/primitives/ds/Stat';
 import SparkLine from '@/components/primitives/ds/SparkLine';
 import NewFunnelModal from '@/components/funnels/NewFunnelModal';
 import TagFilter from '@/components/funnels/TagFilter';
-import { countTags } from '@/pages/api/funnel/tags';
-import { funnelIdsWithAnyTag, parseTagsParam } from '@/lib/funnels/tags';
+import { parseTagsParam } from '@/lib/funnels/tags';
+import { matchesTagTerms, parseTagTerms, tagChips, tagOptionGroups } from '@/lib/tags/filter';
+import { makeTags } from '@/composition/make-tags';
 
 const auth = await checkAuth(Astro);
 if (!auth.authenticated || !auth.user) {
@@ -56,15 +57,17 @@ const checkoutHostOptions = [...new Set(data.rows.flatMap((r) => r.checkoutHosts
 const lpHost = (url.searchParams.get('lp') || '').trim().toLowerCase();
 const checkoutHost = (url.searchParams.get('checkout') || '').trim().toLowerCase();
 const selectedTags = parseTagsParam(url.searchParams.get('tags'));
-const tagOptions = countTags(data.rows.map((r) => ({ tags: r.tags ?? [] })));
-const taggedIds = selectedTags.length ? funnelIdsWithAnyTag(data.rows.map((r) => ({ id: r.id, tags: r.tags ?? [] })), selectedTags) : null;
+const tagKeys = await makeTags().keys('funnel').catch(() => []);
+const defaultTagKey = tagKeys.find((k) => k.isDefault)?.name;
+const tagGroups = tagOptionGroups(data.rows.map((r) => ({ attributes: r.attributes ?? {} })), tagKeys);
+const tagTerms = parseTagTerms(selectedTags, tagKeys);
 
 const filtered = data.rows.filter(
   (r) =>
     (!search || r.name.toLowerCase().includes(search) || r.id.toLowerCase().includes(search)) &&
     (!lpHost || (r.landingHosts ?? []).includes(lpHost)) &&
     (!checkoutHost || (r.checkoutHosts ?? []).includes(checkoutHost)) &&
-    (!taggedIds || taggedIds.has(r.id)),
+    matchesTagTerms(r.attributes ?? {}, tagTerms),
 );
 const sorted = sortFunnelList(filtered, sortKey, sortOrder);
 const paged = paginate(sorted, page, perPage);
@@ -204,7 +207,7 @@ function sortIndicator(key: FunnelListSortKey): string {
               defaultValue={checkoutHost ?? ''}
               options={[{ value: '', label: 'All checkout domains' }, ...checkoutHostOptions.map((h) => ({ value: h, label: `Checkout: ${h}` }))]}
             />
-            <TagFilter client:load name="tags" options={tagOptions} value={selectedTags} />
+            <TagFilter client:load name="tags" groups={tagGroups} value={selectedTags} />
             <button
               type="submit"
               class="inline-flex items-center justify-center font-medium rounded-[7px] h-8 px-3 text-[13px] gap-2 bg-ds-card border border-ds-line text-ds-ink hover:bg-[#F9FAFB]"
@@ -274,9 +277,9 @@ function sortIndicator(key: FunnelListSortKey): string {
                         )}
                       </div>
                       <div class="text-[11.5px] text-ds-muted font-ds-mono tabular truncate">{row.id}</div>
-                      {(row.tags ?? []).length > 0 && (
+                      {Object.keys(row.attributes ?? {}).length > 0 && (
                         <div class="mt-1 flex flex-wrap gap-1">
-                          {(row.tags ?? []).map((tag) => (
+                          {tagChips(row.attributes ?? {}, defaultTagKey).map((tag) => (
                             <span class="inline-flex items-center rounded-[4px] border border-ds-line bg-ds-surface2 px-1.5 text-[11px] leading-[16px] text-ds-slate">{tag}</span>
                           ))}
                         </div>

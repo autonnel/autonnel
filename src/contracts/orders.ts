@@ -1,3 +1,4 @@
+import type { Attributes, TagKeyInfo, TagOptionGroup } from "@/lib/tags/filter";
 export interface OrderListItemDto {
   id: string;
   orderNumber: string;
@@ -119,10 +120,10 @@ export interface OrdersContracts {
   "GET /api/order": { input: null; output: OrderListDto };
   "GET /api/order/:orderId": { input: null; output: OrderDetailBundleDto };
 
-  "GET /api/order/tags": { input: null; output: { tags: string[] } };
+  "GET /api/order/tags": { input: null; output: { tags: string[]; keys: TagKeyInfo[]; groups: TagOptionGroup[] } };
   "PUT /api/order/:orderId/tags": {
-    input: { tags: string[] };
-    output: { tags: string[] };
+    input: { tags?: string[]; attributes?: Attributes };
+    output: { tags: string[]; attributes: Attributes };
   };
   "POST /api/order/tags/bulk": {
     input: { orderIds: string[]; add?: string[]; remove?: string[] };

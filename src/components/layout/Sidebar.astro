@@ -10,6 +10,7 @@ import { svg } from './sidebar-icons';
 import { decorateGroup, type VisibleChild, type VisibleItem } from './sidebar-nav';
 import SidebarNavItem from './SidebarNavItem.astro';
 import { WHITE_LABEL } from '@/lib/dashboard/white-label';
+import { IS_OVERLAY } from '@/lib/dashboard/overlay';
 
 interface Props {
   activeNav?: string;
@@ -49,7 +50,7 @@ const canLogs = granted.has(FEATURES.SETTINGS_LOGS);
 const hiddenIds = new Set(getNavHidden());
 
 const VISIBILITY: Record<string, boolean> = {
-  ...navVisibility(granted),
+  ...navVisibility(granted, IS_OVERLAY),
   'settings.permissions': !!isPermissionsAdmin,
 };
 

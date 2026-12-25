@@ -1,4 +1,5 @@
 import { FEATURES, type FeatureId } from '@/lib/rbac/config';
+import { IS_OVERLAY } from './overlay';
 
 // `features` is any-of: the item is shown when the user holds at least one of them. Each page
 // guards with the same list, so the menu and the page never disagree.
@@ -17,6 +18,8 @@ export interface NavGroup {
   children?: NavChild[];
   // Plugin submenu items go before this child instead of at the end.
   appendBefore?: string;
+  // Not part of overlay deployments (their routes are not injected there).
+  ossOnly?: boolean;
 }
 
 export const WORKSPACE_NAV: NavGroup[] = [
@@ -46,6 +49,7 @@ export const WORKSPACE_NAV: NavGroup[] = [
     ],
   },
   { id: 'marketing', label: 'Marketing', href: '/marketing', features: [FEATURES.MARKETING] },
+  { id: 'marketplace', label: 'Marketplace', href: '/marketplace', features: [FEATURES.MARKETPLACE], ossOnly: true },
   {
     id: 'analytics',
     label: 'Analytics',
@@ -82,6 +86,7 @@ export const SETTINGS_NAV: NavGroup = {
     { id: 'settings.ecommerce', label: 'Headless Ecommerce', href: '/settings/ecommerce', features: [FEATURES.SETTINGS_ECOMMERCE] },
     { id: 'settings.recall', label: 'Recall', href: '/settings/recall', features: [FEATURES.SETTINGS_RECALL] },
     { id: 'settings.coupons', label: 'Coupons', href: '/settings/coupons', features: [FEATURES.SETTINGS_COUPON] },
+    { id: 'settings.tags', label: 'Tags', href: '/settings/tags', features: [FEATURES.SETTINGS_TAGS] },
     { id: 'settings.users', label: 'Users', href: '/settings/users', features: [FEATURES.SETTINGS_USERS] },
     { id: 'settings.permissions', label: 'Roles & Permissions', href: '/settings/permissions', features: [FEATURES.PERMISSIONS] },
     { id: 'settings.api-keys', label: 'API Keys', href: '/settings/api-keys', features: [FEATURES.API_KEYS] },
@@ -108,14 +113,14 @@ export function canSeeNavItem(item: { features?: FeatureId[] }, granted: Readonl
   return !!item.features?.some((f) => granted.has(f));
 }
 
-export function navVisibility(granted: ReadonlySet<string>): Record<string, boolean> {
+export function navVisibility(granted: ReadonlySet<string>, overlay: boolean = IS_OVERLAY): Record<string, boolean> {
   const out: Record<string, boolean> = {};
   for (const group of [...WORKSPACE_NAV, SETTINGS_NAV]) {
     const children = group.children ?? [];
-    for (const child of children) out[child.id] = canSeeNavItem(child, granted);
-    out[group.id] = group.features
-      ? canSeeNavItem(group, granted)
-      : children.some((child) => out[child.id]);
+    const available = !(overlay && group.ossOnly);
+    for (const child of children) out[child.id] = available && canSeeNavItem(child, granted);
+    out[group.id] =
+      available && (group.features ? canSeeNavItem(group, granted) : children.some((child) => out[child.id]));
   }
   return out;
 }
@@ -123,8 +128,10 @@ export function navVisibility(granted: ReadonlySet<string>): Record<string, bool
 export function firstAccessibleHref(
   granted: ReadonlySet<string>,
   groups: NavGroup[] = [...WORKSPACE_NAV, SETTINGS_NAV],
+  overlay: boolean = IS_OVERLAY,
 ): string | null {
   for (const group of groups) {
+    if (overlay && group.ossOnly) continue;
     if (group.href && canSeeNavItem(group, granted)) return group.href;
     const child = group.children?.find((c) => canSeeNavItem(c, granted));
     if (child) return child.href;

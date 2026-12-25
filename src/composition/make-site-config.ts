@@ -2,7 +2,7 @@ import { getTenantPrisma } from '@/modules/platform/infra/prisma-tenant-extensio
 import { getBasePrisma } from '@/lib/db';
 import { getCurrentTenantId } from '@/lib/tenant/context';
 import { invalidateGlobalScriptsCache } from '@/lib/adapters/cache';
-import { invalidateTenantStorefrontCaches } from '@/lib/adapters/cache/page-host-keys';
+import { invalidateFunnelUrls, invalidateTenantStorefrontCaches } from '@/lib/adapters/cache/page-host-keys';
 import { backfillPageDefaultDomains, backfillPageDomains } from '@/modules/authoring/application/backfill-page-domains';
 import {
   makePageDefaultBackfillDeps,
@@ -48,6 +48,7 @@ export function makeSiteConfig() {
             await repairPageDefaultDomains(getCurrentTenantId());
           } finally {
             await invalidateDomainFilesIndex(getCurrentTenantId(), host);
+            await invalidateFunnelUrls(getCurrentTenantId());
           }
         },
         onPrimaryChanged: () => invalidateTenantStorefrontCaches(getCurrentTenantId()),

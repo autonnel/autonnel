@@ -1,3 +1,4 @@
+import type { OrderTagsService } from "@/modules/order-fulfillment/application/order-tags.service";
 import type { PrismaClient } from "@prisma/client";
 import { PrismaOrderRepository } from "@/modules/order-fulfillment/infra/prisma/order.repository";
 import { CommerceGatewayFulfillmentReader } from "@/modules/order-fulfillment/infra/commerce/backend-fulfillment-reader.client";
@@ -15,8 +16,7 @@ import { SyncFulfillmentStatusService } from "@/modules/order-fulfillment/applic
 import { MarkOrderDeliveredService } from "@/modules/order-fulfillment/application/mark-order-delivered.service";
 import { SetOrderNoteService } from "@/modules/order-fulfillment/application/set-order-note.service";
 import { ResendReceiptEmailService } from "@/modules/order-fulfillment/application/resend-receipt-email.service";
-import { OrderTagsService } from "@/modules/order-fulfillment/application/order-tags.service";
-import { PrismaOrderTagStoreAdapter } from "@/modules/order-fulfillment/infra/prisma/order-tag-store.adapter";
+import { makeOrderTags } from "./make-tags";
 import type { DomainEventPublisherPort } from "@/modules/order-fulfillment/application/ports";
 
 export interface OrderFulfillmentDeps {
@@ -59,6 +59,6 @@ export function makeOrderFulfillment(deps: OrderFulfillmentDeps): OrderFulfillme
     markOrderDelivered: new MarkOrderDeliveredService(repo, deps.eventPublisher, email),
     setOrderNote: new SetOrderNoteService(repo),
     resendReceiptEmail: new ResendReceiptEmailService(repo, email),
-    orderTags: new OrderTagsService(new PrismaOrderTagStoreAdapter(deps.db as never)),
+    orderTags: makeOrderTags(),
   };
 }

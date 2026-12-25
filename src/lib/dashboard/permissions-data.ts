@@ -14,6 +14,7 @@ export interface PermissionsPageData {
     email: string | null;
     name: string | null;
     avatar: string | null;
+    code: string | null;
     roles: Array<{ id: string; name: string }>;
   }>;
 }

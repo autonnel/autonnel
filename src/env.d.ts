@@ -4,6 +4,7 @@
 // Undefined when the build host has no git checkout.
 declare const __AUTONNEL_COMMIT__: string | undefined;
 declare const __AUTONNEL_WHITE_LABEL__: boolean | undefined;
+declare const __AUTONNEL_OVERLAY__: boolean | undefined;
 
 declare module 'grapesjs-preset-webpage';
 declare module 'grapesjs-blocks-basic';

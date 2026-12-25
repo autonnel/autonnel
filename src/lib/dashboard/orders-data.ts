@@ -1,3 +1,4 @@
+import type { Attributes } from '@/lib/tags/filter';
 import { makeOrderDashboardQuery, makeOrderEmailMonitor } from '@/composition/order-fulfillment-deps';
 import { getBasePrisma } from '@/lib/db';
 import { getCurrentTenantId } from '@/lib/tenant/context';
@@ -25,6 +26,7 @@ export interface OrdersListRow {
   storefrontHost: string | null;
   paymentProvider: string | null;
   tags: string[];
+  attributes: Attributes;
   products: OrderProductThumb[];
   moreProducts: number;
   createdAt: Date;
@@ -95,6 +97,7 @@ export async function loadOrdersListData(
     storefrontHost: o.storefrontHost ?? null,
     paymentProvider: o.paymentProvider ?? null,
     tags: o.tags ?? [],
+    attributes: o.attributes ?? {},
     products: o.lines.slice(0, LIST_THUMBS).map((l) => ({
       title: l.title,
       quantity: l.quantity,
@@ -267,6 +270,7 @@ export interface OrderDetailData {
   storefrontHost: string | null;
   paymentProvider: string | null;
   tags: string[];
+  attributes: Attributes;
   createdAt: Date;
   updatedAt: Date;
   refunds: Array<{
@@ -327,6 +331,7 @@ export async function loadOrderDetail(orderId: string): Promise<OrderDetailData 
     storefrontHost: order.storefrontHost ?? null,
     paymentProvider: order.paymentProvider ?? null,
     tags: order.tags ?? [],
+    attributes: order.attributes ?? {},
     createdAt: new Date(order.createdAt),
     updatedAt: new Date(order.updatedAt),
     refunds: order.refunds.map((r) => ({

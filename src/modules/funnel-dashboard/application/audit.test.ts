@@ -14,10 +14,11 @@ vi.mock('@/lib/audit/snapshot', () => ({
 import { ManageFunnelsService } from './manage-funnels.service';
 import { ManageExperimentService } from './manage-experiment.service';
 import { Experiment, ExperimentArm } from '../domain/experiment';
-import type { ExperimentRepository, ExperimentWithArms, FunnelRepository, FunnelSummary } from './ports';
+import { memoryFunnelTags } from './testing';
+import type { ExperimentRepository, ExperimentWithArms, FunnelRecord, FunnelRepository } from './ports';
 
-const funnel = (over: Partial<FunnelSummary> = {}): FunnelSummary => ({
-  id: 'f1', name: 'Main', description: null, tags: [], createdAt: new Date(), updatedAt: new Date(), ...over,
+const funnel = (over: Partial<FunnelRecord> = {}): FunnelRecord => ({
+  id: 'f1', name: 'Main', description: null, url: null, createdAt: new Date(), updatedAt: new Date(), ...over,
 });
 
 beforeEach(() => {
@@ -27,24 +28,24 @@ beforeEach(() => {
 
 describe('ManageFunnelsService audit entries', () => {
   it('funnel.created', async () => {
-    const repo = { create: vi.fn().mockResolvedValue(funnel({ tags: ['vip'] })) } as unknown as FunnelRepository;
-    await new ManageFunnelsService(repo).create({ name: 'Main', tags: ['vip'] });
+    const repo = { create: vi.fn().mockResolvedValue(funnel()) } as unknown as FunnelRepository;
+    await new ManageFunnelsService(repo, undefined, memoryFunnelTags()).create({ name: 'Main', attributes: { name: ['vip'], Project: ['A'] } });
     expect(h.entries).toEqual([
-      expect.objectContaining({ action: 'funnel.created', entityType: 'funnel', entityId: 'f1', entityLabel: 'Main', changes: [{ field: 'name', before: null, after: 'Main' }, { field: 'tags', before: null, after: 'vip' }] }),
+      expect.objectContaining({ action: 'funnel.created', entityType: 'funnel', entityId: 'f1', entityLabel: 'Main', changes: [{ field: 'name', before: null, after: 'Main' }, { field: 'tags', before: null, after: 'vip' }, { field: 'tags.Project', before: null, after: 'A' }] }),
     ]);
   });
 
   it('funnel.updated with the changed fields and the step pages', async () => {
     const repo = {
       findById: vi.fn().mockResolvedValue(funnel()),
-      update: vi.fn().mockResolvedValue(funnel({ name: 'Renamed', tags: ['a'] })),
+      update: vi.fn().mockResolvedValue(funnel({ name: 'Renamed' })),
     } as unknown as FunnelRepository;
-    await new ManageFunnelsService(repo).update('f1', { name: 'Renamed', tags: ['a'] });
+    await new ManageFunnelsService(repo, undefined, memoryFunnelTags({ f1: { Project: ['A'] } })).update('f1', { name: 'Renamed', attributes: { name: ['a'], Project: ['B'] } });
     expect(h.entries).toEqual([
       expect.objectContaining({
         action: 'funnel.updated',
         entityLabel: 'Renamed',
-        changes: [{ field: 'name', before: 'Main', after: 'Renamed' }, { field: 'tags', before: '', after: 'a' }],
+        changes: [{ field: 'name', before: 'Main', after: 'Renamed' }, { field: 'tags.Project', before: 'A', after: 'B' }, { field: 'tags', before: null, after: 'a' }],
         context: { pageIds: ['p1', 'p2'] },
       }),
     ]);

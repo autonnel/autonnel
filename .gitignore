@@ -48,4 +48,8 @@ public/**/*.png
 tests/tmp
 
 wrangler.toml
+prisma/composed/
+.autonnel-probe-*
+packages/.*.staging/
 coverage
+.autonnel/

@@ -1,6 +1,8 @@
 ---
 import DashboardLayout from '@/layouts/DashboardLayout.astro';
 import AdPlatformDetail from '@/components/AdPlatformDetail';
+import TagsAutoSave from '@/components/tags/TagsAutoSave';
+import { makeTags } from '@/composition/make-tags';
 import { checkAuth } from '@/lib/auth/middleware';
 import { FEATURES, userHasFeature } from '@/lib/rbac';
 import { loadAdPlatformDetail } from '@/lib/dashboard/marketing-data';
@@ -38,6 +40,9 @@ const adPlatform: any = {
   _count: { postbacks: record.postbackTotal },
 };
 
+const tags = makeTags();
+const [tagKeys, tagGroups, held] = await Promise.all([tags.keys('ad_account'), tags.optionGroups('ad_account'), tags.attributesOf('ad_account', [record.id])]);
+
 const trail = [
   { label: 'Autonnel', href: '/' },
   { label: 'Marketing', href: '/marketing' },
@@ -53,5 +58,14 @@ const trail = [
       client:load
       platform={adPlatform}
     />
+  </section>
+  <section class="mt-5 bg-ds-card border border-ds-line rounded-[10px] shadow-[0_1px_2px_rgba(17,24,39,.04)]">
+    <div class="px-6 pt-5 pb-3">
+      <div class="text-[14px] font-semibold text-ds-ink">Tags</div>
+      <div class="text-[12.5px] text-ds-muted mt-0.5">Used to filter ad accounts in Marketing. Ad Journey groups spend by the tags of the funnel, not of the account.</div>
+    </div>
+    <div class="px-6 pb-5">
+      <TagsAutoSave client:load entity="ad_account" url={`/api/marketing/${record.id}/tags`} keys={tagKeys} groups={tagGroups} initial={held.get(record.id) ?? {}} />
+    </div>
   </section>
 </DashboardLayout>

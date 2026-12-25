@@ -7,7 +7,8 @@ import { rateOn } from '@/lib/currency/rates';
 import { paymentMethodKey } from '@/lib/analytics/payment-methods';
 import { bump, countryKey, emptyFunnelMetrics, sumFunnelMetrics, type FunnelMetrics } from '@/lib/analytics/funnel-metrics';
 import type { VisibleFunnels } from '@/lib/plugins/types';
-import { narrowScopeByTags } from '@/lib/funnels/tags';
+import { narrowScopeByAttributes, parseTagTerms } from '@/lib/tags/filter';
+import { makeTags } from '../make-tags';
 import { loadLandingLayouts, type LandingLayout } from './make-stats';
 
 export interface PageMetricsQuery {
@@ -229,11 +230,16 @@ async function loadRevenue(query: PageMetricsQuery, funnelIds: string[], ledger:
 }
 
 async function loadFunnelNames(visible: VisibleFunnels, tags: string[]): Promise<Map<string, string>> {
-  const rows = await getBasePrisma().$queryRawUnsafe<Array<{ id: string; name: string; tags: string[] | null }>>(
-    `SELECT id, name, tags FROM "funnels" WHERE "tenantId" = $1`,
+  const rows = await getBasePrisma().$queryRawUnsafe<Array<{ id: string; name: string }>>(
+    `SELECT id, name FROM "funnels" WHERE "tenantId" = $1`,
     getCurrentTenantId(),
   );
-  const scope = narrowScopeByTags(visible, rows.map((r) => ({ id: r.id, tags: r.tags ?? [] })), tags);
+  let scope = visible;
+  if (tags.length > 0) {
+    const service = makeTags();
+    const [keys, held] = await Promise.all([service.keys('funnel'), service.attributesOf('funnel', rows.map((r) => r.id))]);
+    scope = narrowScopeByAttributes(visible, rows.map((r) => ({ id: r.id, attributes: held.get(r.id) ?? {} })), parseTagTerms(tags, keys));
+  }
   const allowed = scope.all ? null : new Set(scope.funnelIds);
   return new Map(rows.filter((r) => !allowed || allowed.has(r.id)).map((r) => [r.id, r.name]));
 }

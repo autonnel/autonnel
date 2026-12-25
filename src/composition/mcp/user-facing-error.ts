@@ -5,6 +5,7 @@ import { DomainConflictError, DomainNotFoundError } from "@/modules/site-config/
 import { CommerceNotConfiguredError } from "@/composition/make-commerce-gateway";
 import { UnsafeUrlError, ResponseTooLargeError } from "@/lib/utils/safe-url";
 import { StorageNotConfiguredError } from "@/lib/s3";
+import { FunnelUrlError } from "@/lib/funnels/funnel-url-path";
 import { TagValidationError } from "@/lib/funnels/tags";
 import { PageLockedError } from "@/lib/pages/page-lock";
 import { McpRequestError } from "./tool-errors";
@@ -16,12 +17,15 @@ export const COMMERCE_NOT_CONFIGURED_MESSAGE =
 // connection strings or provider payloads, so it must stay in the server log.
 export function userFacingToolMessage(err: unknown): string | null {
   if (err instanceof McpRequestError) return err.message;
+  // A plugin bundles its own code, so its refusals are recognised by name, not by class.
+  if (err instanceof Error && err.name === "PluginToolError") return err.message;
   if (err instanceof PageLockedError) return `${err.code}: ${err.message}`;
   if (err instanceof CommerceNotConfiguredError) return COMMERCE_NOT_CONFIGURED_MESSAGE;
   if (
     err instanceof PageDashboardError ||
     err instanceof FunnelNotFoundError ||
     err instanceof TagValidationError ||
+    err instanceof FunnelUrlError ||
     err instanceof DomainNotFoundError ||
     err instanceof DomainConflictError ||
     err instanceof FunnelStepError ||

@@ -287,6 +287,39 @@ describe('PageDashboardService', () => {
     expect(repo.tenantInvalidations).toBe(1);
   });
 
+  describe('funnel URLs', () => {
+    beforeEach(() => {
+      domains.funnelUrls = [{ domainId: 'd1', path: 'sale', funnelName: 'Summer' }];
+    });
+    const taken = { status: 400, message: 'Slug "sale" is already used on a.com as the URL of funnel "Summer"' };
+
+    it('blocks creating, renaming, attaching or copying a page onto one', async () => {
+      await expect(svc.create({ name: 'P', slug: 'sale', type: 'custom', domainIds: ['d1'] })).rejects.toMatchObject(taken);
+      seed('p1', 'home', ['d1']);
+      seed('p2', 'sale', ['d2']);
+      await expect(svc.update('p1', { slug: 'sale' })).rejects.toMatchObject(taken);
+      await expect(svc.update('p2', { domainIds: ['d1', 'd2'] })).rejects.toMatchObject(taken);
+      await expect(svc.copy({ sourcePageId: 'p1', slug: 'sale' })).rejects.toMatchObject(taken);
+      await expect(svc.create({ name: 'P', slug: 'sale', type: 'custom', domainIds: ['d3'] })).resolves.toBeTruthy();
+    });
+
+    it('refuses to detach a checkout that opens the funnel from the URL domain', async () => {
+      seed('co', 'checkout', ['d1', 'd2'], { name: 'Checkout', type: 'CHECKOUT' });
+      domains.pageTypes.set('co', 'CHECKOUT');
+      domains.funnels = [{ funnelName: 'Summer', pageIds: ['co'], urlDomain: { id: 'd1', host: 'a.com' } }];
+      const refused = { status: 400, message: expect.stringContaining('Funnel "Summer": The funnel URL is on a.com') };
+      await expect(svc.update('co', { domainIds: ['d2'] })).rejects.toMatchObject(refused);
+      await expect(svc.detachFromDomain('d1', ['co'])).rejects.toMatchObject(refused);
+      await svc.update('co', { domainIds: ['d1'] });
+    });
+
+    it('drops cached lookups when a page is deleted', async () => {
+      seed('p1', 'home', ['d1']);
+      await svc.delete('p1');
+      expect(repo.tenantInvalidations).toBe(1);
+    });
+  });
+
   describe('attachToDomain post-checkout coverage', () => {
     beforeEach(() => {
       domains.realAttach = true;

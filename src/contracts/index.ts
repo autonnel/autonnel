@@ -8,6 +8,7 @@ import type { PagesContracts } from './pages';
 import type { ShopContracts } from './shop';
 import type { StatsContracts } from './stats';
 import type { AdsContracts } from './ads';
+import type { TagsContracts } from './tags';
 import type { AnalyticsDiagnosticsContracts } from './analytics-diagnostics';
 
 export interface ApiContracts
@@ -21,6 +22,7 @@ export interface ApiContracts
     ShopContracts,
     StatsContracts,
     AdsContracts,
+    TagsContracts,
     AnalyticsDiagnosticsContracts {}
 
 export type ApiKey = keyof ApiContracts;

@@ -202,3 +202,32 @@ describe('withPropagatedParams', () => {
     expect(withPropagatedParams('/upsell')).toBe('/upsell?funnelId=f1');
   });
 });
+
+describe('next step identity', () => {
+  const base = 'https://a.test/lp';
+  const stubVisitor = (visitorId?: string) => {
+    (globalThis as { window?: unknown }).window = { __AUTONNEL_VISITOR_ID__: visitorId };
+  };
+  afterEach(() => {
+    delete (globalThis as { window?: unknown }).window;
+  });
+
+  it('puts the visitor id on a same-host funnel step link, for browsers that lost the cookie', () => {
+    stubVisitor('v1');
+    expect(applyParamsToHref('/n/f1/next', {}, base)).toBe('/n/f1/next?anid=v1');
+    expect(applyParamsToHref('https://a.test/n/f1/next', { fbclid: 'x' }, base)).toBe(
+      'https://a.test/n/f1/next?fbclid=x&anid=v1',
+    );
+  });
+
+  it('leaves every other link without it', () => {
+    stubVisitor('v1');
+    expect(applyParamsToHref('/checkout', {}, base)).toBeNull();
+    expect(applyParamsToHref('https://other.test/n/f1/next', {}, base)).toBeNull();
+  });
+
+  it('adds nothing when the page is not tracked', () => {
+    stubVisitor(undefined);
+    expect(applyParamsToHref('/n/f1/next', {}, base)).toBeNull();
+  });
+});

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  checkoutEntryOffDomain,
   chooseDefaultDomainId,
   findPostCheckoutCoverageViolation,
   missingHosts,
@@ -114,5 +115,20 @@ describe("postCheckoutCoverageMessage", () => {
     expect(
       postCheckoutCoverageMessage({ stepName: "Upsell", checkoutName: "Checkout", missing: ["a.com", "b.com"] }),
     ).toBe('Step "Upsell" must be on every domain of checkout "Checkout"; missing: a.com, b.com');
+  });
+});
+
+describe('checkoutEntryOffDomain', () => {
+  const ref = (id: string) => ({ id, host: `${id}.com`, isPrimary: false, isDefault: false, attachedAt: new Date(0) });
+  const page = (id: string, type: string, domains: string[]) => ({ id, name: id, type, domains: domains.map(ref) });
+
+  it('names a checkout that opens the funnel and is not on the URL domain', () => {
+    expect(checkoutEntryOffDomain([page('ty', 'THANKYOU', ['a']), page('co', 'CHECKOUT', ['a'])], 'b')?.id).toBe('co');
+    expect(checkoutEntryOffDomain([page('co', 'CHECKOUT', ['a', 'b'])], 'b')).toBeNull();
+  });
+
+  it('does not apply when a landing page opens the funnel, or when nothing does', () => {
+    expect(checkoutEntryOffDomain([page('co', 'CHECKOUT', ['a']), page('lp', 'CUSTOM', [])], 'b')).toBeNull();
+    expect(checkoutEntryOffDomain([page('ty', 'THANKYOU', [])], 'b')).toBeNull();
   });
 });

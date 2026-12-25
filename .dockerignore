@@ -22,3 +22,10 @@ Dockerfile
 .wrangler
 wrangler.toml
 .astro
+docker-compose.build.yml
+prisma/composed
+packages/*/node_modules
+.autonnel/
+.dev.vars
+.autonnel-probe-*
+packages/.*.staging

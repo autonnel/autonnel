@@ -16,7 +16,7 @@ interface RoleSummary {
   userCount?: number;
 }
 
-type UserRow = MemberDto;
+type UserRow = MemberDto & { code: string | null };
 type InvitationRow = InvitationDto;
 
 interface UsersPanelProps {
@@ -140,6 +140,49 @@ function RoleDropdown({
         </div>,
         document.body,
       )}
+    </div>
+  );
+}
+
+function CodeInput({ user, onSaved }: { user: UserRow; onSaved: (userId: string, code: string | null) => void }) {
+  const [value, setValue] = useState(user.code ?? '');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function save() {
+    const next = value.trim() || null;
+    if (next === user.code) return setError(null);
+    setSaving(true);
+    setError(null);
+    try {
+      const res = await apiCall('PUT /api/permissions/users/:userId/code', { code: next }, { params: { userId: user.id } });
+      onSaved(user.id, res.code);
+      setValue(res.code ?? '');
+    } catch (err) {
+      setError(err instanceof ApiCallError ? err.message : 'Failed to save');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div>
+      <Input
+        aria-label={`Code of ${user.email ?? user.id}`}
+        className="h-8 w-[120px] font-ds-mono"
+        value={value}
+        maxLength={10}
+        placeholder="Not set"
+        disabled={saving}
+        aria-invalid={error ? true : undefined}
+        onChange={(e) => setValue(e.target.value.toUpperCase())}
+        onBlur={() => void save()}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') e.currentTarget.blur();
+          if (e.key === 'Escape') { setValue(user.code ?? ''); setError(null); }
+        }}
+      />
+      {error && <div role="alert" className="mt-1 text-[11.5px] text-ds-badText">{error}</div>}
     </div>
   );
 }
@@ -273,6 +316,7 @@ export default function UsersPanel({ initialUsers, initialRoles, initialInvitati
               <thead className="bg-ds-surface2 border-y border-ds-line">
                 <tr>
                   <th className="px-5 py-2.5 text-[11.5px] uppercase tracking-[0.02em] font-medium text-ds-muted text-left">Account</th>
+                  <th className="px-5 py-2.5 text-[11.5px] uppercase tracking-[0.02em] font-medium text-ds-muted text-left w-[150px]">Code</th>
                   <th className="px-5 py-2.5 text-[11.5px] uppercase tracking-[0.02em] font-medium text-ds-muted text-left w-[220px]">Role</th>
                   <th className="px-5 py-2.5 text-[11.5px] uppercase tracking-[0.02em] font-medium text-ds-muted text-left w-[100px]">Status</th>
                   <th className="px-5 py-2.5 text-[11.5px] uppercase tracking-[0.02em] font-medium text-ds-muted text-right w-[130px]"></th>
@@ -295,6 +339,12 @@ export default function UsersPanel({ initialUsers, initialRoles, initialInvitati
                           <div className="text-[11.5px] text-ds-muted truncate font-ds-mono tabular">{u.email}</div>
                         </div>
                       </div>
+                    </td>
+                    <td className="px-5 py-3 border-b border-[#F3F4F6]">
+                      <CodeInput
+                        user={u}
+                        onSaved={(userId, code) => setUsers((prev) => prev.map((x) => (x.id === userId ? { ...x, code } : x)))}
+                      />
                     </td>
                     <td className="px-5 py-3 border-b border-[#F3F4F6]">
                       <RoleDropdown
@@ -333,6 +383,7 @@ export default function UsersPanel({ initialUsers, initialRoles, initialInvitati
                           </div>
                         </div>
                       </td>
+                      <td className="px-5 py-3 border-b border-[#F3F4F6]" />
                       <td className="px-5 py-3 border-b border-[#F3F4F6]">
                         <span className="text-[12.5px] text-ds-ink">{inv.role}</span>
                       </td>

@@ -3,7 +3,7 @@ title: Funnels and steps
 summary: How a funnel's steps work, how visitors move through them, and how to build or change a funnel with the funnel tools.
 ---
 
-A funnel is a name, an optional description, tags, and an ordered list of steps. A step is only `{ stepSlug, pageId }`: there is no stored step type, order field or step id. The step's role comes from the referenced page's type.
+A funnel is a name, an optional description, tags, an optional URL of its own, and an ordered list of steps. A step is only `{ stepSlug, pageId }`: there is no stored step type, order field or step id. The step's role comes from the referenced page's type.
 
 ## Page types and roles
 
@@ -21,9 +21,20 @@ A page's type is fixed at creation. Visitors move in workflow order, whatever th
 
 `create_funnel` adds the thank-you and error steps first (creating those pages from templates if none exist), so pages you add later come after them in the stored list. Things that read the raw stored order:
 
-- `get_funnel` returns `entryStepSlug` as the first stored step, which can be the thank-you page. To find the real entry, take the first landing page, else the checkout page.
+- `get_funnel` returns `entryStepSlug` as the first stored step, which can be the thank-you page. To send visitors to the funnel, use `entryUrl`, which is the real entry address.
 - A/B funnel arms redirect to the target funnel's first stored step.
 - Analytics treat only a leading run of landing pages as LP1/LP2 (see `guide:analytics-metrics`).
+
+## Funnel URL
+
+- A new funnel gets its own URL automatically when its first landing or checkout page is added: `<page slug>-<number>`, following that page's domain. Funnels created before 1.40.0 have none unless someone set it.
+- Without its own URL, a funnel opens at its first page's address (first landing page, else the checkout page). `url { domain?, path }` on `create_funnel` / `update_funnel` gives it an address of its own that opens the same page. The page's own address keeps working.
+- Without `domain` the URL follows the first page (`followsPage: true`): it works on every domain that page is attached to and moves with it.
+- Use it when several funnels share a first page: visits, ads and cloaking settings then belong to the funnel whose URL was opened.
+- The address must be free: no page and no other funnel on that domain may use it, and the path has no file extension. A checkout page that opens the funnel must be attached to the URL's domain, and so must running experiment variants.
+- Changing or clearing the URL, or removing its domain, makes the old address stop working. After a domain is removed, the same path follows the first page's domain. Ask before doing that while ads point at it.
+- A duplicated funnel gets a new URL of its own; the source's URL is not copied.
+- **Copy ad link** and `entryUrl` use the funnel's URL, else the first page's address with `?funnelId=<id>`. Never drop that parameter: without it, visits to a page shared by several funnels can be recorded under another funnel.
 
 ## Building a funnel
 
@@ -46,7 +57,7 @@ Step slugs must be unique within the funnel. `set_funnel_step_slug` changes a st
 ## Where things live
 
 - Funnel list with tag, LP domain and checkout domain filters: `/funnels`.
-- Funnel tabs: Overview `/funnel/<id>`, Pages, Analytics, Marketing (ad account binding), Experiment (A/B), Custom Code (funnel scripts), Settings (name, description, tags).
-- Tags: free text, trimmed, case-insensitive, at most 20 per funnel and 32 characters each. `update_funnel` replaces the whole list. Tags filter `/funnels`, Page data and `query_metric`.
+- Funnel tabs: Overview `/funnel/<id>`, Pages, Analytics, Marketing (ad account binding), Experiment (A/B), Custom Code (funnel scripts), Settings (name, description, tags, funnel URL).
+- Tags are key and value pairs. Admins create the keys in Settings → Tags (`/settings/tags`, permission `settings.tags`); everyone else picks a key and fills in a value. A key can allow one or several values per object, and can be required, which a new funnel must then have. `tags` on the tools is the default key's values and `attributes` maps every key to its values; `list_tag_keys` lists the keys. Values are trimmed and case-insensitive, at most 32 characters, at most 20 per funnel over all keys. Tags filter `/funnels`, Page data and `query_metric`.
 - Locked pages: a step whose page is locked cannot be replaced, removed or re-slugged (PAGE_LOCKED). Tell the user; do not retry.
 - No funnel versioning or undo. Use `list_audit_log` to see who changed a funnel and how.

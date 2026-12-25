@@ -12,6 +12,7 @@ const { state } = vi.hoisted(() => ({
 }));
 
 const prismaMock = {
+  funnel: { findFirst: vi.fn(async () => null) },
   page: {
     findFirst: vi.fn(async (args: any) => {
       const types: string[] = args?.where?.type?.in ?? [];

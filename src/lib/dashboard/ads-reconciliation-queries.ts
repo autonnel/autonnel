@@ -3,10 +3,10 @@ import { getCurrentTenantId } from '@/lib/tenant/context';
 import { PAID_ORDER_STATUSES } from './funnel-stats-queries';
 import {
   buildPageIndex,
-  normalizeHost,
-  resolvePageId,
-  type FunnelRef,
+  matchPath,
 } from '@/modules/acquisition-ads/domain/services/url-attribution';
+import { FUNNEL_URL_SELECT, funnelUrlOf } from '@/lib/funnels/funnel-url';
+import { withFollowedDomains } from '@/lib/funnels/followed-url';
 import { loadAttributionPages } from '@/modules/acquisition-ads/infra/prisma/attribution-pages';
 
 export interface PlatformMetricRow {
@@ -489,6 +489,9 @@ export interface UnassignedCreativeRow {
   creativeId: string;
   platform: string;
   name: string;
+  externalAdId: string;
+  campaignName: string | null;
+  adsetName: string | null;
   destinationUrl: string | null;
   normalizedPath: string | null;
   matchState: string;
@@ -509,6 +512,9 @@ export async function queryUnassignedCreatives(startDate: string, endDate: strin
       c."id"             AS "creativeId",
       c."platform"       AS "platform",
       c."name"           AS "name",
+      c."externalAdId"   AS "externalAdId",
+      c."campaignName"   AS "campaignName",
+      c."adsetName"      AS "adsetName",
       c."destinationUrl" AS "destinationUrl",
       c."normalizedPath" AS "normalizedPath",
       c."matchState"     AS "matchState",
@@ -520,26 +526,27 @@ export async function queryUnassignedCreatives(startDate: string, endDate: strin
       AND c."manualFunnelId" IS NULL
       AND (c."autoFunnelId" IS NULL OR c."matchState" <> 'MATCHED')
       AND m."date" >= $2::date AND m."date" <= $3::date
-    GROUP BY c."id", c."platform", c."name", c."destinationUrl", c."normalizedPath", c."matchState", m."currency"`;
+    GROUP BY c."id", c."platform", c."name", c."externalAdId", c."campaignName", c."adsetName", c."destinationUrl",
+             c."normalizedPath", c."matchState", m."currency"`;
   const rows = await getBasePrisma().$queryRawUnsafe<any[]>(sql, tenantId, startDate, endDate);
 
   const [pages, funnels] = await Promise.all([
     loadAttributionPages(getBasePrisma() as never, { tenantId }),
-    getBasePrisma().funnel.findMany({ where: { tenantId }, select: { id: true, steps: true } }) as Promise<
-      FunnelRef[]
-    >,
+    getBasePrisma().funnel.findMany({ where: { tenantId }, select: { id: true, steps: true, ...FUNNEL_URL_SELECT } }),
   ]);
-  const index = buildPageIndex(pages, funnels);
+  const index = buildPageIndex(pages, (await withFollowedDomains(getBasePrisma(), funnels)).map((f) => ({ id: f.id, steps: f.steps, url: funnelUrlOf(f) })));
 
   return rows.map((r) => {
     const normalizedPath = r.normalizedPath == null ? null : String(r.normalizedPath);
     const destinationUrl = r.destinationUrl == null ? null : String(r.destinationUrl);
-    const pageId = normalizedPath ? resolvePageId(index, normalizeHost(destinationUrl), normalizedPath) : null;
-    const candidateFunnelIds = pageId ? (index.funnelIdsByPageId.get(pageId) ?? []) : [];
+    const candidateFunnelIds = normalizedPath ? matchPath(destinationUrl ?? normalizedPath, index).candidateFunnelIds : [];
     return {
       creativeId: String(r.creativeId),
       platform: String(r.platform),
       name: String(r.name),
+      externalAdId: String(r.externalAdId),
+      campaignName: r.campaignName == null ? null : String(r.campaignName),
+      adsetName: r.adsetName == null ? null : String(r.adsetName),
       destinationUrl,
       normalizedPath,
       matchState: String(r.matchState),

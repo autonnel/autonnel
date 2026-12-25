@@ -22,6 +22,10 @@ Core analytics live in Analytics → Overview (`/analytics`), Page data (`/analy
 
 A sale is counted in the funnel and host recorded at checkout. Sites are the host the visitor actually loaded, so a funnel served on two domains appears under both.
 
+## When a step is empty or low
+
+Call `diagnose_funnel` with the funnel's id or exact name and the day in question. It shows who reached each page, who clicked a button there, when clicks stopped, and whether visits were recorded under another funnel. In Ad Journey, LP2 shows "-" both for a funnel with one landing page and for a two-page funnel where no ad visit was counted on the second page, so "-" on a two-page funnel means zero, not missing data.
+
 ## Click ID & non-DC only
 
 Ticked by default on Overview, Page data, Interest and the funnel Analytics tab (URL parameter clid=0 turns it off), and clickIdOnly defaults to true in `query_metric`. A visitor counts only if, inside the date range, they viewed a page of that funnel with an ad click id (fbclid, gclid, gbraid, wbraid, ttclid, msclkid) from a network people browse through. Visits from ad platform crawlers and cloud data centers are excluded; events recorded before version 1.13.0 have no network data and are judged on the click id alone. The filter applies to every stage, including orders and revenue, so it lines onsite steps up with the platform's link clicks. Turn it off (clickIdOnly false) to include organic, direct, test and returning visitors; always state which you used.
@@ -32,4 +36,4 @@ Ticked by default on Overview, Page data, Interest and the funnel Analytics tab 
 - Visitors are unique over the whole range, so per-day numbers do not add up to the range total.
 - Today is partial; prefer yesterday or rates for comparisons.
 - Ad spend is stored per ad account reporting day in the account's own timezone (see `guide:ads-and-attribution`), so a range in the site timezone can differ from the platform's numbers.
-- Tags narrow any of these reports to funnels carrying any of the given tags; people limited to some funnels only ever see those funnels.
+- Tags narrow any of these reports to matching funnels: `Key:value`, `Key:` for funnels without that key, or a bare value under any key. Several values of one key are alternatives; different keys must all match. People limited to some funnels only ever see those funnels.

@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const state = vi.hoisted(() => ({
-  funnels: { list: vi.fn(), get: vi.fn(), create: vi.fn(), update: vi.fn(), remove: vi.fn() },
+  funnels: { list: vi.fn(), get: vi.fn(), create: vi.fn(), update: vi.fn(), remove: vi.fn(), previewTags: vi.fn(async () => [] as unknown[]) },
+  tagOverview: vi.fn(),
   createWithDefaults: vi.fn(),
   db: { funnel: { findUnique: vi.fn(), findMany: vi.fn() }, page: { findMany: vi.fn() } },
 }));
@@ -9,9 +10,11 @@ const state = vi.hoisted(() => ({
 vi.mock("@/composition/make-funnel-dashboard", () => ({
   makeFunnelDashboard: () => ({ funnels: state.funnels }),
 }));
+vi.mock("@/composition/make-tags", () => ({ makeTags: () => ({ overview: state.tagOverview }) }));
 vi.mock("@/composition/create-funnel-with-defaults", () => ({
   createFunnelWithDefaults: state.createWithDefaults,
 }));
+vi.mock("@/lib/dashboard/funnels-data", () => ({ loadFunnelViewUrl: async (id: string) => `https://shop.com/entry-of-${id}` }));
 vi.mock("@/composition/authoring-runtime", () => ({
   authoringDepsFromLocals: () => ({ db: state.db }),
 }));
@@ -30,12 +33,13 @@ const byName = (name: string) => {
 beforeEach(() => vi.clearAllMocks());
 
 describe("funnelTools descriptors", () => {
-  it("exposes the five funnel tools", () => {
+  it("exposes the funnel tools", () => {
     expect(funnelTools().map((t) => t.name).sort()).toEqual([
       "create_funnel",
       "delete_funnel",
       "get_funnel",
       "list_funnels",
+      "list_tag_keys",
       "update_funnel",
     ]);
   });
@@ -191,12 +195,39 @@ describe("tags", () => {
   });
 });
 
+describe("attributes", () => {
+  const row = { id: "f1", name: "A", description: null, tags: [], attributes: { Project: ["A"] }, createdAt: new Date(0), updatedAt: new Date(0) };
+
+  it("update_funnel forwards attributes and returns them", async () => {
+    state.funnels.update.mockResolvedValue(row);
+    const out: any = await byName("update_funnel").handler({ funnelId: "f1", attributes: { Project: ["A"] } }, ctx);
+    expect(state.funnels.update).toHaveBeenCalledWith("f1", { attributes: { Project: ["A"] } });
+    expect(out.attributes).toEqual({ Project: ["A"] });
+  });
+
+  it("create_funnel forwards attributes", async () => {
+    state.createWithDefaults.mockResolvedValue(row);
+    await byName("create_funnel").handler({ name: "New", attributes: { Project: ["A"] } }, ctx);
+    expect(state.createWithDefaults).toHaveBeenCalledWith(expect.objectContaining({ name: "New", attributes: { Project: ["A"] } }));
+  });
+
+  it("list_tag_keys returns keys with their values", async () => {
+    state.tagOverview.mockResolvedValue([
+      { id: "k1", name: "Project", multi: false, requiredOn: ["funnel"], isDefault: false, appliesTo: ["funnel", "ad_account"], values: [{ id: "v1", value: "A", counts: { funnel: 2, order: 0, ad_account: 1 } }] },
+    ]);
+    expect(await byName("list_tag_keys").handler({}, ctx)).toEqual({
+      keys: [{ key: "Project", multi: false, requiredOn: ["funnel"], required: true, restricted: false, appliesTo: ["funnel", "ad_account"], values: ["A"] }],
+    });
+  });
+});
+
 describe("funnel previews", () => {
   const current = { id: "f1", name: "A", description: "old", tags: ["x"], createdAt: new Date(0), updatedAt: new Date(0) };
 
   it("update_funnel lists only the provided fields that change", async () => {
     state.funnels.get.mockResolvedValue(current);
     state.db.funnel.findUnique.mockResolvedValue({ id: "f1", steps: [] });
+    state.funnels.previewTags.mockResolvedValueOnce([{ field: "tags", before: "x", after: "Y, z" }]);
     const out = await byName("update_funnel").preview!(
       { funnelId: "f1", name: "A", description: null, tags: [" Y ", "z", "y"] },
       ctx,
@@ -225,5 +256,43 @@ describe("funnel previews", () => {
       expect(err).toBeInstanceOf(McpRequestError);
       expect(err.message).toBe("Funnel not found: nope");
     }
+  });
+});
+
+describe("funnel URL", () => {
+  const url = { domainId: "d1", domain: "shop.com", path: "sale" };
+  const row = { id: "f1", name: "A", description: null, tags: [], url, createdAt: new Date(0), updatedAt: new Date(0) };
+
+  it("is returned as domain and path, with the address in use on get_funnel", async () => {
+    state.funnels.get.mockResolvedValue(row);
+    state.db.funnel.findUnique.mockResolvedValue({ id: "f1", steps: [] });
+    const out: any = await byName("get_funnel").handler({ funnelId: "f1" }, ctx);
+    expect(out.url).toEqual({ domain: "shop.com", path: "sale", followsPage: false });
+    expect(out.entryUrl).toBe("https://shop.com/entry-of-f1");
+  });
+
+  it("is passed on when creating, setting and clearing", async () => {
+    const tool = byName("update_funnel");
+    state.createWithDefaults.mockResolvedValue(row);
+    await byName("create_funnel").handler({ name: "A", url: { domain: "shop.com", path: "sale" } }, ctx);
+    expect(state.createWithDefaults).toHaveBeenCalledWith(expect.objectContaining({ url: { domain: "shop.com", path: "sale" } }));
+    state.funnels.update.mockResolvedValue({ ...row, url: null });
+    await tool.handler(tool.inputSchema.parse({ funnelId: "f1", url: null }), ctx);
+    expect(state.funnels.update).toHaveBeenLastCalledWith("f1", { url: null });
+    expect(() => tool.inputSchema.parse({ funnelId: "f1", url: "https://shop.com/sale" })).toThrow();
+  });
+
+  it("shows the change of address in the preview", async () => {
+    state.funnels.get.mockResolvedValue(row);
+    state.db.funnel.findUnique.mockResolvedValue({ id: "f1", steps: [] });
+    expect(await byName("update_funnel").preview!({ funnelId: "f1", url: { domain: "shop.com", path: "/new" } }, ctx)).toEqual({
+      changes: [{ field: "url", before: "https://shop.com/sale", after: "https://shop.com/new" }],
+    });
+  });
+
+  it("reports a refused address to the caller", async () => {
+    const { FunnelUrlError } = await import("@/lib/funnels/funnel-url-path");
+    const { userFacingToolMessage } = await import("../user-facing-error");
+    expect(userFacingToolMessage(new FunnelUrlError(409, "taken"))).toBe("taken");
   });
 });

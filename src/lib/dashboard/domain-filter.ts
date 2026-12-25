@@ -55,7 +55,7 @@ export function resolveDomainParams(raws: Iterable<string | null | undefined>, o
 
 // Ads land on a funnel's landing pages, so those decide which domain a funnel belongs to. Shared
 // pages (error, thank-you, a common checkout) are attached to many domains and would otherwise pull
-// every funnel that uses them onto each of those domains.
+// every funnel that uses them onto each of those domains. A funnel also belongs to the domain of its own URL.
 const ENTRY_PAGE_TYPES = ['CUSTOM', 'CHECKOUT'];
 
 export function stepPageIds(steps: unknown): string[] {
@@ -74,12 +74,13 @@ export function entryPageIds(pageIds: string[], typeById: Map<string, string>): 
 }
 
 export function funnelIdsForPages(
-  funnels: Array<{ id: string; steps: unknown }>,
+  funnels: Array<{ id: string; steps: unknown; urlDomainId?: string | null }>,
   pageIds: Iterable<string>,
   typeById: Map<string, string> = new Map(),
+  domainIds: string[] = [],
 ): string[] {
   const attached = new Set(pageIds);
   return funnels
-    .filter((f) => entryPageIds(stepPageIds(f.steps), typeById).some((id) => attached.has(id)))
+    .filter((f) => (f.urlDomainId && domainIds.includes(f.urlDomainId)) || entryPageIds(stepPageIds(f.steps), typeById).some((id) => attached.has(id)))
     .map((f) => f.id);
 }

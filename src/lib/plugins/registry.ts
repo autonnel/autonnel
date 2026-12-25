@@ -12,6 +12,7 @@ import type {
   PluginSettingsPanel,
   PluginAgentTool,
   PluginAgentGuide,
+  PluginTaggable,
   PluginCron,
   OrderFact,
   StorefrontGuard,
@@ -58,6 +59,7 @@ export interface PluginRuntimeParts {
   orderFacts: OrderFactsEntry[];
   agentTools: Array<{ pluginName: string; tool: PluginAgentTool }>;
   agentGuides: Array<{ pluginName: string; guide: PluginAgentGuide }>;
+  taggables: Array<{ pluginName: string; taggable: PluginTaggable }>;
   models: Record<string, string[]>;
   auditActions: Record<string, Record<string, PluginAuditActionDef>>;
 }
@@ -72,13 +74,14 @@ interface PluginRegistryState {
   activeSidebarSystemAppend: MenuItem[];
   activeSidebarWorkspaceAppend: MenuItem[];
   activeAnalyticsTabsAppend: MenuItem[];
+  activeFunnelTabsAppend: MenuItem[];
   activeNavHidden: string[];
   runtimeParts: PluginRuntimeParts;
   publicPluginPrefixes: string[];
   publicPluginPaths: string[];
 }
 
-const EMPTY_RUNTIME_PARTS: PluginRuntimeParts = { checkoutGuards: [], storefrontGuards: [], conversionSubscribers: [], jobHandlers: {}, settingsPanels: [], crons: [], orderFacts: [], agentTools: [], agentGuides: [], models: {}, auditActions: {} };
+const EMPTY_RUNTIME_PARTS: PluginRuntimeParts = { checkoutGuards: [], storefrontGuards: [], conversionSubscribers: [], jobHandlers: {}, settingsPanels: [], crons: [], orderFacts: [], agentTools: [], agentGuides: [], taggables: [], models: {}, auditActions: {} };
 
 const STATE_KEY = Symbol.for('autonnel.plugins.registry.state');
 
@@ -95,6 +98,7 @@ function getState(): PluginRegistryState {
       activeSidebarSystemAppend: [],
       activeSidebarWorkspaceAppend: [],
       activeAnalyticsTabsAppend: [],
+      activeFunnelTabsAppend: [],
       activeNavHidden: [],
       runtimeParts: EMPTY_RUNTIME_PARTS,
       publicPluginPrefixes: [],
@@ -146,6 +150,7 @@ export interface ActiveUiSlots {
   sidebarSystemAppend: MenuItem[];
   sidebarWorkspaceAppend: MenuItem[];
   analyticsTabsAppend: MenuItem[];
+  funnelTabsAppend: MenuItem[];
   navHidden: string[];
 }
 
@@ -156,6 +161,7 @@ export function setActiveUiSlots(parts: ActiveUiSlots): void {
   state.activeSidebarSystemAppend = parts.sidebarSystemAppend;
   state.activeSidebarWorkspaceAppend = parts.sidebarWorkspaceAppend;
   state.activeAnalyticsTabsAppend = parts.analyticsTabsAppend;
+  state.activeFunnelTabsAppend = parts.funnelTabsAppend;
   state.activeNavHidden = parts.navHidden;
 }
 
@@ -168,6 +174,7 @@ export function getUiSlotList(id: ListSlotId): MenuItem[] {
   if (id === 'sidebar.system.append') return getState().activeSidebarSystemAppend;
   if (id === 'sidebar.workspace.append') return getState().activeSidebarWorkspaceAppend;
   if (id === 'analytics.tabs.append') return getState().activeAnalyticsTabsAppend;
+  if (id === 'funnel.tabs.append') return getState().activeFunnelTabsAppend;
   return [];
 }
 
@@ -181,6 +188,10 @@ export function getSidebarWorkspaceAppend(): MenuItem[] {
 
 export function getAnalyticsTabsAppend(): MenuItem[] {
   return getState().activeAnalyticsTabsAppend;
+}
+
+export function getFunnelTabsAppend(): MenuItem[] {
+  return getState().activeFunnelTabsAppend;
 }
 
 export function getCheckoutGuards(): CheckoutGuardEntry[] {
@@ -223,6 +234,10 @@ export function getPluginAgentGuides(): Array<{ pluginName: string; guide: Plugi
   return getState().runtimeParts.agentGuides;
 }
 
+export function getPluginTaggables(): Array<{ pluginName: string; taggable: PluginTaggable }> {
+  return getState().runtimeParts.taggables;
+}
+
 export function getPluginModels(pluginName: string): string[] {
   return getState().runtimeParts.models[pluginName] ?? [];
 }
@@ -253,6 +268,7 @@ export function resetUiAndPolicyRegistry(): void {
   state.activeSidebarSystemAppend = [];
   state.activeSidebarWorkspaceAppend = [];
   state.activeAnalyticsTabsAppend = [];
+  state.activeFunnelTabsAppend = [];
   state.activeNavHidden = [];
   state.runtimeParts = EMPTY_RUNTIME_PARTS;
   state.publicPluginPrefixes = [];

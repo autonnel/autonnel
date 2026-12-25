@@ -107,10 +107,12 @@ model Membership {
   userId    String
   roleIds   String[]
   status    String   @default("active")
+  code      String?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   @@unique([tenantId, userId])
+  @@unique([tenantId, code])
   @@index([userId])
   @@map("memberships")
 }
@@ -258,9 +260,15 @@ model Funnel {
   publishState         String   @default("draft")
   publishedPinnedPages Json     @default("[]")
   publishedVersion     Int?
+  // The funnel's own address: renders its first page in place. Set only when both are present.
+  urlDomainId          String?
+  urlPath              String?
   createdAt            DateTime @default(now())
   updatedAt            DateTime @updatedAt
+  urlDomain            Domain?  @relation(fields: [urlDomainId], references: [id], onDelete: SetNull)
+  tagAssignments       TagAssignment[]
 
+  @@unique([urlDomainId, urlPath])
   @@index([tenantId])
   @@map("funnels")
 }
@@ -568,6 +576,7 @@ model Order {
   address           Json?
   paymentProvider   String?
   tags              String[]    @default([])
+  tagAssignments    TagAssignment[]
   createdAt       DateTime    @default(now())
   updatedAt       DateTime    @updatedAt
 
@@ -590,6 +599,75 @@ model OrderTag {
 
   @@unique([tenantId, key])
   @@map("order_tags")
+}
+
+model TagKey {
+  id          String          @id @default(cuid())
+  tenantId    String
+  name        String
+  normalized  String
+  appliesTo   String[]        @default([])
+  multi       Boolean         @default(false)
+  requiredOn  String[]        @default([])
+  // Mirrors 'funnel' in requiredOn so a rollback to 1.35 keeps the rule.
+  required    Boolean         @default(false)
+  // Only values already listed under the key can be assigned.
+  restricted  Boolean         @default(false)
+  isDefault   Boolean         @default(false)
+  position    Int             @default(0)
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+  values      TagValue[]
+  assignments TagAssignment[]
+
+  @@unique([tenantId, normalized])
+  @@map("tag_keys")
+}
+
+model TagValue {
+  id          String          @id @default(cuid())
+  tenantId    String
+  keyId       String
+  value       String
+  normalized  String
+  createdAt   DateTime        @default(now())
+  key         TagKey          @relation(fields: [keyId], references: [id], onDelete: Cascade)
+  assignments TagAssignment[]
+
+  @@unique([keyId, normalized])
+  @@index([tenantId])
+  @@map("tag_values")
+}
+
+// One nullable foreign key per core type, or externalType and externalId for a type a plugin registered;
+// exactly one object per row. slot is "" on a single-value key and the
+// value id on a multi-value key, so the unique indexes also enforce "one value per object".
+model TagAssignment {
+  id             String               @id @default(cuid())
+  tenantId       String
+  keyId          String
+  valueId        String
+  slot           String               @default("")
+  funnelId       String?
+  orderId        String?
+  adConnectionId String?
+  externalType   String?
+  externalId     String?
+  createdAt      DateTime             @default(now())
+  key            TagKey               @relation(fields: [keyId], references: [id], onDelete: Cascade)
+  value          TagValue             @relation(fields: [valueId], references: [id], onDelete: Cascade)
+  funnel         Funnel?              @relation(fields: [funnelId], references: [id], onDelete: Cascade)
+  order          Order?               @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  adConnection   AdAccountConnection? @relation(fields: [adConnectionId], references: [id], onDelete: Cascade)
+
+  @@unique([funnelId, keyId, slot])
+  @@unique([orderId, keyId, slot])
+  @@unique([adConnectionId, keyId, slot])
+  @@unique([tenantId, externalType, externalId, keyId, slot])
+  @@index([keyId])
+  @@index([valueId])
+  @@index([tenantId])
+  @@map("tag_assignments")
 }
 
 model MessageTemplate {
@@ -768,6 +846,7 @@ model AdAccountConnection {
   lastInsightsSyncAt   DateTime?
   credentialKind       String                    @default("OAUTH")
   destinations         AdConversionDestination[]
+  tagAssignments       TagAssignment[]
   createdAt            DateTime                  @default(now())
   updatedAt            DateTime                  @updatedAt
 
@@ -1156,6 +1235,7 @@ model Domain {
   pages     PageDomain[]
   scripts   GlobalScript[]
   files     DomainFile[]
+  funnels   Funnel[]
   paymentBindings DomainPaymentAccount[]
 
   // Uniqueness is GLOBAL, not per tenant: host->tenant routing must resolve to exactly one tenant,

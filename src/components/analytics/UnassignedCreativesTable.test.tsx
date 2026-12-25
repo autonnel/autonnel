@@ -23,6 +23,9 @@ function item(overrides: Partial<UnassignedCreativeVM> = {}): UnassignedCreative
     creativeId: 'cr-1',
     platform: 'META',
     name: 'Spring ad',
+    externalAdId: '1201',
+    campaignName: 'Spring campaign',
+    adsetName: 'Spring set',
     destinationUrl: 'https://x/y',
     normalizedPath: '/y',
     matchState: 'UNMATCHED',
@@ -55,6 +58,13 @@ describe('UnassignedCreativesTable', () => {
   it('renders nothing when there are no unassigned items', () => {
     const { container } = render(<UnassignedCreativesTable items={[]} funnelOptions={FUNNELS} />);
     expect(container.firstChild).toBeNull();
+  });
+
+  it('shows campaign, ad set and ad id so same-named ads can be told apart', () => {
+    render(<UnassignedCreativesTable items={[item()]} funnelOptions={FUNNELS} />);
+    expect(screen.getByText('Spring campaign')).toBeTruthy();
+    expect(screen.getByText('Spring set')).toBeTruthy();
+    expect(screen.getByText('1201')).toBeTruthy();
   });
 
   it('lists every funnel as a candidate for an UNMATCHED creative', () => {

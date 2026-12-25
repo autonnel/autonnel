@@ -43,7 +43,7 @@ export const SECTION_META: Record<
 
 export const MARKETPLACE_SECTION_META = {
   title: 'Marketplace',
-  subtitle: 'Premium template packs — purchase on autonnel.com, then install via npm',
+  subtitle: 'Premium template packs: purchase on autonnel.com, then install via npm',
 };
 
 export function slugifyName(name: string): string {

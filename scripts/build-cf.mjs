@@ -25,6 +25,7 @@ function run(cmd, args) {
   if (result.status !== 0) process.exit(result.status ?? 1);
 }
 
+run('pnpm', ['autonnel', 'schema:sync']);
 run('npx', ['prisma', 'generate']);
 run('node', ['scripts/generate-wrangler.mjs']);
 run('npx', ['astro', 'build', '--config', 'astro.config.cloudflare.mjs']);

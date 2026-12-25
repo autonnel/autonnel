@@ -32,6 +32,10 @@
       "types": "./dist/integration/node-preset.d.ts",
       "import": "./dist/integration/node-preset.js"
     },
+    "./plugins-integration": {
+      "types": "./dist/integration/plugins-integration.d.ts",
+      "import": "./dist/integration/plugins-integration.js"
+    },
     "./api": {
       "types": "./dist/lib/api/guard.d.ts",
       "import": "./dist/lib/api/guard.js"
@@ -139,17 +143,18 @@
   ],
   "scripts": {
     "clean:cache": "node scripts/clean-cache.mjs",
-    "dev": "npm run clean:cache && npx prisma generate && astro dev",
-    "build": "npx prisma generate && astro build && node scripts/build-package.mjs",
+    "dev": "pnpm autonnel schema:sync && npm run clean:cache && npx prisma generate && astro dev",
+    "build": "pnpm autonnel schema:sync && npx prisma generate && astro build && node scripts/build-package.mjs",
     "start": "node ./dist/server/entry.mjs",
+    "autonnel": "tsx src/cli/index.ts",
     "build:package": "node scripts/build-package.mjs",
     "prepublishOnly": "npm run build:package",
     "generate:wrangler": "node scripts/generate-wrangler.mjs",
     "build:cf": "node scripts/build-cf.mjs",
-    "dev:cf": "npm run clean:cache && npx prisma generate && astro dev --config astro.config.cloudflare.mjs",
+    "dev:cf": "pnpm autonnel schema:sync && npm run clean:cache && npx prisma generate && astro dev --config astro.config.cloudflare.mjs",
     "preview:cf": "npm run build:cf && wrangler dev",
     "deploy:cf": "npm run build:cf && wrangler deploy",
-    "db:push": "npx prisma db push",
+    "db:push": "pnpm autonnel schema:sync && npx prisma db push",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
@@ -228,6 +233,7 @@
     "@vitest/coverage-v8": "^3.2.4",
     "astro": "^6.4.8",
     "jsdom": "^29.1.0",
+    "tsx": "^4.23.15",
     "typescript": "^5.8.3",
     "vitest": "^3.2.4",
     "wrangler": "^4.107.0"

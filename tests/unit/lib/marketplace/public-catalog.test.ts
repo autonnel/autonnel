@@ -26,7 +26,7 @@ describe('getMarketplaceCatalogUrl', () => {
 });
 
 describe('fetchMarketplaceTemplatePacks', () => {
-  it('maps the public DTO subset and queries kind=template', async () => {
+  it('maps the public DTO subset of template items from the full catalog', async () => {
     const fetchMock = vi.fn(async () => ({
       ok: true,
       json: async () => ({
@@ -55,15 +55,17 @@ describe('fetchMarketplaceTemplatePacks', () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const calledUrl = fetchMock.mock.calls[0][0] as string;
-    expect(calledUrl).toContain('/api/marketplace/items.json?kind=template');
+    expect(calledUrl).toBe('https://autonnel.com/api/marketplace/items.json');
     expect(packs).toEqual([
       {
         slug: 'atelier',
+        kind: 'template',
         title: 'Atelier',
         tagline: 'Quiet-luxury fragrance funnel.',
         category: 'Beauty',
         priceCents: 5900,
-        heroImage: '/marketplace/heroes/atelier.svg',
+        currency: 'usd',
+        heroImage: 'https://autonnel.com/marketplace/heroes/atelier.svg',
         npmPackage: '@autonnel/template-atelier',
       },
     ]);

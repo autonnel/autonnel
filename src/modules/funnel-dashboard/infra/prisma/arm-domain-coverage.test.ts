@@ -38,6 +38,17 @@ describe('PrismaArmDomainCoverage', () => {
     expect(await sut.missingHostsForArm('f1', { targetPageId: 'v2' })).toBeNull();
   });
 
+  it('counts the funnel URL domain as one the variant must cover', async () => {
+    const db = makeDb([{ funnelId: 'f1', status: 'running', winnerArmId: null, arms: [{ id: 'a1', targetPageId: 'v2', targetFunnelId: null }] }]);
+    db.funnel.findFirst.mockResolvedValue({
+      steps: [{ stepSlug: 'lp', pageId: 'landing' }], urlPath: 'sale', urlDomain: { id: 'c.com', host: 'c.com' },
+    } as never);
+    const sut = new PrismaArmDomainCoverage(db as never);
+    expect(await sut.missingHostsForArm('f1', { targetPageId: 'v2' })).toEqual({ pageName: 'Variant Full', missing: ['c.com'] });
+    expect(await sut.gapForFunnelUrl('f1', { id: 'c.com', host: 'c.com' })).toEqual({ pageName: 'Variant Full', missing: ['c.com'] });
+    expect(await sut.gapForFunnelUrl('f1', { id: 'a.com', host: 'a.com' })).toBeNull();
+  });
+
   describe('gapAfterPageDomainChange', () => {
     const running = (arms: unknown[], over: Record<string, unknown> = {}) => [
       { funnelId: 'f1', status: 'running', winnerArmId: null, arms, ...over },

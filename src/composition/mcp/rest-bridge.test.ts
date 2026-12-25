@@ -262,6 +262,14 @@ describe("toolRoute", () => {
     expect(body.error).toBe("Page not found");
   });
 
+  it("maps a refused funnel URL to its status and reason", async () => {
+    const { FunnelUrlError } = await import("@/lib/funnels/funnel-url-path");
+    state.handler.mockRejectedValue(new FunnelUrlError(409, "shop.com/sale is taken"));
+    const res = (await toolRoute("update_page")(ctx({ body: { pageId: "p1" } }))) as Response;
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: "shop.com/sale is taken" });
+  });
+
   it("maps unconfigured storage to 412 instead of a generic 500", async () => {
     const { StorageNotConfiguredError } = await import("@/lib/s3");
     state.handler.mockRejectedValue(new StorageNotConfiguredError());

@@ -62,6 +62,12 @@ describe('matchPath', () => {
     });
   });
 
+  it('takes the funnel named in the link when it uses the page', () => {
+    const [named] = matchPath('https://any-domain.example/shared-lp', index).candidateFunnelIds;
+    expect(matchPath(`https://any-domain.example/shared-lp?funnelId=${named}`, index)).toMatchObject({ state: 'MATCHED', funnelId: named });
+    expect(matchPath('https://any-domain.example/shared-lp?funnelId=other', index).state).toBe('AMBIGUOUS');
+  });
+
   it('reports AMBIGUOUS when the page is referenced by several funnels', () => {
     const m = matchPath('https://any-domain.example/shared-lp', index);
     expect(m.state).toBe('AMBIGUOUS');
@@ -130,5 +136,34 @@ describe('normalizeHost', () => {
     expect(normalizeHost('/lp')).toBeNull();
     expect(normalizeHost('not a url')).toBeNull();
     expect(normalizeHost(null)).toBeNull();
+  });
+});
+
+describe('funnel URLs', () => {
+  const index = buildPageIndex(
+    [
+      { id: 'lp', slug: 'lp', hosts: ['shop.com'] },
+      { id: 'other', slug: 'sale', hosts: ['b.com'] },
+    ],
+    [
+      { id: 'f1', steps: [{ pageId: 'lp' }], url: { domain: 'shop.com', path: 'Sale' } },
+      { id: 'f2', steps: [{ pageId: 'lp' }, { pageId: 'other' }] },
+    ],
+  );
+
+  it('resolves an ad on a funnel URL to that funnel, even when its page is shared', () => {
+    expect(matchPath('https://shop.com/sale/?fbclid=1', index)).toMatchObject({ funnelId: 'f1', candidateFunnelIds: ['f1'], state: 'MATCHED' });
+  });
+
+  it('only counts on its own domain', () => {
+    expect(matchPath('https://b.com/sale', index)).toMatchObject({ pageId: 'other', funnelId: 'f2' });
+  });
+
+  it('keeps an exact page address ahead of a funnel URL that differs only in case', () => {
+    const clash = buildPageIndex([{ id: 'p', slug: 'sale', hosts: ['shop.com'] }], [
+      { id: 'f1', steps: [], url: { domain: 'shop.com', path: 'SALE' } },
+      { id: 'f2', steps: [{ pageId: 'p' }] },
+    ]);
+    expect(matchPath('https://shop.com/sale', clash)).toMatchObject({ pageId: 'p', funnelId: 'f2' });
   });
 });

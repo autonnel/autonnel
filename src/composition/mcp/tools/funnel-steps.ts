@@ -16,7 +16,7 @@ export function funnelStepTools(): AnyMcpToolDefinition[] {
       name: "add_funnel_page",
       title: "Add page to funnel",
       description:
-        "Append a step referencing an existing page. stepSlug is required and must be unique within the funnel - it forms the step URL /n/{funnelId}/{stepSlug}. The step's role in the flow comes from the page's own type, so there is no pageType argument.",
+        "Append a step referencing an existing page. stepSlug is required and must be unique within the funnel - it forms the step URL /n/{funnelId}/{stepSlug}. The step's role in the flow comes from the page's own type, so there is no pageType argument. Adding the first landing or checkout page to a funnel without a url gives it one automatically that follows that page's domain (read it with get_funnel).",
       requiredFeature: "FUNNELS",
       writeAccess: true,
       inputSchema: z

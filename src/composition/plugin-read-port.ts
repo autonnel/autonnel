@@ -8,9 +8,15 @@ import { checkHasUnpublishedChanges } from '../components/page-editor/checkHasUn
 import type { Page as EditorPage } from '../components/page-editor/types';
 import { PrismaAttributionStore } from '../modules/acquisition-ads/infra/prisma/attribution.store';
 import type { PluginLlmPort, PluginReadExternalConversion, PluginReadOrder, PluginReadPaymentIntent, PluginReadPort, ReadCursor } from '../lib/plugins/types';
+import { FUNNEL_URL_SELECT, funnelUrlOf } from '../lib/funnels/funnel-url';
+import { withFollowedDomains } from '../lib/funnels/followed-url';
+import { makeTags } from './make-tags';
+import { firstPageIdOf } from '../lib/funnel-step-order';
 import { resolveVisibleFunnels } from '../lib/policy/visible-funnels';
+import { getPermissionRepository } from '../lib/rbac/repository';
 import { paymentMethodKey } from '../lib/analytics/payment-methods';
 import { readOrdersByBuyer, readPaymentMethods, readPendingIntentsByBuyer } from './plugin-read-port-buyer';
+import { readPaypalAccessTokens } from './plugin-read-port-paypal';
 import { readAdCountryMetrics, readAdCreatives, readAdMetrics, readAdMetricsByHour, readAdSyncStatus } from './plugin-read-port-ads';
 
 export const READ_SETTLE_LAG_MS = 30_000;
@@ -334,22 +340,34 @@ export function makePluginReadPort(): PluginReadPort {
     ordersByBuyer: readOrdersByBuyer,
     pendingIntentsByBuyer: readPendingIntentsByBuyer,
     async paymentMethods() { return readPaymentMethods(); },
+    paypalAccessTokens: readPaypalAccessTokens,
     async domains() {
       return getTenantPrisma().domain.findMany({ select: { id: true, host: true }, orderBy: [{ isPrimary: 'desc' }, { host: 'asc' }] });
     },
+    tagKeys: (entity) => makeTags().keys(entity),
     async funnels() {
-      const rows = await getTenantPrisma().funnel.findMany({
+      const db = getTenantPrisma();
+      const rows = await withFollowedDomains(db, await db.funnel.findMany({
         orderBy: { createdAt: 'asc' },
-        select: { id: true, name: true, tags: true, steps: true },
-      });
-      return rows.map((f) => ({
+        select: { id: true, name: true, steps: true, ...FUNNEL_URL_SELECT },
+      }));
+      const tags = makeTags();
+      const [tagKeys, held] = await Promise.all([tags.keys('funnel'), tags.attributesOf('funnel', rows.map((f) => f.id))]);
+      const defaultKey = tagKeys.find((k) => k.isDefault)?.name ?? '';
+      const funnels = rows.map((f) => ({
         id: f.id,
         name: f.name,
-        tags: f.tags ?? [],
+        tags: held.get(f.id)?.[defaultKey] ?? [],
+        attributes: held.get(f.id) ?? {},
         steps: (Array.isArray(f.steps) ? (f.steps as Array<{ pageId?: unknown; stepSlug?: unknown }>) : [])
           .filter((s) => typeof s?.pageId === 'string' && typeof s?.stepSlug === 'string')
           .map((s) => ({ pageId: s.pageId as string, stepSlug: s.stepSlug as string })),
+        url: ((url) => url && { host: url.domain, path: url.path })(funnelUrlOf(f)),
       }));
+      const pageIds = [...new Set(funnels.flatMap((f) => f.steps.map((s) => s.pageId)))];
+      const pages = pageIds.length === 0 ? [] : await db.page.findMany({ where: { id: { in: pageIds } }, select: { id: true, type: true } });
+      const typeById = new Map(pages.map((p) => [p.id, p.type as string | null]));
+      return funnels.map((f) => ({ ...f, firstPageId: firstPageIdOf(f.steps, typeById) }));
     },
 
     async catalogProducts() {
@@ -405,6 +423,8 @@ export function makePluginReadPort(): PluginReadPort {
 
     convertMinor: (amountMinor, from, to, date) => convertMinor(amountMinor, from, to, date),
     visibleFunnels: (userId) => resolveVisibleFunnels({ id: userId }),
+    userCode: (userId) => getPermissionRepository().getUserCode(userId),
+    members: async () => (await getPermissionRepository().listAllUsersWithRoles()).map(({ id, name, code }) => ({ id, name, code })),
     reportingCurrency: async () => (await getCurrencySettings()).reportingCurrency,
     siteTimezone: () => getSiteTimezone(),
   };

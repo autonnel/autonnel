@@ -17,13 +17,14 @@ interface PageRow {
 const h = vi.hoisted(() => ({
   visible: { all: true, funnelIds: [] as string[] } as { all: boolean; funnelIds?: string[] },
   pages: [] as PageRow[],
-  funnels: [] as Array<{ id: string; steps: Array<{ stepSlug: string; pageId: string }> }>,
+  funnels: [] as Array<{ id: string; steps: Array<{ stepSlug: string; pageId: string }>; urlPath?: string; urlDomain?: { id: string; host: string } }>,
   sessions: new Map<string, { visits: number; adVisits: number; lastVisitAt: Date | null }>(),
   sessionCalls: [] as Array<{ tenantId: string; ids?: string[]; days?: number; since?: Date }>,
   byHost: null as null | ((host: string, slug: string) => unknown),
 }));
 
-const pageMatches = (p: PageRow, where: any) => {
+const pageMatches = (p: PageRow, where: any): boolean => {
+  if (where?.OR && !where.OR.some((w: any) => pageMatches(p, w))) return false;
   if (where?.id !== undefined) {
     if (typeof where.id === "string" && p.id !== where.id) return false;
     if (where.id?.in && !where.id.in.includes(p.id)) return false;
@@ -70,6 +71,12 @@ vi.mock("@/lib/storefront/sibling-hosts", () => ({
       out.set(id, `https://${host}/${p.slug}`);
     }
     return out;
+  },
+}));
+vi.mock("@/lib/storefront/funnel-url-lookup", () => ({
+  findFunnelEntryByUrl: async (host: string, slug: string) => {
+    const f = h.funnels.find((x) => x.urlDomain?.host === host && x.urlPath === slug);
+    return f ? { funnelId: f.id, pageId: f.steps[0].pageId } : null;
   },
 }));
 vi.mock("@/lib/storefront/find-page-by-host", () => ({
@@ -147,6 +154,7 @@ describe("list_live_pages", () => {
       url: "https://shop.example/lp1",
       host: "shop.example",
       slug: "lp1",
+      funnelUrl: null,
       funnelId: "f1",
       stepSlug: "lp",
       nextStepUrl: "https://pay.example/co1",
@@ -364,5 +372,57 @@ describe("list_live_links", () => {
     const changed = await call("list_live_links", {});
     expect(docLoads()).toEqual([["lp1"]]);
     expect(changed.links.filter((l: any) => l.pageId === "lp1").map((l: any) => l.url)).toEqual(["https://pay.example/co1", "https://shop.example/new"]);
+  });
+});
+
+describe("funnel URLs", () => {
+  beforeEach(() => {
+    h.pages = [page({ id: "nodomain", hosts: [], publishedData: { content: [{ type: "Button", props: { href: "/next" } }] } }), page({ id: "lp1" })];
+    h.funnels = [
+      { id: "f1", steps: [{ stepSlug: "a", pageId: "nodomain" }], urlPath: "sale", urlDomain: { id: "d1", host: "shop.example" } },
+      { id: "f2", steps: [{ stepSlug: "b", pageId: "lp1" }], urlPath: "two", urlDomain: { id: "d2", host: "two.example" } },
+    ];
+    h.sessions = new Map(["nodomain", "lp1"].map((id) => [id, { visits: 5, adVisits: 0, lastVisitAt: null }]));
+  });
+
+  it("lists a page that is only reachable through its funnel's URL", async () => {
+    const { pages } = await call("list_live_pages", {});
+    const byId = new Map(pages.map((p: any) => [p.pageId, p]));
+    expect(byId.get("nodomain")).toMatchObject({ url: "https://shop.example/sale", host: "shop.example", funnelUrl: "https://shop.example/sale" });
+    expect(byId.get("lp1")).toMatchObject({ url: "https://shop.example/lp1", funnelUrl: "https://two.example/two" });
+  });
+
+  it("lists only the next step of the funnel whose URL was given", async () => {
+    h.pages.push(page({ id: "co1", type: "CHECKOUT" }), page({ id: "co2", type: "CHECKOUT" }));
+    h.funnels = [
+      { id: "f1", steps: [{ stepSlug: "a", pageId: "lp1" }, { stepSlug: "c", pageId: "co1" }] },
+      { id: "f2", steps: [{ stepSlug: "a", pageId: "lp1" }, { stepSlug: "c", pageId: "co2" }], urlPath: "two", urlDomain: { id: "d1", host: "shop.example" } },
+    ];
+    const { links } = await call("get_page_links", { url: "https://shop.example/two" });
+    expect(links.map((l: any) => l.source)).toEqual(["funnel:f2"]);
+    h.visible = { all: false, funnelIds: ["f1"] };
+    await expect(call("get_page_links", { url: "https://shop.example/two" })).rejects.toThrow(/not found or not visible/);
+  });
+
+  it("filters by host on the funnel URL too", async () => {
+    const { pages } = await call("list_live_pages", { host: "two.example" });
+    expect(pages).toEqual([expect.objectContaining({ pageId: "lp1", url: "https://two.example/two", host: "two.example" })]);
+  });
+
+  it("hides the URL of a funnel the caller cannot see", async () => {
+    h.visible = { all: false, funnelIds: ["f2"] };
+    expect((await call("list_live_pages", {})).pages.map((p: any) => p.pageId)).toEqual(["lp1"]);
+  });
+
+  it("counts the funnel URL host as covered", async () => {
+    const rows = await liveCoveragePages({ days: 1, minVisits: 1 });
+    expect(rows.find((r) => r.pageId === "nodomain")!.hosts).toEqual(["shop.example"]);
+  });
+
+  it("reads page links by funnel URL", async () => {
+    const out = await call("get_page_links", { url: "https://shop.example/sale?x=1" });
+    expect(out).toMatchObject({ pageId: "nodomain", url: "https://shop.example/sale" });
+    expect(out.links[0].url).toBe("https://shop.example/next");
+    expect((await call("get_page_links", { pageId: "nodomain" })).url).toBe("https://shop.example/sale");
   });
 });

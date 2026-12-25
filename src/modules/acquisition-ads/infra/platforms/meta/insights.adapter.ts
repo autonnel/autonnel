@@ -8,7 +8,7 @@ import type {
 } from '../../../application/ports/outbound';
 import { createLogger } from '@/lib/logger';
 import { metaCapability } from './capability';
-import { parseMetaCreative } from './creative-content';
+import { metaCreativeLink, parseMetaCreative } from './creative-content';
 
 type FetchLike = typeof fetch;
 
@@ -287,11 +287,7 @@ export class MetaInsightsAdapter implements AdInsightsPort {
       const json = (await res.json()) as { data?: any[]; paging?: { next?: string } };
       for (const d of json.data ?? []) {
         const creative = d.creative ?? {};
-        const link =
-          creative.object_story_spec?.link_data?.link ??
-          creative.object_story_spec?.video_data?.call_to_action?.value?.link ??
-          null;
-        const entry: { link: string | null; creative?: CreativeContent } = { link: link ? String(link) : null };
+        const entry: { link: string | null; creative?: CreativeContent } = { link: metaCreativeLink(creative) };
         if (withCreative) entry.creative = parseMetaCreative(creative);
         out.set(String(d.id), entry);
       }

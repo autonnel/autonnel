@@ -5,6 +5,8 @@ const state = vi.hoisted(() => ({
   markDelivered: vi.fn(),
   setTags: vi.fn(),
   previewTags: vi.fn(),
+  setAttributes: vi.fn(),
+  previewAttributes: vi.fn(),
   loadStatsData: vi.fn(),
 }));
 
@@ -13,7 +15,7 @@ vi.mock("@/composition/order-fulfillment-deps", () => ({
   buildOrderFulfillmentDeps: () => ({}),
 }));
 vi.mock("@/composition/make-order-fulfillment", () => ({
-  makeOrderFulfillment: () => ({ markOrderDelivered: { execute: state.markDelivered }, orderTags: { set: state.setTags, preview: state.previewTags } }),
+  makeOrderFulfillment: () => ({ markOrderDelivered: { execute: state.markDelivered }, orderTags: { set: state.setTags, preview: state.previewTags, setAttributes: state.setAttributes, previewAttributes: state.previewAttributes } }),
 }));
 vi.mock("@/composition/analytics/make-stats", () => ({ loadStatsData: state.loadStatsData }));
 
@@ -233,9 +235,18 @@ describe("order tags over MCP", () => {
   });
 
   it("set_order_tags returns the stored tags", async () => {
-    state.setTags.mockResolvedValue({ state: "OK", tags: ["VIP"] });
-    expect(await byName("set_order_tags").handler({ orderId: "o1", tags: ["vip"] }, ctx as never)).toEqual({ orderId: "o1", tags: ["VIP"] });
+    state.setTags.mockResolvedValue({ state: "OK", tags: ["VIP"], attributes: { name: ["VIP"] } });
+    expect(await byName("set_order_tags").handler({ orderId: "o1", tags: ["vip"] }, ctx as never)).toEqual({ orderId: "o1", tags: ["VIP"], attributes: { name: ["VIP"] } });
     expect(state.setTags).toHaveBeenCalledWith("o1", ["vip"]);
+  });
+
+  it("set_order_tags sets other keys through attributes, but not together with tags", async () => {
+    state.setAttributes.mockResolvedValue({ state: "OK", tags: [], attributes: { Reason: ["late"] } });
+    const tool = byName("set_order_tags");
+    expect(await tool.handler({ orderId: "o1", attributes: { Reason: ["late"] } }, ctx as never)).toEqual({ orderId: "o1", tags: [], attributes: { Reason: ["late"] } });
+    expect(state.setAttributes).toHaveBeenCalledWith("o1", { Reason: ["late"] });
+    await expect(tool.handler({ orderId: "o1" }, ctx as never)).rejects.toThrow("either tags or attributes");
+    await expect(tool.handler({ orderId: "o1", tags: [], attributes: {} }, ctx as never)).rejects.toThrow("either tags or attributes");
   });
 
   it("set_order_tags reports an unknown order as not found", async () => {
@@ -259,6 +270,13 @@ describe("set_order_tags preview", () => {
       changes: [{ field: "tags", before: "a", after: "VIP, late" }],
     });
     expect(state.setTags).not.toHaveBeenCalled();
+  });
+
+  it("previews each key sent as attributes", async () => {
+    state.previewAttributes.mockResolvedValue({ state: "OK", before: { name: ["a"] }, after: { name: ["a"], Reason: ["late"] } });
+    expect(await byName("set_order_tags").preview!({ orderId: "o1", attributes: { Reason: ["late"] } }, ctx as never)).toEqual({
+      changes: [{ field: "Reason", before: "", after: "late" }],
+    });
   });
 
   it("throws when the order does not exist", async () => {

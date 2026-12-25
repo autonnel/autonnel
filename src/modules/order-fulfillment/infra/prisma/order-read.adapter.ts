@@ -11,11 +11,12 @@ import type {
 import { orderStorefrontHost, normalizeDomainFilter } from "../../application/order-dashboard-read-model";
 import type { OrderRow } from "./order-mapper";
 import { dbAll } from "@/lib/db";
+import { groupTagTerms, type Attributes, type TagTerm } from "@/lib/tags/filter";
 
 // tenantId is auto-injected by the Prisma extension; where-clauses here are tenant-implicit.
 interface OrderDelegate {
   findMany(args: unknown): Promise<OrderRow[]>;
-  findUnique(args: { where: { id: string } }): Promise<OrderRow | null>;
+  findUnique(args: { where: { id: string }; include?: unknown }): Promise<OrderRow | null>;
   count(args: unknown): Promise<number>;
 }
 interface PrismaLike {
@@ -36,6 +37,18 @@ interface RefundJson {
 
 const EXPORT_CAP = 10000;
 
+const WITH_TAGS = {
+  tagAssignments: {
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    select: { value: { select: { value: true } }, key: { select: { name: true, isDefault: true, position: true } } },
+  },
+};
+
+interface TagAssignmentJson {
+  value: { value: string };
+  key: { name: string; isDefault: boolean; position: number };
+}
+
 export class PrismaOrderReadAdapter implements OrderReadPort {
   constructor(private readonly db: PrismaLike) {}
 
@@ -50,6 +63,7 @@ export class PrismaOrderReadAdapter implements OrderReadPort {
       () =>
         this.db.order.findMany({
           where,
+          include: WITH_TAGS,
           orderBy: { createdAt: "desc" },
           skip: (input.page - 1) * input.limit,
           take: input.limit,
@@ -67,6 +81,7 @@ export class PrismaOrderReadAdapter implements OrderReadPort {
   async forExport(filters: OrderListFilters): Promise<OrderListItem[]> {
     const rows = await this.db.order.findMany({
       where: buildOrderListWhere(filters),
+      include: WITH_TAGS,
       orderBy: { createdAt: "desc" },
       take: EXPORT_CAP,
     });
@@ -74,7 +89,7 @@ export class PrismaOrderReadAdapter implements OrderReadPort {
   }
 
   async detail(orderId: string): Promise<OrderDetailView | null> {
-    const row = await this.db.order.findUnique({ where: { id: orderId } });
+    const row = await this.db.order.findUnique({ where: { id: orderId }, include: WITH_TAGS });
     return row ? toDetail(row) : null;
   }
 }
@@ -108,13 +123,34 @@ export function buildOrderListWhere(filters: OrderListFilters): Record<string, u
     const value = filters.paymentProvider;
     where.paymentProvider = { in: [...new Set([value, value.toLowerCase(), value.toUpperCase()])] };
   }
-  if (filters.tags?.length) where.tags = { hasSome: filters.tags };
+  if (filters.tagTerms?.length) where.AND = tagConditions(filters.tagTerms);
   return where;
 }
 
-function rowTags(row: OrderRow): string[] {
-  const tags = (row as { tags?: unknown }).tags;
-  return Array.isArray(tags) ? (tags as string[]) : [];
+const foldTag = (text: string) => text.trim().replace(/\s+/g, " ").toLowerCase();
+
+// One condition per key; a key with both values and "not set" accepts either.
+function tagConditions(terms: readonly TagTerm[]): Record<string, unknown>[] {
+  return [...groupTagTerms(terms)].map(([name, wanted]) => {
+    const key = name === null ? {} : { key: { normalized: foldTag(name) } };
+    const values = wanted.filter((v): v is string => v !== null).map(foldTag);
+    const options = [
+      ...(values.length > 0 ? [{ tagAssignments: { some: { ...key, value: { normalized: { in: values } } } } }] : []),
+      ...(wanted.includes(null) ? [{ tagAssignments: { none: key } }] : []),
+    ];
+    return options.length === 1 ? options[0] : { OR: options };
+  });
+}
+
+function rowTags(row: OrderRow): { tags: string[]; attributes: Attributes } {
+  const held = [...((row as { tagAssignments?: TagAssignmentJson[] }).tagAssignments ?? [])].sort((a, b) => a.key.position - b.key.position);
+  const attributes: Attributes = {};
+  const tags: string[] = [];
+  for (const { key, value } of held) {
+    (attributes[key.name] ??= []).push(value.value);
+    if (key.isDefault) tags.push(value.value);
+  }
+  return { tags, attributes };
 }
 
 function toListItem(row: OrderRow & { createdAt?: Date | string }): OrderListItem {
@@ -130,7 +166,7 @@ function toListItem(row: OrderRow & { createdAt?: Date | string }): OrderListIte
     trackingNumber: row.trackingNumber ?? null,
     storefrontHost: orderStorefrontHost(row.attribution as Record<string, unknown> | null),
     paymentProvider: row.paymentProvider ?? null,
-    tags: rowTags(row),
+    ...rowTags(row),
     lines: rowLines(row),
     createdAt: toIso(row.createdAt),
   };
@@ -182,7 +218,7 @@ function toDetail(
     attribution: (row.attribution as OrderDetailView["attribution"]) ?? null,
     storefrontHost: orderStorefrontHost(row.attribution as Record<string, unknown> | null),
     paymentProvider: row.paymentProvider ?? null,
-    tags: rowTags(row),
+    ...rowTags(row),
     contactChannel: row.contactChannel ?? null,
     contactNormalized: row.contactNormalized ?? null,
     hashedIdentity: row.hashedIdentity ?? null,

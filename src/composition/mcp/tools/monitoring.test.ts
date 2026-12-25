@@ -41,6 +41,7 @@ describe("monitoring tool definitions", () => {
     const rows = monitoringTools().map((t) => [t.name, t.requiredFeature, t.writeAccess, !!t.respectsFunnelVisibility]);
     expect(rows).toEqual([
       ["query_metric", "ANALYTICS", false, true],
+      ["diagnose_funnel", "ANALYTICS", false, true],
       ["get_ad_spend", "MARKETING", false, false],
       ["get_payment_health", "ORDERS", false, false],
       ["list_dispatches", "SETTINGS_LOGS", false, false],

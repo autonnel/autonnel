@@ -12,6 +12,8 @@ const SETTINGS_HREF: Record<string, string> = {
   invitation: '/settings/users',
   role: '/settings/permissions',
   api_key: '/settings/api-keys',
+  tag_key: '/settings/tags',
+  tag_value: '/settings/tags',
   payment_account: '/payment',
   watch: '/agent/watches',
   goal: '/agent/watches',
@@ -30,6 +32,10 @@ export function auditEntityHref(entry: {
       return id && `/page/${id}`;
     case 'funnel':
       return id && `/funnel/${id}`;
+    case 'order':
+      return id ? `/orders/${id}` : '/orders';
+    case 'ad_account':
+      return id && `/marketing/${id}`;
     case 'experiment': {
       const funnelId = entry.context?.funnelIds[0];
       return funnelId ? `/funnel/${encodeURIComponent(funnelId)}/experiment` : null;

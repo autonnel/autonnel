@@ -8,6 +8,7 @@ import {
   type CreatePageInput,
   type UpdatePageInput,
   type PageFunnelBinding,
+  type SlugConflict,
 } from './page-dashboard-service';
 import { chooseDefaultDomainId, type CoveragePage, type DomainRef } from '../domain/page-domains';
 
@@ -53,7 +54,8 @@ const DOMAINS = [
 export class FakeDomains implements PageDomainPort {
   links: Link[] = [];
   primary: string | null = 'd1';
-  funnels: Array<{ funnelName: string; pageIds: string[] }> = [];
+  funnels: Array<{ funnelName: string; pageIds: string[]; urlDomain?: { id: string; host: string } }> = [];
+  funnelUrls: Array<{ domainId: string; path: string; funnelName: string }> = [];
   pageTypes = new Map<string, string>();
   attachCalls: Array<{ domainId: string; pageIds: string[] }> = [];
   detachCalls: Array<{ domainId: string; pageIds: string[] }> = [];
@@ -106,10 +108,14 @@ export class FakeDomains implements PageDomainPort {
   async defaultDomainId() {
     return this.primary;
   }
-  async findSlugConflicts(slug: string, domainIds: string[], exceptPageId?: string) {
-    return this.links
+  async findSlugConflicts(slug: string, domainIds: string[], exceptPageId?: string): Promise<SlugConflict[]> {
+    const pages = this.links
       .filter((l) => l.slug === slug && domainIds.includes(l.domainId) && l.pageId !== exceptPageId)
       .map((l) => ({ host: this.ref(l).host, pageName: this.names().get(l.pageId) ?? '' }));
+    const funnels = this.funnelUrls
+      .filter((u) => u.path === slug && domainIds.includes(u.domainId))
+      .map((u) => ({ host: DOMAINS.find((d) => d.id === u.domainId)!.host, funnelName: u.funnelName }));
+    return [...pages, ...funnels];
   }
   realAttach = false;
   async attach(domainId: string, pageIds: string[]) {
@@ -145,6 +151,7 @@ export class FakeDomains implements PageDomainPort {
       .filter((f) => f.pageIds.includes(pageId))
       .map((f) => ({
         funnelName: f.funnelName,
+        urlDomain: f.urlDomain ?? null,
         pages: f.pageIds.map(
           (id): CoveragePage => ({ id, name: this.names().get(id) ?? id, type: this.pageTypes.get(id) ?? 'CUSTOM', domains: map.get(id) ?? [] }),
         ),

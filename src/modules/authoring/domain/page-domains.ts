@@ -1,3 +1,5 @@
+import { entryPageIdOf } from "@/lib/funnel-step-order";
+
 export interface DomainRef {
   id: string;
   host: string;
@@ -68,4 +70,17 @@ export function findPostCheckoutCoverageViolation(
 
 export function postCheckoutCoverageMessage(v: PostCheckoutCoverageViolation): string {
   return `Step "${v.stepName}" must be on every domain of checkout "${v.checkoutName}"; missing: ${v.missing.join(", ")}`;
+}
+
+// The steps after payment must share the host the checkout was opened on, so a checkout that opens
+// the funnel has to be attached to the funnel URL's domain. `pages` are in funnel step order.
+export function checkoutEntryOffDomain(pages: CoveragePage[], urlDomainId: string): CoveragePage | null {
+  const entryId = entryPageIdOf(pages.map((p) => ({ pageId: p.id })), new Map(pages.map((p) => [p.id, p.type])));
+  const entry = pages.find((p) => p.id === entryId);
+  if (!entry || entry.type !== "CHECKOUT") return null;
+  return entry.domains.some((d) => d.id === urlDomainId) ? null : entry;
+}
+
+export function checkoutEntryMessage(checkoutName: string, host: string): string {
+  return `The funnel URL is on ${host}, and checkout "${checkoutName}" opens the funnel, so it must be attached to ${host}`;
 }

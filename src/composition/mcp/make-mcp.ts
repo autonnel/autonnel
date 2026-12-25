@@ -6,7 +6,7 @@ import { toFeatureKey } from "@/modules/identity/domain/feature-key";
 import { requireWriteAccess } from "@/composition/external-auth";
 import type { ApiClientPrincipal } from "@/modules/shared-kernel/principal";
 import { toMcpError } from "./errors";
-import { allToolDefinitions } from "./tools";
+import { apiToolDefinitions } from "./plugin-tools";
 import { filterAvailableTools } from "./tool-definition";
 import { composeToolDescription, type AgentAccessConfig } from "@/lib/agent-access/config";
 import { runAuditedToolCall } from "@/lib/audit/tool-call";
@@ -46,7 +46,7 @@ export async function makeMcpServer(input: {
   // tools/list is filtered to what this key is granted, so an ORDERS-only key is never shown
   // page-authoring tools it cannot call.
   const permitted = await filterAvailableTools(
-    allToolDefinitions().filter((d) => principal.permissions.has(toFeatureKey(d.requiredFeature))),
+    apiToolDefinitions(principal.userId).filter((d) => principal.permissions.has(toFeatureKey(d.requiredFeature))),
   );
   for (const def of permitted) {
     registry.registerTool(

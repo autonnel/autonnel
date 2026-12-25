@@ -1,28 +1,65 @@
 import type { FunnelScript } from '../domain/funnel-script';
+import type { FunnelUrl, FunnelUrlInput, FunnelUrlTarget } from '@/lib/funnels/funnel-url';
+import type { Attributes } from '@/lib/tags/filter';
 import type { Experiment, ExperimentArm, ExperimentGoal } from '../domain/experiment';
 
-export interface FunnelSummary {
+export interface FunnelRecord {
   id: string;
   name: string;
   description: string | null;
-  tags: string[];
+  /** The funnel's own address; null means its first page's address is used. */
+  url: FunnelUrl | null;
   createdAt: Date;
   updatedAt: Date;
+}
+
+export interface FunnelSummary extends FunnelRecord {
+  attributes: Attributes;
+  /** Values of the default key. */
+  tags: string[];
 }
 
 export interface FunnelPatch {
   name?: string;
   description?: string | null;
+  /** Shorthand for the default key. */
   tags?: string[];
+  /** Replaces only the keys sent. */
+  attributes?: Attributes;
+  url?: FunnelUrlInput | null;
+}
+
+export type FunnelWrite = Omit<FunnelPatch, 'url' | 'tags' | 'attributes'> & { url?: FunnelUrlTarget | null };
+
+export interface FunnelTagsPort {
+  defaultKey(): Promise<string>;
+  attributesOf(ids: readonly string[]): Promise<Map<string, Attributes>>;
+  /** Validates the tags of a funnel not created yet. */
+  check(next: Attributes): Promise<void>;
+  plan(id: string, patch: Attributes): Promise<{ before: Attributes; after: Attributes }>;
+  set(id: string, patch: Attributes): Promise<Attributes>;
+  copy(fromId: string, toId: string): Promise<void>;
+}
+
+export interface FunnelUrlPort {
+  /** Normalizes and checks an address for this funnel (null: not created yet); throws FunnelUrlError. */
+  resolve(url: FunnelUrlInput, funnelId: string | null): Promise<FunnelUrlTarget>;
+  /**
+   * A free path that follows the first page's domain; null when no page can open it or a path is stored already.
+   * With addedPageId: only when that page is the funnel's only landing or checkout page.
+   */
+  suggest(funnelId: string, addedPageId?: string): Promise<FunnelUrlTarget | null>;
+  /** Drops cached storefront lookups. */
+  changed(): Promise<void>;
 }
 
 export interface FunnelRepository {
-  list(): Promise<FunnelSummary[]>;
-  findById(id: string): Promise<FunnelSummary | null>;
-  create(input: { name: string; description: string | null; tags: string[] }): Promise<FunnelSummary>;
-  update(id: string, patch: FunnelPatch): Promise<FunnelSummary | null>;
+  list(): Promise<FunnelRecord[]>;
+  findById(id: string): Promise<FunnelRecord | null>;
+  create(input: { name: string; description: string | null; url?: FunnelUrlTarget | null }): Promise<FunnelRecord>;
+  update(id: string, patch: FunnelWrite): Promise<FunnelRecord | null>;
   delete(id: string): Promise<boolean>;
-  duplicate(id: string, name: string, opts?: { clonePages?: boolean }): Promise<FunnelSummary | null>;
+  duplicate(id: string, name: string, opts?: { clonePages?: boolean }): Promise<FunnelRecord | null>;
 }
 
 export interface FunnelScriptRepository {

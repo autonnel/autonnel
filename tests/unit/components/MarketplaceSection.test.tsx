@@ -4,12 +4,12 @@ import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import MarketplaceSection from '@/components/page-create/MarketplaceSection';
 
 const PACKS = [
-  { slug: 'atelier', title: 'Atelier', tagline: 'Luxury fragrance', category: 'Beauty', priceCents: 5900, heroImage: '/h/atelier.svg', npmPackage: '@autonnel/template-atelier' },
-  { slug: 'bloom', title: 'Bloom', tagline: 'Wellness gummies', category: 'Wellness', priceCents: 5900, heroImage: '/h/bloom.svg', npmPackage: '@autonnel/template-bloom' },
-  { slug: 'glow', title: 'Glow', tagline: 'Skincare', category: 'Beauty', priceCents: 5900, heroImage: '/h/glow.svg', npmPackage: '@autonnel/template-glow' },
-  { slug: 'meridian', title: 'Meridian', tagline: 'Coffee', category: 'F&B', priceCents: 5900, heroImage: '/h/meridian.svg', npmPackage: '@autonnel/template-meridian' },
-  { slug: 'riot', title: 'Riot', tagline: 'Hot sauce', category: 'F&B', priceCents: 5900, heroImage: '/h/riot.svg', npmPackage: '@autonnel/template-riot' },
-  { slug: 'volt', title: 'Volt', tagline: 'Recovery tech', category: 'Tech', priceCents: 5900, heroImage: '/h/volt.svg', npmPackage: '@autonnel/template-volt' },
+  { kind: 'template', slug: 'atelier', title: 'Atelier', tagline: 'Luxury fragrance', category: 'Beauty', priceCents: 5900, heroImage: '/h/atelier.svg', npmPackage: '@autonnel/template-atelier' },
+  { kind: 'template', slug: 'bloom', title: 'Bloom', tagline: 'Wellness gummies', category: 'Wellness', priceCents: 5900, heroImage: '/h/bloom.svg', npmPackage: '@autonnel/template-bloom' },
+  { kind: 'template', slug: 'glow', title: 'Glow', tagline: 'Skincare', category: 'Beauty', priceCents: 5900, heroImage: '/h/glow.svg', npmPackage: '@autonnel/template-glow' },
+  { kind: 'template', slug: 'meridian', title: 'Meridian', tagline: 'Coffee', category: 'F&B', priceCents: 5900, heroImage: '/h/meridian.svg', npmPackage: '@autonnel/template-meridian' },
+  { kind: 'template', slug: 'riot', title: 'Riot', tagline: 'Hot sauce', category: 'F&B', priceCents: 5900, heroImage: '/h/riot.svg', npmPackage: '@autonnel/template-riot' },
+  { kind: 'template', slug: 'volt', title: 'Volt', tagline: 'Recovery tech', category: 'Tech', priceCents: 5900, heroImage: '/h/volt.svg', npmPackage: '@autonnel/template-volt' },
 ];
 
 function mockCatalog(items: unknown) {

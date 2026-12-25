@@ -1,4 +1,4 @@
-import { buildPageIndex, matchPath } from '../domain/services/url-attribution';
+import { buildPageIndex, matchPath, type FunnelRef } from '../domain/services/url-attribution';
 import { localDayStartUtc, localHourToUtc } from '../domain/local-time';
 import type {
   AdCountryMetricRepositoryPort,
@@ -64,7 +64,7 @@ export interface SyncDeps {
   listSpendingConnectionIds(since: string): Promise<string[]>;
   accessTokenFor(connectionId: string): Promise<{ accessToken: string; developerToken?: string; loginCustomerId?: string }>;
   loadPages(): Promise<Array<{ id: string; slug: string; hosts?: string[] }>>;
-  loadFunnels(): Promise<Array<{ id: string; steps: unknown }>>;
+  loadFunnels(): Promise<FunnelRef[]>;
   // externalAdId -> the funnel most of its visitors actually landed on, read from the ad_id in
   // their landing URLs. Wins over the destination URL, which platforms often omit or keep stale.
   loadLandingFunnels?(): Promise<Map<string, string>>;

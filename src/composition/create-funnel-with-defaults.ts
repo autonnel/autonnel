@@ -1,9 +1,11 @@
+import type { Attributes } from '@/lib/tags/filter';
 import { NO_DOMAIN_MESSAGE, PageDashboardError } from '@/modules/authoring/application/page-dashboard-service';
 import { makeFunnelDashboard } from '@/composition/make-funnel-dashboard';
 import { makeAuthoring } from '@/composition/make-authoring';
 import { authoringDepsFromLocals } from '@/composition/authoring-runtime';
 import { getTenantPrisma } from '@/modules/platform/infra/prisma-tenant-extension';
 import { getTemplateData } from '@/lib/templates/registry';
+import type { FunnelUrlInput } from '@/lib/funnels/funnel-url';
 import type { FunnelSummary } from '@/modules/funnel-dashboard/application/ports';
 import type { PageType } from '@/modules/authoring/domain/page';
 
@@ -26,7 +28,10 @@ async function uniqueSlug(base: string): Promise<string> {
   const db = getTenantPrisma();
   let candidate = base;
   let n = 1;
-  while (await db.page.findFirst({ where: { slug: candidate }, select: { id: true } })) {
+  while (
+    (await db.page.findFirst({ where: { slug: candidate }, select: { id: true } })) ??
+    (await db.funnel.findFirst({ where: { urlPath: candidate }, select: { id: true } }))
+  ) {
     candidate = `${base}-${n++}`;
   }
   return candidate;
@@ -62,12 +67,14 @@ export async function createFunnelWithDefaults(input: {
   name: string;
   description?: string | null;
   tags?: string[];
+  attributes?: Attributes;
+  url?: FunnelUrlInput | null;
   locals?: unknown;
 }): Promise<FunnelSummary> {
   const authoring = makeAuthoring(authoringDepsFromLocals(input.locals));
   if ((await authoring.pageDashboard.listDomains()).length === 0) throw new PageDashboardError(409, NO_DOMAIN_MESSAGE);
   const { funnels } = makeFunnelDashboard();
-  const funnel = await funnels.create({ name: input.name, description: input.description, tags: input.tags });
+  const funnel = await funnels.create({ name: input.name, description: input.description, tags: input.tags, attributes: input.attributes, url: input.url });
 
   for (const spec of DEFAULT_PAGES) {
     const page = await ensureDefaultPage(authoring, spec);

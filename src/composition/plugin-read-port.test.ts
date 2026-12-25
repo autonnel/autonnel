@@ -98,6 +98,15 @@ vi.mock('../lib/config/get-config', () => ({
   setConfig: vi.fn(),
 }));
 
+const heldTags = new Map<string, Record<string, string[]>>();
+const funnelKeys = [{ id: 'k0', name: 'name', multi: true, requiredOn: [], isDefault: true, appliesTo: ['funnel'] }];
+vi.mock('./make-tags', () => ({
+  makeTags: () => ({
+    keys: async () => funnelKeys,
+    attributesOf: async (_entity: string, ids: string[]) => new Map(ids.map((id) => [id, heldTags.get(id) ?? {}])),
+  }),
+}));
+
 import { runWithTenant } from '../lib/tenant/context';
 import { LlmNotConfiguredError } from '../lib/llm/errors';
 import { makePluginLlmPort, makePluginReadPort, READ_SETTLE_LAG_MS } from './plugin-read-port';
@@ -124,6 +133,7 @@ function order(id: string, saleRef: string, over: Row = {}): Row {
 beforeEach(() => {
   for (const k of Object.keys(tables)) delete tables[k];
   llmModels = [];
+  heldTags.clear();
 });
 
 describe('activityEvents', () => {
@@ -436,6 +446,7 @@ describe('reads are tenant-scoped', () => {
       { id: 'f1', tenantId: 'tA', name: 'A', tags: ['vip'], steps: [{ stepSlug: 'lp', pageId: 'p1' }] },
       { id: 'f2', tenantId: 'tB', name: 'B', steps: [] },
     ];
+    heldTags.set('f1', { name: ['vip'], Project: ['A'] });
     tables.pageEngagement = [
       { id: 'pe1', tenantId: 'tA', visitorId: 'v1', pageId: 'p1', maxScrollPct: 80, viewportPct: 20, activeMs: 3000, occurredAt: new Date('2026-11-01T01:00:00Z') },
       { id: 'pe2', tenantId: 'tB', visitorId: 'v2', pageId: 'p1', maxScrollPct: 10, viewportPct: 20, activeMs: 1, occurredAt: new Date('2026-11-01T01:00:00Z') },
@@ -445,15 +456,39 @@ describe('reads are tenant-scoped', () => {
     ];
     expect((await asA(() => read.activityEvents({ limit: 10 }))).rows.map((r) => r.id)).toEqual(['e1']);
     expect((await asA(() => read.orders({ limit: 10 }))).rows.map((r) => r.id)).toEqual(['o1']);
-    expect(await asA(() => read.funnels())).toEqual([{ id: 'f1', name: 'A', tags: ['vip'], steps: [{ pageId: 'p1', stepSlug: 'lp' }] }]);
+    expect(await asA(() => read.funnels())).toEqual([{ id: 'f1', name: 'A', tags: ['vip'], attributes: { name: ['vip'], Project: ['A'] }, steps: [{ pageId: 'p1', stepSlug: 'lp' }], firstPageId: 'p1', url: null }]);
     expect(await asA(() => read.pageEngagement({ pageId: 'p1', from: '2026-11-01T00:00:00Z', to: '2026-11-02T00:00:00Z' })))
       .toEqual({ rows: [{ visitorId: 'v1', maxScrollPct: 80, viewportPct: 20, activeMs: 3000 }], truncated: false });
     expect(await asA(() => read.pageContent('p1'))).toBeNull();
   });
 });
 
+describe('funnels', () => {
+  it('names the first page in workflow order', async () => {
+    tables.funnel = [
+      { id: 'f1', tenantId: 'tA', name: 'A', steps: [{ stepSlug: 'pay', pageId: 'co' }, { stepSlug: 'lp', pageId: 'lp' }] },
+      { id: 'f2', tenantId: 'tA', name: 'Empty', steps: [] },
+    ];
+    tables.page = [
+      { id: 'co', tenantId: 'tA', type: 'CHECKOUT' },
+      { id: 'lp', tenantId: 'tA', type: 'CUSTOM' },
+    ];
+    expect((await asA(() => read.funnels())).map((f) => [f.id, f.firstPageId])).toEqual([['f1', 'lp'], ['f2', null]]);
+  });
+
+  it('lists the tag keys of a type', async () => {
+    expect(await asA(() => read.tagKeys('funnel'))).toEqual(funnelKeys);
+  });
+
+  it('carry the funnel URL', async () => {
+    tables.funnel = [{ id: 'f1', tenantId: 'tA', name: 'A', tags: [], createdAt: 1, steps: [], urlPath: 'sale', urlDomain: { id: 'd', host: 'shop.com' } }];
+    expect((await asA(() => read.funnels()))[0].url).toEqual({ host: 'shop.com', path: 'sale' });
+  });
+});
+
 describe('page, catalog and payment reads', () => {
   it('pageEngagement narrows by visitorIds and range', async () => {
+    heldTags.set('f1', { name: ['vip'], Project: ['A'] });
     tables.pageEngagement = [
       { id: 'pe1', tenantId: 'tA', visitorId: 'v1', pageId: 'p1', maxScrollPct: 80, viewportPct: 20, activeMs: 3000, occurredAt: new Date('2026-11-01T01:00:00Z') },
       { id: 'pe2', tenantId: 'tA', visitorId: 'v2', pageId: 'p1', maxScrollPct: 10, viewportPct: 20, activeMs: 1, occurredAt: new Date('2026-11-01T01:00:00Z') },

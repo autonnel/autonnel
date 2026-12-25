@@ -21,7 +21,7 @@ const redirect = buildFunnelRedirect({
   target: lookup.target,
   requestHost: requestHost(Astro.request),
   search: incomingUrl.search,
-  anid: Astro.cookies.get('anid')?.value || incomingUrl.searchParams.get('anid'),
+  cookieAnid: Astro.cookies.get('anid')?.value || null,
 });
 
 if (redirect.status === 404) {

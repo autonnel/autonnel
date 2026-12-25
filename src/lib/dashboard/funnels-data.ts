@@ -1,3 +1,6 @@
+import { makeTags } from '@/composition/make-tags';
+import { FUNNEL_URL_SELECT, funnelUrlOf, type FunnelUrl, type FunnelUrlRow } from '@/lib/funnels/funnel-url';
+import { withFollowedDomains } from '@/lib/funnels/followed-url';
 import { getTenantPrisma } from '@/modules/platform/infra/prisma-tenant-extension';
 import { getBasePrisma } from '@/lib/db';
 import { getCurrentTenantId } from '@/lib/tenant/context';
@@ -55,15 +58,16 @@ export interface FunnelsListData {
 export async function loadFunnelsListData(now: Date = new Date()): Promise<FunnelsListData> {
   const db = getTenantPrisma();
   const funnels = await safe(
-    db.funnel.findMany({
+    (db.funnel.findMany({
       orderBy: { updatedAt: 'desc' },
-      select: { id: true, name: true, tags: true, steps: true },
-    }) as Promise<Array<{ id: string; name: string; tags: string[] | null; steps: unknown }>>,
+      select: { id: true, name: true, steps: true, ...FUNNEL_URL_SELECT },
+    }) as Promise<Array<{ id: string; name: string; steps: unknown } & FunnelUrlRow>>).then((rows) => withFollowedDomains(db, rows)),
     [],
   );
 
   const stepsByFunnel = new Map(funnels.map((f) => [f.id, stepsOf(f.steps)]));
-  const tagsByFunnel = new Map(funnels.map((f) => [f.id, f.tags ?? []]));
+  const urlByFunnel = new Map(funnels.map((f) => [f.id, funnelUrlOf(f)]));
+  const attributesByFunnel = await safe(makeTags().attributesOf('funnel', funnels.map((f) => f.id)), new Map());
 
   const allPageIds = Array.from(
     new Set(
@@ -99,6 +103,8 @@ export async function loadFunnelsListData(now: Date = new Date()): Promise<Funne
       const set = roleHosts[p.pageType as keyof typeof roleHosts];
       for (const h of set ? hostsById.get(p.pageId) ?? [] : []) set.add(h);
     }
+    const urlDomain = urlByFunnel.get(funnelId)?.domain;
+    if (urlDomain && pages.some((p) => p.pageType === 'LANDING')) roleHosts.LANDING.add(urlDomain);
     hostsByFunnelRole.set(funnelId, { LANDING: [...roleHosts.LANDING], CHECKOUT: [...roleHosts.CHECKOUT] });
     const viewPages = pages.map((p) => ({
       pageType: p.pageType,
@@ -108,7 +114,7 @@ export async function loadFunnelsListData(now: Date = new Date()): Promise<Funne
       pageSlug: slugById.get(p.pageId) ?? null,
       hosts: hostsById.get(p.pageId) ?? [],
     }));
-    publicUrlByFunnel.set(funnelId, buildFunnelViewUrl({ funnelId, pages: viewPages }));
+    publicUrlByFunnel.set(funnelId, buildFunnelViewUrl({ funnelId, pages: viewPages, url: urlByFunnel.get(funnelId) }));
     hasEntryByFunnel.set(funnelId, funnelHasEntryPage(viewPages));
   }
 
@@ -148,7 +154,7 @@ export async function loadFunnelsListData(now: Date = new Date()): Promise<Funne
       conv: `${convPct.toFixed(2)}%`,
       publicUrl: publicUrlByFunnel.get(row.id) ?? null,
       hasEntryPage: hasEntryByFunnel.get(row.id) ?? false,
-      tags: tagsByFunnel.get(row.id) ?? [],
+      attributes: attributesByFunnel.get(row.id) ?? {},
       landingHosts: hostsByFunnelRole.get(row.id)?.LANDING ?? [],
       checkoutHosts: hostsByFunnelRole.get(row.id)?.CHECKOUT ?? [],
     };
@@ -183,9 +189,15 @@ function toMetricDelta(d: DeltaResult) {
   return { value: d.value, direction: d.direction, tone: d.tone };
 }
 
+async function ownUrlOf(funnel: { steps: unknown } & FunnelUrlRow): Promise<FunnelUrl | null> {
+  const [row] = await safe(withFollowedDomains(getTenantPrisma(), [funnel]), [funnel]);
+  return funnelUrlOf(row);
+}
+
 async function resolveViewUrl(
   funnelId: string,
   pages: Array<{ pageType: string; order: number; subOrder: number; stepSlug: string | null; pageId: string }>,
+  url: FunnelUrl | null,
 ): Promise<{ viewUrl: string | null; firstSiteUrl: string | null }> {
   const db = getTenantPrisma();
   const pageIds = pages.map((p) => p.pageId).filter(Boolean);
@@ -205,6 +217,7 @@ async function resolveViewUrl(
 
   const viewUrl = buildFunnelViewUrl({
     funnelId,
+    url,
     pages: pages.map((p) => ({
       pageType: roleById.get(p.pageId) ?? 'LANDING',
       order: p.order,
@@ -269,8 +282,8 @@ export async function loadFunnelOverviewData(funnelId: string, now: Date = new D
   const funnel = await safe(
     getTenantPrisma().funnel.findFirst({
       where: { id: funnelId },
-      select: { id: true, name: true, description: true, steps: true },
-    }) as Promise<{ id: string; name: string; description: string | null; steps: unknown } | null>,
+      select: { id: true, name: true, description: true, steps: true, ...FUNNEL_URL_SELECT },
+    }) as Promise<({ id: string; name: string; description: string | null; steps: unknown } & FunnelUrlRow) | null>,
     null,
   );
   if (!funnel) return null;
@@ -284,7 +297,7 @@ export async function loadFunnelOverviewData(funnelId: string, now: Date = new D
 
   const [{ viewUrl, firstSiteUrl }, stepRoles, stepCounts, visitsCurrent, visitsPrev, visitsSpark, orders48] =
     await Promise.all([
-      resolveViewUrl(funnel.id, pages),
+      ownUrlOf(funnel).then((url) => resolveViewUrl(funnel.id, pages, url)),
       resolveStepRoles(pageIds),
       safe(queryStepVisitorCounts(funnel.id, windowStart, now), []),
       safe(queryVisitorCount(funnel.id, windowStart, now), 0),
@@ -346,16 +359,17 @@ export async function loadFunnelOverviewData(funnelId: string, now: Date = new D
 
 export { eventTypesForPageType };
 
-export async function loadFunnelViewUrl(funnelId: string): Promise<string | null> {
+// ignoreOwnUrl: the first page's address, whatever the funnel's own URL is.
+export async function loadFunnelViewUrl(funnelId: string, opts: { ignoreOwnUrl?: boolean } = {}): Promise<string | null> {
   const funnel = await safe(
     getTenantPrisma().funnel.findFirst({
       where: { id: funnelId },
-      select: { id: true, steps: true },
-    }) as Promise<{ id: string; steps: unknown } | null>,
+      select: { id: true, steps: true, ...FUNNEL_URL_SELECT },
+    }) as Promise<({ id: string; steps: unknown } & FunnelUrlRow) | null>,
     null,
   );
   if (!funnel) return null;
   const pages = stepsToPages(stepsOf(funnel.steps));
-  const { viewUrl } = await resolveViewUrl(funnel.id, pages);
+  const { viewUrl } = await resolveViewUrl(funnel.id, pages, opts.ignoreOwnUrl ? null : await ownUrlOf(funnel));
   return viewUrl;
 }

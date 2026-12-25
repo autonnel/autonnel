@@ -38,6 +38,9 @@ vi.mock("@/composition/make-site-config", () => ({
   makeSiteConfig: () => ({ domains: state.domains }),
 }));
 
+const funnels = vi.hoisted(() => ({ list: vi.fn() }));
+vi.mock("@/composition/make-funnel-dashboard", () => ({ makeFunnelDashboard: () => ({ funnels }) }));
+
 import { domainTools } from "./domains";
 
 const ctx = { locals: {} };
@@ -122,7 +125,13 @@ describe("remove_domain", () => {
 describe("remove_domain preview", () => {
   beforeEach(() => state.domains.list.mockResolvedValue([row("d1", "a.example.com")]));
 
+  it("names the funnels that lose their URL", async () => {
+    funnels.list.mockResolvedValue([{ name: "Sale", url: { domainId: "d1" } }, { name: "Other", url: { domainId: "d2" } }, { name: "None", url: null }]);
+    expect((await byName("remove_domain").preview!({ domain: "d1" }, ctx)).note).toMatch(/Funnels losing their own URL: "Sale"\.$/);
+  });
+
   it("notes the host without removing", async () => {
+    funnels.list.mockResolvedValue([]);
     expect(await byName("remove_domain").preview!({ domain: "A.example.com" }, ctx)).toEqual({
       changes: [],
       note: "Removes domain a.example.com. Pages attached only to it stop being served.",

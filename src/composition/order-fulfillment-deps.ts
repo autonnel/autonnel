@@ -1,5 +1,4 @@
-import { OrderTagsService } from "@/modules/order-fulfillment/application/order-tags.service";
-import { PrismaOrderTagStoreAdapter } from "@/modules/order-fulfillment/infra/prisma/order-tag-store.adapter";
+import { makeOrderTags } from "./make-tags";
 import type { APIContext } from "astro";
 import { getTenantPrisma } from "../modules/platform/infra/prisma-tenant-extension";
 import { OutboxEventPublisher } from "../modules/platform/infra/outbox-event-publisher";
@@ -128,7 +127,7 @@ export function makeOrderDashboardQuery(_locals?: Locals): OrderDashboardQuerySe
     new PrismaOrderReadAdapter(db),
     new PrismaOrderVisitReadAdapter(db),
     new PrismaOrderEmailReadAdapter(db),
-    new OrderTagsService(new PrismaOrderTagStoreAdapter(db)),
+    makeOrderTags(),
   );
 }
 

@@ -5,27 +5,40 @@ import AlertBox from '../primitives/AlertBox';
 import { Modal, Button, Input, Textarea } from '../primitives';
 import { Button as DsButton, Card as DsCard, Badge as DsBadge } from '../primitives/ds';
 import { apiCall, ApiCallError } from '@/lib/api/client';
-import TagInput from '../funnels/TagInput';
+import { funnelUrlHref } from '@/lib/funnels/funnel-url';
+import type { FunnelUrlDto } from '@/contracts/funnel';
+import { dsSelectClass } from '../primitives/field-styles';
+import AttributesEditor from '../tags/AttributesEditor';
+import { changedAttributes, type Attributes, type TagKeyInfo, type TagOptionGroup } from '@/lib/tags/filter';
 
 interface Funnel {
   id: string;
   name: string;
   description?: string | null;
-  tags?: string[];
+  attributes: Attributes;
+  url: FunnelUrlDto | null;
   createdAt: string;
   updatedAt: string;
 }
 
 interface FunnelSettingsProps {
   funnel: Funnel;
+  domains: string[];
+  /** Address of the first page, used while the funnel has no URL of its own. */
+  pageUrl: string | null;
+  onUrlChanged?: () => void;
 }
 
-export default function FunnelSettings({ funnel }: FunnelSettingsProps) {
+const trimPath = (path: string) => path.trim().replace(/^\/+|\/+$/g, '');
+
+export default function FunnelSettings({ funnel, domains, pageUrl, onUrlChanged = () => window.location.reload() }: FunnelSettingsProps) {
   const [name, setName] = useState(funnel.name);
   const [description, setDescription] = useState(funnel.description || '');
-  const [savedTags, setSavedTags] = useState<string[]>(funnel.tags ?? []);
-  const [tags, setTags] = useState<string[]>(funnel.tags ?? []);
-  const [tagSuggestions, setTagSuggestions] = useState<string[]>([]);
+  const [savedAttributes, setSavedAttributes] = useState<Attributes>(funnel.attributes);
+  const [attributes, setAttributes] = useState<Attributes>(funnel.attributes);
+  const [tagging, setTagging] = useState<{ keys: TagKeyInfo[]; groups: TagOptionGroup[] }>({ keys: [], groups: [] });
+  const [urlDomain, setUrlDomain] = useState(funnel.url && !funnel.url.followsPage ? funnel.url.domain : '');
+  const [urlPath, setUrlPath] = useState(funnel.url?.path ?? '');
   const [isSaving, setIsSaving] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -34,10 +47,21 @@ export default function FunnelSettings({ funnel }: FunnelSettingsProps) {
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
+  const savedHref = funnel.url ? funnelUrlHref(funnel.url) : null;
+  const path = trimPath(urlPath);
+  const url = path || urlDomain ? { ...(urlDomain ? { domain: urlDomain } : {}), path } : null;
+  const urlIncomplete = url !== null && path === '';
+  const host = urlDomain || (pageUrl ? new URL(pageUrl).host : '');
+  const href = path && host ? funnelUrlHref({ domain: host, path }) : null;
+  const savedDomain = funnel.url && !funnel.url.followsPage ? funnel.url.domain : '';
+  const urlChanged = path !== (funnel.url?.path ?? '') || urlDomain !== savedDomain;
+  const tagPatch = changedAttributes(savedAttributes, attributes);
+  const tagsChanged = Object.keys(tagPatch).length > 0;
+
   useEffect(() => {
     apiCall('GET /api/funnel/tags', null)
-      .then((res) => setTagSuggestions(res.tags.map((t) => t.tag)))
-      .catch(() => setTagSuggestions([]));
+      .then(setTagging)
+      .catch(() => {});
   }, []);
 
   const handleSave = async () => {
@@ -51,9 +75,15 @@ export default function FunnelSettings({ funnel }: FunnelSettingsProps) {
     setSuccess(false);
 
     try {
-      const saved = await apiCall('PUT /api/funnel/:funnelId', { name: name.trim(), description: description.trim(), tags }, { params: { funnelId: funnel.id } });
-      setTags(saved.tags);
-      setSavedTags(saved.tags);
+      const saved = await apiCall('PUT /api/funnel/:funnelId', { name: name.trim(), description: description.trim(), ...(tagsChanged ? { attributes: tagPatch } : {}), ...(urlChanged ? { url } : {}) }, { params: { funnelId: funnel.id } });
+      if (tagsChanged) {
+        setAttributes(saved.attributes);
+        setSavedAttributes(saved.attributes);
+      }
+      if (urlChanged) {
+        onUrlChanged();
+        return;
+      }
       setSuccess(true);
       setTimeout(() => setSuccess(false), 3000);
     } catch (err) {
@@ -95,7 +125,7 @@ export default function FunnelSettings({ funnel }: FunnelSettingsProps) {
     }
   };
 
-  const hasChanges = name !== funnel.name || description !== (funnel.description || '') || tags.join('\n') !== savedTags.join('\n');
+  const hasChanges = name !== funnel.name || description !== (funnel.description || '') || tagsChanged || urlChanged;
 
   return (
     <div className="flex flex-col gap-5">
@@ -131,11 +161,42 @@ export default function FunnelSettings({ funnel }: FunnelSettingsProps) {
           </div>
           <div>
             <label className="block text-[12.5px] font-medium text-ds-ink mb-1.5">Tags</label>
-            <TagInput value={tags} onChange={setTags} suggestions={tagSuggestions} />
-            <div className="text-[12px] text-ds-faint mt-1">Group funnels to filter Page data and the funnel list. Press Enter or comma to add.</div>
+            <AttributesEditor entity="funnel" keys={tagging.keys} groups={tagging.groups} value={attributes} onChange={setAttributes} />
+            <div className="text-[12px] text-ds-faint mt-1">Used to filter and group funnels in the funnel list, Page data and Ad Journey. Press Enter to add.</div>
+          </div>
+          <div>
+            <div className="block text-[12.5px] font-medium text-ds-ink mb-1.5">Funnel URL</div>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="w-full sm:w-64">
+                <select aria-label="Funnel URL domain" className={dsSelectClass} value={urlDomain} onChange={(e) => setUrlDomain(e.target.value)}>
+                  <option value="">Same as the first page</option>
+                  {domains.map((d) => (
+                    <option key={d} value={d}>{d}</option>
+                  ))}
+                </select>
+              </div>
+              <span className="text-[13px] text-ds-muted">/</span>
+              <div className="flex-1 min-w-[180px]">
+                <FormInput aria-label="Funnel URL path" value={urlPath} maxLength={100} onChange={(e) => setUrlPath(e.target.value)} placeholder="summer-sale" />
+              </div>
+            </div>
+            <div className="text-[12px] text-ds-faint mt-1 break-all" data-testid="funnel-url-current">
+              {urlIncomplete
+                ? 'Enter a path.'
+                : url && !href
+                  ? 'Works once the first page is attached to a domain.'
+                : href
+                  ? <>Opens the first page at <span className="font-ds-mono text-ds-slate">{href}</span>. {pageUrl && 'The page keeps its own address too.'}{!urlDomain && ' The domain follows the first page.'}</>
+                  : pageUrl
+                    ? <>The funnel opens at <span className="font-ds-mono text-ds-slate">{pageUrl}</span>.</>
+                    : 'The funnel has no address: add a first page that is attached to a domain.'}
+            </div>
+            {savedHref && savedHref !== href && (
+              <AlertBox type="warning" className="mt-2">{savedHref} will stop working after you save. Update ads and links that use it.</AlertBox>
+            )}
           </div>
           <div className="flex justify-end">
-            <DsButton variant="primary" onClick={handleSave} disabled={isSaving || !hasChanges}>
+            <DsButton variant="primary" onClick={handleSave} disabled={isSaving || !hasChanges || urlIncomplete}>
               {isSaving && <Loader2 className="h-4 w-4 animate-spin" />}
               Save changes
             </DsButton>

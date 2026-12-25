@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { parseMetaCreative } from './creative-content';
+import { metaCreativeLink, parseMetaCreative } from './creative-content';
 
 describe('parseMetaCreative', () => {
   it('treats asset_feed_spec as dynamic', () => {
@@ -68,5 +68,34 @@ describe('parseMetaCreative', () => {
 
   it('survives a non-object input', () => {
     expect(parseMetaCreative(undefined)).toMatchObject({ creativeExternalId: null, format: 'other' });
+  });
+});
+
+describe('metaCreativeLink', () => {
+  it('reads link_data, then video call to action', () => {
+    expect(metaCreativeLink({ object_story_spec: { link_data: { link: 'https://a.com/lp' } } })).toBe('https://a.com/lp');
+    expect(
+      metaCreativeLink({ object_story_spec: { video_data: { call_to_action: { value: { link: 'https://a.com/v' } } } } }),
+    ).toBe('https://a.com/v');
+  });
+
+  it('reads the catalog template link', () => {
+    expect(metaCreativeLink({ object_story_spec: { template_data: { link: 'https://a.com/catalog' } } })).toBe(
+      'https://a.com/catalog',
+    );
+  });
+
+  it('reads the first non-empty dynamic creative website url', () => {
+    expect(
+      metaCreativeLink({
+        object_story_spec: { page_id: '1' },
+        asset_feed_spec: { link_urls: [{ website_url: '' }, { website_url: 'https://a.com/dyn?ad_id={{ad.id}}' }] },
+      }),
+    ).toBe('https://a.com/dyn?ad_id={{ad.id}}');
+  });
+
+  it('returns null when no link is present', () => {
+    expect(metaCreativeLink({ object_story_spec: { page_id: '1' }, asset_feed_spec: {} })).toBeNull();
+    expect(metaCreativeLink(undefined)).toBeNull();
   });
 });

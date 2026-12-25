@@ -107,19 +107,17 @@ describe("PrismaOrderReadAdapter", () => {
     expect((capturedWhere as unknown as { OR: unknown[] }).OR).toHaveLength(2);
   });
 
-  it("filters by tags with hasSome alongside the other filters", () => {
-    const where = buildOrderListWhere({ tags: ["VIP"], status: ["PAID"] });
-    expect(where).toMatchObject({ tags: { hasSome: ["VIP"] }, status: { in: ["PAID"] } });
-    expect(buildOrderListWhere({ tags: [] })).not.toHaveProperty("tags");
-  });
-
-  it("returns tags on list items and detail, empty when the row has none", async () => {
-    const tagged = { ...row(), tags: ["VIP", "late"] } as never;
+  it("returns attributes by key order and the default key as tags", async () => {
+    const assignment = (key: object, value: string) => ({ key, value: { value } });
+    const name = { name: "name", isDefault: true, position: 0 };
+    const tagged = { ...row(), tagAssignments: [assignment({ name: "Reason", isDefault: false, position: 1 }, "late"), assignment(name, "VIP"), assignment(name, "b")] } as never;
     const adapter = new PrismaOrderReadAdapter(fakeDb([tagged]) as never);
-    expect((await adapter.list({ filters: {}, page: 1, limit: 10 })).items[0].tags).toEqual(["VIP", "late"]);
-    expect((await adapter.detail("ord_1"))?.tags).toEqual(["VIP", "late"]);
+    const [item] = (await adapter.list({ filters: {}, page: 1, limit: 10 })).items;
+    expect(item.tags).toEqual(["VIP", "b"]);
+    expect(Object.entries(item.attributes)).toEqual([["name", ["VIP", "b"]], ["Reason", ["late"]]]);
+    expect((await adapter.detail("ord_1"))?.attributes).toEqual({ name: ["VIP", "b"], Reason: ["late"] });
     const bare = new PrismaOrderReadAdapter(fakeDb([row()]) as never);
-    expect((await bare.list({ filters: {}, page: 1, limit: 10 })).items[0].tags).toEqual([]);
+    expect((await bare.list({ filters: {}, page: 1, limit: 10 })).items[0]).toMatchObject({ tags: [], attributes: {} });
   });
 
   it("exposes the recorded storefront host on list items and detail", async () => {

@@ -224,6 +224,8 @@ That is the `.mcp.json` shape for Claude Code (`type: "http"` is required; an en
 
 Tools are self-describing - the client reads names, descriptions and input schemas on connect, so this skill does not repeat them. What follows is only what introspection cannot tell you.
 
+**Plugins can add tools.** The list depends on the deployment: a tool whose name starts with a plugin's name, such as `affiliate_`, is there only while that plugin is installed. Trust the list you get, not what you remember from another instance.
+
 **Operator instructions win.** An instance can carry its own rules for agents: server instructions sent on `initialize` (also the `instructions` field of `GET /api/v1.1/tools`) and per-tool notes appended to a tool's description after `Operator instructions:`. Read them on connect; where they conflict with this skill, follow them.
 
 **One channel may be switched off.** The operator can disable MCP or the REST API for the whole instance. A disabled REST route answers `403` with `error.code: "rest_disabled"` and the MCP URL; a disabled MCP endpoint answers `403` with a JSON-RPC error naming `/api/v1.1/tools`. Switch to the channel the message names instead of retrying. `POST /api/v1.1/media/upload` stays open either way.

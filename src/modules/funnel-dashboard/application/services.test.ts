@@ -20,9 +20,10 @@ import {
 import { FunnelScript } from '../domain/funnel-script';
 import { TagValidationError } from '@/lib/funnels/tags';
 import { Experiment, ExperimentArm } from '../domain/experiment';
+import { memoryFunnelTags } from './testing';
 import type { FunnelRepository, FunnelScriptRepository, ExperimentRepository, ExperimentWithArms } from './ports';
 
-const summary = { id: 'f1', name: 'A', description: null, tags: ['vip'], createdAt: new Date(), updatedAt: new Date() };
+const summary = { id: 'f1', name: 'A', description: null, url: null, createdAt: new Date(), updatedAt: new Date() };
 
 describe('ManageFunnelsService', () => {
   it('create trims and requires a name', async () => {
@@ -30,23 +31,53 @@ describe('ManageFunnelsService', () => {
     const svc = new ManageFunnelsService(repo);
     await expect(svc.create({ name: '   ' })).rejects.toThrow('Name is required');
     await svc.create({ name: '  Promo  ', description: ' hi ' });
-    expect(repo.create).toHaveBeenCalledWith({ name: 'Promo', description: 'hi', tags: [] });
+    expect(repo.create).toHaveBeenCalledWith({ name: 'Promo', description: 'hi' });
   });
 
-  it('create and update normalize tags', async () => {
-    const repo = { create: vi.fn().mockResolvedValue(summary), update: vi.fn().mockResolvedValue(summary), findById: vi.fn().mockResolvedValue(summary) } as unknown as FunnelRepository;
-    const svc = new ManageFunnelsService(repo);
-    await svc.create({ name: 'A', tags: [' vip ', 'VIP', 'Hair'] });
-    expect(repo.create).toHaveBeenCalledWith({ name: 'A', description: null, tags: ['vip', 'Hair'] });
-    await svc.update('f1', { tags: [' a ', 'A'] });
-    expect(repo.update).toHaveBeenCalledWith('f1', { tags: ['a'] });
+  const repoOf = (over: object = {}) => ({
+    create: vi.fn().mockResolvedValue(summary),
+    update: vi.fn().mockResolvedValue(summary),
+    findById: vi.fn().mockResolvedValue(summary),
+    ...over,
+  }) as unknown as FunnelRepository;
+
+  it('treats tags as the default key and keeps the other keys', async () => {
+    const tags = memoryFunnelTags({ f1: { name: ['old'], Project: ['A'] } });
+    const out = await new ManageFunnelsService(repoOf(), undefined, tags).update('f1', { tags: [' vip ', 'VIP', 'Hair'] });
+    expect(out.attributes).toEqual({ name: ['vip', 'Hair'], Project: ['A'] });
+    expect(out.tags).toEqual(['vip', 'Hair']);
   });
 
-  it('update rejects over-limit tags', async () => {
-    const repo = { update: vi.fn() } as unknown as FunnelRepository;
-    const svc = new ManageFunnelsService(repo);
+  it('updates only the attribute keys sent', async () => {
+    const tags = memoryFunnelTags({ f1: { name: ['x'], Project: ['A'] } });
+    const out = await new ManageFunnelsService(repoOf(), undefined, tags).update('f1', { attributes: { Project: ['B'] } });
+    expect(out.attributes).toEqual({ name: ['x'], Project: ['B'] });
+  });
+
+  it('refuses the default key in both tags and attributes', async () => {
+    const svc = new ManageFunnelsService(repoOf(), undefined, memoryFunnelTags());
+    await expect(svc.update('f1', { tags: ['a'], attributes: { Name: ['b'] } })).rejects.toThrow('either tags or attributes');
+  });
+
+  it('writes nothing when a required key is missing or tags are over the limit', async () => {
+    const repo = repoOf();
+    const svc = new ManageFunnelsService(repo, undefined, memoryFunnelTags({}, { required: 'Project' }));
+    await expect(svc.create({ name: 'A' })).rejects.toThrow('"Project" is required');
+    await expect(svc.update('f1', { name: 'B', tags: ['a'] })).rejects.toThrow('"Project" is required');
     await expect(svc.update('f1', { tags: Array.from({ length: 21 }, (_, i) => `t${i}`) })).rejects.toBeInstanceOf(TagValidationError);
+    expect(repo.create).not.toHaveBeenCalled();
     expect(repo.update).not.toHaveBeenCalled();
+  });
+
+  it('renames a funnel that lacks a required key', async () => {
+    const svc = new ManageFunnelsService(repoOf(), undefined, memoryFunnelTags({}, { required: 'Project' }));
+    await expect(svc.update('f1', { name: 'B' })).resolves.toMatchObject({ id: 'f1' });
+  });
+
+  it('copies every key to a duplicate, even without a required one', async () => {
+    const tags = memoryFunnelTags({ f1: { name: ['x'], Project: ['A'] } }, { required: 'Owner' });
+    const repo = repoOf({ duplicate: vi.fn().mockResolvedValue({ ...summary, id: 'f2' }) });
+    expect((await new ManageFunnelsService(repo, undefined, tags).duplicate('f1')).attributes).toEqual({ name: ['x'], Project: ['A'] });
   });
 
   it('update rejects empty name and requires a field', async () => {

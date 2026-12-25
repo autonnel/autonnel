@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { adObjectSchema, adSpendSchema, orderSchema, pageSchema } from '@/composition/sync/contract-schemas.testkit';
+import { adObjectSchema, adSpendSchema, orderSchema, pageSchema, tagValueSchema } from '@/composition/sync/contract-schemas.testkit';
 vi.mock("@/lib/agent-access/config", async (orig) => ({
   ...(await orig<typeof import("@/lib/agent-access/config")>()),
   getAgentAccess: async () => ({ mcpEnabled: true, restEnabled: true, instructions: "", toolNotes: {} }),
@@ -9,6 +9,7 @@ vi.mock("@/lib/agent-access/config", async (orig) => ({
 const state = vi.hoisted(() => ({
   scope: ['ORDERS', 'ANALYTICS'] as string[],
   orders: [] as Record<string, unknown>[],
+  tagKey: null as { id: string; multi: boolean } | null,
   rawRows: [] as unknown[],
   rawCalls: 0,
 }));
@@ -39,6 +40,7 @@ vi.mock('@/modules/platform/infra/prisma-tenant-extension', () => ({
     paymentIntent: { findMany: async () => [] },
     transaction: { findMany: async () => [] },
     catalogVariantView: { findMany: async () => [] },
+    tagKey: { findFirst: async () => state.tagKey },
   }),
 }));
 vi.mock('@/lib/db', () => ({
@@ -53,6 +55,7 @@ vi.mock('@/lib/db', () => ({
 import { GET as OrdersGet } from './orders';
 import { GET as AdSpendGet } from './ad-spend';
 import { GET as AdObjectsGet } from './ad-objects';
+import { GET as TagValuesGet } from './tag-values';
 
 function ctx(path: string, key: string | null = 'sk_good') {
   const url = new URL(`http://test${path}`);
@@ -68,6 +71,7 @@ async function call(route: unknown, path: string, key?: string | null) {
 beforeEach(() => {
   state.scope = ['ORDERS', 'ANALYTICS'];
   state.orders = [];
+  state.tagKey = null;
   state.rawRows = [];
   state.rawCalls = 0;
 });
@@ -98,6 +102,22 @@ describe('GET /api/v1.1/sync/*', () => {
     const objects = await call(AdObjectsGet, '/api/v1.1/sync/ad-objects');
     expect(objects.status).toBe(200);
     expect(pageSchema(adObjectSchema).safeParse(objects.body).success).toBe(true);
+  });
+
+  it('serves tag values, and 400 on an unknown key or a missing one', async () => {
+    state.tagKey = { id: 'k1', multi: false };
+    state.rawRows = [{ kind: 'campaign', id: 'c-1', value: 'A', conflict: false }];
+    const ok = await call(TagValuesGet, '/api/v1.1/sync/tag-values?key=project&limit=500');
+    expect(ok.status).toBe(200);
+    expect(pageSchema(tagValueSchema).safeParse(ok.body).success).toBe(true);
+    expect((await call(TagValuesGet, '/api/v1.1/sync/tag-values')).status).toBe(400);
+    expect((await call(TagValuesGet, '/api/v1.1/sync/tag-values?key=project&cursor=bm9wZQ')).status).toBe(400);
+    state.tagKey = null;
+    const unknown = await call(TagValuesGet, '/api/v1.1/sync/tag-values?key=nope');
+    expect(unknown.status).toBe(400);
+    expect(unknown.body.error).toMatch(/Unknown single-value tag key/);
+    state.scope = ['ORDERS'];
+    expect((await call(TagValuesGet, '/api/v1.1/sync/tag-values?key=project')).status).toBe(403);
   });
 
   it('returns { items: [], nextCursor: null } on an empty page', async () => {

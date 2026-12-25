@@ -1,3 +1,5 @@
+import { FUNNEL_URL_SELECT, funnelUrlOf, type FunnelUrlRow } from '@/lib/funnels/funnel-url';
+import { withFollowedDomains } from '@/lib/funnels/followed-url';
 import { createLogger } from '@/lib/logger';
 import { getBasePrisma } from '@/lib/db';
 import { uploadFromUrl } from '@/lib/s3';
@@ -49,6 +51,7 @@ import { TikTokAccountDiscoveryAdapter } from '@/modules/acquisition-ads/infra/p
 import type { AdInsightsPort, AdInsightsFetchInput, AdAccountDiscoveryPort } from '@/modules/acquisition-ads/application/ports/outbound';
 import { loadAttributionPages } from '@/modules/acquisition-ads/infra/prisma/attribution-pages';
 import type { PageRef } from '@/modules/acquisition-ads/domain/services/url-attribution';
+import { queryLandingFunnelsByAdId } from './landing-funnels';
 
 const logger = createLogger('AcquisitionAds');
 
@@ -105,30 +108,6 @@ export interface AdsDeps {
   decodeState: (state: string) => Promise<{ platform: string; externalAccountId: string }>;
   encodeState: (input: { platform: string }) => Promise<string>;
   clientIdFor: (platform: string) => Promise<string>;
-}
-
-const LANDING_LOOKBACK_DAYS = 90;
-
-// For each ad_id seen in landing URLs, the funnel holding the most distinct visitors; ties go to
-// the lowest funnel id so repeated syncs agree.
-async function queryLandingFunnelsByAdId(tenantId: string): Promise<Map<string, string>> {
-  const rows = await getBasePrisma().$queryRawUnsafe<Array<{ adId: string; funnelId: string }>>(
-    `SELECT DISTINCT ON (l."adId") l."adId", l."funnelId"
-       FROM (
-         SELECT substring(e."url" from '[?&]ad_id=([^&#]+)') AS "adId", e."funnelId",
-                COUNT(DISTINCT e."visitorId") AS "visitors"
-           FROM "user_activity_events" e
-           JOIN "funnels" f ON f."id" = e."funnelId" AND f."tenantId" = e."tenantId"
-          WHERE e."tenantId" = $1 AND e."kind" = 'page_view'
-            AND e."occurredAt" >= now() - make_interval(days => $2)
-            AND e."url" ~ '[?&]ad_id=[^&#{]'
-          GROUP BY 1, 2
-       ) l
-      ORDER BY l."adId", l."visitors" DESC, l."funnelId"`,
-    tenantId,
-    LANDING_LOOKBACK_DAYS,
-  );
-  return new Map(rows.map((r) => [String(r.adId), String(r.funnelId)]));
 }
 
 export async function makeAcquisitionAds(deps: AdsDeps) {
@@ -243,13 +222,17 @@ export async function makeAcquisitionAds(deps: AdsDeps) {
 
   const loadPages = (): Promise<PageRef[]> => loadAttributionPages(deps.prisma as never);
 
-  const loadFunnels = async (): Promise<Array<{ id: string; steps: unknown }>> =>
-    deps.prisma.funnel.findMany({ select: { id: true, steps: true } });
+  const loadFunnels = async () => {
+    const rows: Array<{ id: string; steps: unknown } & FunnelUrlRow> = await deps.prisma.funnel.findMany({
+      select: { id: true, steps: true, ...FUNNEL_URL_SELECT },
+    });
+    return (await withFollowedDomains(deps.prisma, rows)).map((f) => ({ id: f.id, steps: f.steps, url: funnelUrlOf(f) }));
+  };
 
   // Built once per composition (one sync sweep) and shared by every connection in it.
   let landingFunnels: Promise<Map<string, string>> | null = null;
   const loadLandingFunnels = (): Promise<Map<string, string>> =>
-    (landingFunnels ??= queryLandingFunnelsByAdId(getCurrentTenantId()));
+    (landingFunnels ??= queryLandingFunnelsByAdId((sql, ...params) => getBasePrisma().$queryRawUnsafe(sql, ...params), getCurrentTenantId()));
 
   const saveAccountTimezone = async (connectionId: string, timezone: string): Promise<void> => {
     await deps.prisma.adAccountConnection.update({ where: { id: connectionId }, data: { reportingTimezone: timezone } });

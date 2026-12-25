@@ -1,14 +1,16 @@
 // tenantId is auto-injected by the Prisma extension on every write/where.
-import type { FunnelPatch, FunnelRepository, FunnelSummary } from '../../application/ports';
+import { FUNNEL_URL_SELECT, funnelUrlOf, type FunnelUrlTarget, type FunnelUrlRow } from '@/lib/funnels/funnel-url';
+import { withFollowedDomains } from '@/lib/funnels/followed-url';
+import { FunnelUrlError } from '@/lib/funnels/funnel-url-path';
+import type { FunnelRecord, FunnelRepository, FunnelWrite } from '../../application/ports';
 import { assertPagesUnlocked } from '@/lib/pages/page-lock';
 
 type Client = ReturnType<typeof import('../../../platform/infra/prisma-tenant-extension').getTenantPrisma>;
 
-interface FunnelRow {
+interface FunnelRow extends FunnelUrlRow {
   id: string;
   name: string;
   description: string | null;
-  tags: string[] | null;
   steps: unknown;
   transitions: unknown;
   createdAt: Date;
@@ -38,35 +40,62 @@ interface PageCloneRow {
   meta: unknown;
 }
 
-function toSummary(row: FunnelRow): FunnelSummary {
-  return { id: row.id, name: row.name, description: row.description, tags: row.tags ?? [], createdAt: row.createdAt, updatedAt: row.updatedAt };
+function toRecord(row: FunnelRow): FunnelRecord {
+  return { id: row.id, name: row.name, description: row.description, url: funnelUrlOf(row), createdAt: row.createdAt, updatedAt: row.updatedAt };
+}
+
+const WITH_URL = { urlDomain: FUNNEL_URL_SELECT.urlDomain } as const;
+
+const urlColumns = (url: FunnelUrlTarget | null | undefined) =>
+  url === undefined ? {} : { urlDomainId: url?.domainId ?? null, urlPath: url?.path ?? null };
+
+// The unique index decides a race between two funnels saving the same address.
+async function asUrlConflict<T>(url: FunnelUrlTarget | null | undefined, run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (err) {
+    if (url && (err as { code?: string } | null)?.code === 'P2002') {
+      throw new FunnelUrlError(409, `/${url.path} is already the URL of another funnel on that domain`);
+    }
+    throw err;
+  }
 }
 
 export class PrismaFunnelDashboardRepository implements FunnelRepository {
   constructor(private readonly db: Client) {}
 
-  async list(): Promise<FunnelSummary[]> {
-    const rows = await this.db.funnel.findMany({ orderBy: { updatedAt: 'desc' } });
-    return rows.map((r) => toSummary(r as unknown as FunnelRow));
+  private async record(row: unknown): Promise<FunnelRecord> {
+    return toRecord((await withFollowedDomains(this.db, [row as FunnelRow]))[0]);
   }
 
-  async findById(id: string): Promise<FunnelSummary | null> {
-    const row = await this.db.funnel.findFirst({ where: { id } });
-    return row ? toSummary(row as unknown as FunnelRow) : null;
+  async list(): Promise<FunnelRecord[]> {
+    const rows = await this.db.funnel.findMany({ orderBy: { updatedAt: 'desc' }, include: WITH_URL });
+    return (await withFollowedDomains(this.db, rows as unknown as FunnelRow[])).map(toRecord);
   }
 
-  async create(input: { name: string; description: string | null; tags: string[] }): Promise<FunnelSummary> {
-    const row = await this.db.funnel.create({
-      data: { name: input.name, description: input.description, tags: input.tags } as never,
-    });
-    return toSummary(row as unknown as FunnelRow);
+  async findById(id: string): Promise<FunnelRecord | null> {
+    const row = await this.db.funnel.findFirst({ where: { id }, include: WITH_URL });
+    return row ? this.record(row) : null;
   }
 
-  async update(id: string, patch: FunnelPatch): Promise<FunnelSummary | null> {
-    const result = await this.db.funnel.updateMany({ where: { id }, data: patch as never });
+  async create(input: { name: string; description: string | null; url?: FunnelUrlTarget | null }): Promise<FunnelRecord> {
+    const row = await asUrlConflict(input.url, () =>
+      this.db.funnel.create({
+        data: { name: input.name, description: input.description, ...urlColumns(input.url) } as never,
+        include: WITH_URL,
+      }),
+    );
+    return this.record(row);
+  }
+
+  async update(id: string, patch: FunnelWrite): Promise<FunnelRecord | null> {
+    const { url, ...fields } = patch;
+    const result = await asUrlConflict(url, () =>
+      this.db.funnel.updateMany({ where: { id }, data: { ...fields, ...urlColumns(url) } as never }),
+    );
     if (result.count === 0) return null;
-    const row = await this.db.funnel.findFirst({ where: { id } });
-    return row ? toSummary(row as unknown as FunnelRow) : null;
+    const row = await this.db.funnel.findFirst({ where: { id }, include: WITH_URL });
+    return row ? this.record(row) : null;
   }
 
   async delete(id: string): Promise<boolean> {
@@ -77,7 +106,7 @@ export class PrismaFunnelDashboardRepository implements FunnelRepository {
     return result.count > 0;
   }
 
-  async duplicate(id: string, name: string, opts?: { clonePages?: boolean }): Promise<FunnelSummary | null> {
+  async duplicate(id: string, name: string, opts?: { clonePages?: boolean }): Promise<FunnelRecord | null> {
     const source = (await this.db.funnel.findFirst({ where: { id } })) as unknown as FunnelRow | null;
     if (!source) return null;
     const steps = opts?.clonePages ? await this.cloneStepPages(source.steps) : source.steps;
@@ -85,12 +114,11 @@ export class PrismaFunnelDashboardRepository implements FunnelRepository {
       data: {
         name,
         description: source.description,
-        tags: source.tags ?? [],
         steps,
         transitions: source.transitions,
       } as never,
     });
-    return toSummary(row as unknown as FunnelRow);
+    return this.record(row);
   }
 
   // For "duplicate as variant arm": give the copy its own pages so editing the variant never
@@ -160,7 +188,10 @@ export class PrismaFunnelDashboardRepository implements FunnelRepository {
   private async uniqueSlug(base: string): Promise<string> {
     let candidate = `${base}-copy`;
     let n = 2;
-    while (await this.db.page.findFirst({ where: { slug: candidate }, select: { id: true } })) {
+    while (
+      (await this.db.page.findFirst({ where: { slug: candidate }, select: { id: true } })) ??
+      (await this.db.funnel.findFirst({ where: { urlPath: candidate }, select: { id: true } }))
+    ) {
       candidate = `${base}-copy-${n++}`;
     }
     return candidate;

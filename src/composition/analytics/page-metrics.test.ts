@@ -15,10 +15,20 @@ beforeEach(() => {
   vi.clearAllMocks();
   h.query.mockImplementation(async (sql: string) =>
     sql.includes('FROM "funnels"')
-      ? [{ id: 'f1', name: 'One', tags: ['vip'] }, { id: 'f2', name: 'Two', tags: [] }]
+      ? [{ id: 'f1', name: 'One' }, { id: 'f2', name: 'Two' }]
       : []);
   h.layouts.mockResolvedValue([]);
 });
+
+vi.mock('../make-tags', () => ({
+  makeTags: () => ({
+    keys: async () => [
+      { id: 'k0', name: 'name', multi: true, requiredOn: [], isDefault: true, appliesTo: ['funnel'] },
+      { id: 'k1', name: 'Project', multi: false, requiredOn: [], isDefault: false, appliesTo: ['funnel'] },
+    ],
+    attributesOf: async () => new Map([['f1', { name: ['vip'] }], ['f2', { Project: ['A'] }]]),
+  }),
+}));
 
 describe('loadPageMetrics tags', () => {
   it('returns nothing when no funnel carries the tags', async () => {

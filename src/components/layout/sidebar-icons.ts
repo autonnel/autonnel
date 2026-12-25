@@ -13,6 +13,8 @@ export const ICONS: Record<string, string> = {
     '<path d="M3 7h18"/><path d="M3 12h18"/><path d="M3 17h18"/><path d="M7 4l-4 3l4 3"/><path d="M17 14l4 3l-4 3"/>',
   marketing:
     '<path d="M3 11v3a4 4 0 0 0 4 4h3l5 4V3l-5 4H7a4 4 0 0 0-4 4z"/>',
+  marketplace:
+    '<path d="M3 9l1.5-5h15L21 9"/><path d="M3 9a3 3 0 0 0 6 0a3 3 0 0 0 6 0a3 3 0 0 0 6 0"/><path d="M5 12v8h14v-8"/><path d="M10 20v-5h4v5"/>',
   analytics:
     '<path d="M3 3v18h18"/><path d="M7 14l4-4l3 3l5-6"/>',
   settings:

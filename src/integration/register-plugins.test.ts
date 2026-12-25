@@ -4,7 +4,7 @@ import { describe, it, expect, afterEach } from 'vitest';
 import { registerPlugins, RESERVED_TOP_LEVEL_SEGMENTS } from './register-plugins';
 import { isPublicStorefrontPath } from '@/lib/runtime/admin-host';
 import { z } from 'zod';
-import { getPluginAgentTools, getPublicPluginPrefixes, resetUiAndPolicyRegistry } from '@/lib/plugins/registry';
+import { getPluginAgentTools, getPluginTaggables, getPublicPluginPrefixes, resetUiAndPolicyRegistry } from '@/lib/plugins/registry';
 import type { PluginRoute } from '@/lib/plugins/types';
 
 const pub = (pattern: string): PluginRoute => ({ pattern, entrypoint: 'a.astro', public: true });
@@ -121,5 +121,44 @@ describe('plugin agent tools', () => {
         { checkEngines: false },
       ),
     ).toThrow(/already registered by/);
+  });
+});
+
+describe('plugin agent tools offered to API clients', () => {
+  afterEach(() => resetUiAndPolicyRegistry());
+  const plugin = (rest: { method: string; path: string }) =>
+    ({
+      name: 'p',
+      version: '1.0.0',
+      routes: [{ pattern: '/api/v1.1/things/[id]', entrypoint: 'things.ts' }],
+      agentTools: [{ name: 'get', title: 't', description: 'd', requiredFeature: 'ORDERS', inputSchema: z.object({}), handler: async () => ({}), rest }],
+    }) as never;
+  const reg = (rest: { method: string; path: string }) => registerPlugins([plugin(rest)], { checkEngines: false });
+
+  it('accepts a rest address served by one of the plugin routes', () => {
+    expect(() => reg({ method: 'GET', path: '/api/v1.1/things/:id' })).not.toThrow();
+  });
+
+  it('rejects an unknown method, a path outside /api/v1.1/ and a path without a route', () => {
+    expect(() => reg({ method: 'get', path: '/api/v1.1/things/:id' })).toThrow(/rest method/);
+    expect(() => reg({ method: 'GET', path: '/api/things/:id' })).toThrow(/must start with \/api\/v1\.1\//);
+    expect(() => reg({ method: 'GET', path: '/api/v1.1/other' })).toThrow(/no route/);
+  });
+});
+
+describe('plugin taggables', () => {
+  afterEach(() => resetUiAndPolicyRegistry());
+  const plugin = (name: string, type: string, over: object = {}) =>
+    ({ name, version: '1.0.0', taggables: [{ type, label: 'Things', plural: 'things', labels: async () => new Map(), ...over }] }) as never;
+
+  it('collects the types with their plugin', () => {
+    registerPlugins([plugin('a', 'plugin:thing')], { checkEngines: false });
+    expect(getPluginTaggables().map((t) => [t.pluginName, t.taggable.type])).toEqual([['a', 'plugin:thing']]);
+  });
+
+  it('rejects a type without the prefix, a blank label and a type registered twice', () => {
+    expect(() => registerPlugins([plugin('a', 'thing')], { checkEngines: false })).toThrow(/a.*"thing" must match/s);
+    expect(() => registerPlugins([plugin('a', 'plugin:thing', { label: ' ' })], { checkEngines: false })).toThrow(/label/);
+    expect(() => registerPlugins([plugin('a', 'plugin:thing'), plugin('b', 'plugin:thing')], { checkEngines: false })).toThrow(/b.*"plugin:thing" is already registered by a/s);
   });
 });

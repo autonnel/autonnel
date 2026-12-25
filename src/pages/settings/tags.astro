@@ -1,0 +1,14 @@
+---
+import DashboardLayout from '@/layouts/DashboardLayout.astro';
+import { checkAuth } from '@/lib/auth/middleware';
+import { userHasFeature, FEATURES } from '@/lib/rbac';
+import TagKeysManager from '@/components/tags/TagKeysManager';
+
+const auth = await checkAuth(Astro);
+if (!auth.authenticated || !auth.user) return Astro.redirect('/login');
+if (!(await userHasFeature(auth.user.id, FEATURES.SETTINGS_TAGS))) return Astro.redirect('/');
+---
+
+<DashboardLayout title="Tags" activeNav="settings.tags">
+  <TagKeysManager client:load />
+</DashboardLayout>

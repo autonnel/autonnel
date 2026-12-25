@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { loadPageMetrics } from "@/composition/analytics/page-metrics";
+import { loadFunnelDiagnosis } from "@/composition/analytics/load-funnel-diagnosis";
 import { loadAdReconciliation } from "@/lib/dashboard/ads-reconciliation-data";
 import { loadSystemHealth } from "@/lib/dashboard/system-health";
 import { resolveVisibleFunnels } from "@/lib/policy/visible-funnels";
@@ -137,7 +138,7 @@ export function monitoringTools(): AnyMcpToolDefinition[] {
       name: "query_metric",
       title: "Query funnel metrics",
       description:
-        "Funnel stage counts (unique visitors) and revenue per site and funnel for a date range, with derived rates: lp2Ctr, checkoutCtr, orderRate, payRate (fractions, null when the denominator is 0) and aov. Revenue and aov are in minor units of the currency (cents for USD: 5000 is 50.00). Dates are YYYY-MM-DD in timezone (default site timezone), range at most 92 days, default last 30 days. clickIdOnly (default true) counts only visits that arrived with an ad click id from a non-datacenter network. Optional host and funnelId narrow the result; at most 50 sites and 50 funnels per site are returned (truncated: true when cut).",
+        "Funnel stage counts (unique visitors) and revenue per site and funnel for a date range, with derived rates: lp2Ctr, checkoutCtr, orderRate, payRate (fractions, null when the denominator is 0) and aov. Revenue and aov are in minor units of the currency (cents for USD: 5000 is 50.00). Dates are YYYY-MM-DD in timezone (default site timezone), range at most 92 days, default last 30 days. clickIdOnly (default true) counts only visits that arrived with an ad click id from a non-datacenter network. Optional host, funnelId and tags narrow the result (tags: a value, key:value, or key: for funnels without that key; values of one key are alternatives, different keys must all match); at most 50 sites and 50 funnels per site are returned (truncated: true when cut).",
       requiredFeature: "ANALYTICS",
       writeAccess: false,
       respectsFunnelVisibility: true,
@@ -207,6 +208,34 @@ export function monitoringTools(): AnyMcpToolDefinition[] {
           sites: out,
           truncated,
         };
+      },
+    },
+    {
+      name: "diagnose_funnel",
+      title: "Diagnose a funnel",
+      description:
+        "Explains why a funnel step has few or no visitors, clicks or conversions (for example an empty or low LP2). Start with findings, which name the likely causes: visits recorded under another funnel, a landing page shared by funnels, clicks that stopped at a certain time, nobody clicking, clicks that never reach the next step. steps lists each page in visiting order with, for this funnel: visitors, measured (visitors whose time, scroll and clicks are known), clickedButton (clicked any link or button), continuedToNext (later seen on the next step, whichever funnel recorded it), median active seconds and scroll depth, reachedBottom; recordedUnderOtherFunnels has the same numbers for landing page visits recorded elsewhere, and timeline splits all visits of a landing page into buckets (hours for one day, longer for longer ranges). Times are UTC. continuedToNext can be lower than clickedButton because some in-app browsers change the visitor id between pages. funnelId takes the id or the exact funnel name, so no lookup is needed first. Dates are YYYY-MM-DD in timezone (default site timezone), range at most 92 days, default last 30 days; pass the day in question for hourly detail. clickIdOnly (default true) counts only visitors with an ad click id from a non-datacenter network. Follow up with get_page_links for the page's links and list_audit_log for what changed around the time.",
+      requiredFeature: "ANALYTICS",
+      writeAccess: false,
+      respectsFunnelVisibility: true,
+      inputSchema: z.object({ ...rangeShape, funnelId: z.string().min(1), clickIdOnly: z.boolean().optional() }).strict(),
+      async handler(input) {
+        const range = await resolveRange(input);
+        const principal = getPrincipal();
+        if (!principal) throw new McpRequestError("No authenticated caller.");
+        const clickIdOnly = input.clickIdOnly ?? true;
+        const result = await loadFunnelDiagnosis({
+          funnel: input.funnelId,
+          start: range.start,
+          end: range.end,
+          clickIdOnly,
+          visible: await resolveVisibleFunnels({ id: principal.userId }),
+        });
+        if (!result) throw new McpRequestError(`Funnel "${input.funnelId}" not found or not visible to you.`);
+        if ("ambiguous" in result) {
+          throw new McpRequestError(`Several funnels are named "${input.funnelId}". Pass one of these ids: ${result.ambiguous!.join(", ")}.`);
+        }
+        return { range: { startDate: range.startDateStr, endDate: range.endDateStr, timezone: range.timezone }, clickIdOnly, ...result };
       },
     },
     {

@@ -2,6 +2,8 @@ import type { APIRoute } from "astro";
 import { requireFeature, ForbiddenError } from "@/modules/identity/application/principal-resolution";
 import { toFeatureKey } from "@/modules/identity/domain/feature-key";
 import { makeOrderDashboardQuery } from "@/composition/order-fulfillment-deps";
+import { makeTags } from "@/composition/make-tags";
+import { tagChips } from "@/lib/tags/filter";
 import { csvCell } from "@/lib/utils/csv";
 import { parseOrderListFilters } from "@/lib/dashboard/orders-helpers";
 
@@ -23,7 +25,7 @@ export const GET: APIRoute = async ({ url, locals }) => {
 
   const filters = parseOrderListFilters(url.searchParams);
 
-  const items = await makeOrderDashboardQuery(locals).forExport(filters);
+  const [items, defaultKey] = await Promise.all([makeOrderDashboardQuery(locals).forExport(filters), makeTags().defaultKey()]);
   const rows = items.map((o) =>
     [
       o.createdAt.replace("T", " ").replace(/\.\d+Z$/, ""),
@@ -34,7 +36,7 @@ export const GET: APIRoute = async ({ url, locals }) => {
       o.currencyCode,
       o.trackingNumber ?? "",
       o.storefrontHost ?? "",
-      (o.tags ?? []).join(", "),
+      tagChips(o.attributes ?? {}, defaultKey).join(", "),
     ].map(csvCell).join(","),
   );
   const csv = BOM + [HEADERS.join(","), ...rows].join("\n");

@@ -39,6 +39,7 @@ function detail(over: Partial<OrderDetailView> = {}): OrderDetailView {
     createdAt: "2026-01-01T00:00:00.000Z",
     updatedAt: "2026-01-01T00:00:00.000Z",
     tags: [],
+    attributes: {},
     ...over,
   };
 }
@@ -57,6 +58,7 @@ function fakeOrders(d: OrderDetailView | null): OrderReadPort {
     storefrontHost: null,
     paymentProvider: null,
     tags: [],
+    attributes: {},
     lines: [],
     createdAt: "2026-01-01T00:00:00.000Z",
   };
@@ -152,13 +154,16 @@ describe("OrderDashboardQueryService tag filter", () => {
     } as unknown as OrderReadPort;
     return { port, calls };
   }
-  const tags = { canonicalize: async (t: readonly string[]) => t.map((x) => (x.toLowerCase() === "vip" ? "VIP" : x)) };
+  const tags = { terms: async (t: readonly string[]) => t.map((value) => ({ key: "name", value })) };
 
-  it("maps filter tags to the stored spelling for list and export", async () => {
+  it("resolves filter tags into terms for list and export", async () => {
     const { port, calls } = capturing();
     const svc = new OrderDashboardQueryService(port, {} as never, {} as never, tags);
     await svc.list({ tags: ["vip"], status: ["PAID"] }, 1, 30);
     await svc.forExport({ tags: ["vip"] });
-    expect(calls).toEqual([{ tags: ["VIP"], status: ["PAID"] }, { tags: ["VIP"] }]);
+    expect(calls).toEqual([
+      { tags: ["vip"], status: ["PAID"], tagTerms: [{ key: "name", value: "vip" }] },
+      { tags: ["vip"], tagTerms: [{ key: "name", value: "vip" }] },
+    ]);
   });
 });

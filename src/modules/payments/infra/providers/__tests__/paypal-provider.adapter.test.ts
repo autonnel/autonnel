@@ -129,10 +129,10 @@ describe('PayPalProviderAdapter', () => {
     expect(out.capturedAmountMinor).toBe(500);
   });
 
-  it('capture extracts the express payer (email, name, shipping address)', async () => {
+  it('capture extracts the express payer (email, name, phone, shipping address)', async () => {
     const fetchFn = routedFetch({
       '/capture': {
-        payer: { email_address: 'buyer@paypal.com', name: { given_name: 'Pat', surname: 'Payer' } },
+        payer: { email_address: 'buyer@paypal.com', name: { given_name: 'Pat', surname: 'Payer' }, phone: { phone_number: { national_number: '5405551234' } } },
         purchase_units: [{
           shipping: { name: { full_name: 'Pat Payer' }, address: { address_line_1: '5 Main', admin_area_2: 'NYC', admin_area_1: 'NY', country_code: 'US', postal_code: '10001' } },
           payments: { captures: [{ id: 'cap_1', amount: { value: '19.99', currency_code: 'USD' }, create_time: '2026-06-04T00:00:00Z' }] },
@@ -143,6 +143,7 @@ describe('PayPalProviderAdapter', () => {
     const out = await adapter.capture('order_1', 'k1');
     expect(out.payer?.email).toBe('buyer@paypal.com');
     expect(out.payer?.name).toBe('Pat Payer');
+    expect(out.payer?.phone).toBe('5405551234');
     expect(out.payer?.address?.line1).toBe('5 Main');
     expect(out.payer?.address?.countryCode).toBe('US');
   });
@@ -265,6 +266,15 @@ describe('PayPalProviderAdapter token cache', () => {
     await a.getIntent('O-1');
     await b.getIntent('O-1');
     expect(cache.store.size).toBe(2);
+  });
+
+  it('issues the same cached token checkout uses', async () => {
+    const cache = memoryTokenCache();
+    const fetchFn = tokenFetch(['tok_a'], () => 200);
+    const adapter = new PayPalProviderAdapter({ ...cfg(fetchFn as never), tokenCache: cache });
+    await adapter.getIntent('O-1');
+    expect(await adapter.issueAccessToken()).toBe('tok_a');
+    expect(tokenCalls(fetchFn)).toBe(1);
   });
 
   it('drops a revoked cached token on 401 and retries once with a fresh one', async () => {

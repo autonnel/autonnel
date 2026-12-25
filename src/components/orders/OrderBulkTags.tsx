@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from 'react';
+import TagInput from '@/components/funnels/TagInput';
 
 interface Props {
   suggestions: string[];
+  restricted?: boolean;
   onDone?: () => void;
 }
 
@@ -25,7 +27,7 @@ export function bulkSummary(result: BulkResult): string {
   return parts.join(', ');
 }
 
-export default function OrderBulkTags({ suggestions, onDone = () => window.location.reload() }: Props) {
+export default function OrderBulkTags({ suggestions, restricted = false, onDone = () => window.location.reload() }: Props) {
   const [ids, setIds] = useState<string[]>([]);
   const [tag, setTag] = useState('');
   const [busy, setBusy] = useState(false);
@@ -70,20 +72,17 @@ export default function OrderBulkTags({ suggestions, onDone = () => window.locat
   return (
     <div className="flex flex-wrap items-center gap-2 border-b border-ds-line bg-ds-surface2 px-4 py-2 text-[13px]">
       <span className="font-medium text-ds-ink">{ids.length} selected</span>
-      <input
-        aria-label="Tag"
-        list="order-bulk-tag-suggestions"
-        value={tag}
-        maxLength={32}
-        placeholder="Tag"
-        className="h-8 w-[180px] rounded-[7px] border border-ds-line bg-ds-card px-2 text-[13px] outline-none focus:border-ds-ink"
-        onChange={(e) => setTag(e.target.value)}
-      />
-      <datalist id="order-bulk-tag-suggestions">
-        {suggestions.map((s) => (
-          <option key={s} value={s} />
-        ))}
-      </datalist>
+      <div className="w-[220px]">
+        <TagInput
+          single
+          label="Tag"
+          restricted={restricted}
+          placeholder={restricted ? 'Choose a tag' : 'Tag'}
+          value={tag ? [tag] : []}
+          onChange={(next) => setTag(next[0] ?? '')}
+          suggestions={suggestions}
+        />
+      </div>
       <button type="button" className={button} disabled={busy || !tag.trim()} onClick={() => run('add')}>
         Add tag
       </button>

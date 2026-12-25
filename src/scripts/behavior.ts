@@ -13,6 +13,8 @@ declare global {
     __AUTONNEL_FUNNEL_ID__?: string | null;
     __AUTONNEL_FUNNEL_PAGE_TYPE__?: string | null;
     __AUTONNEL_STEP_INDEX__?: number;
+    __AUTONNEL_VISIT_FUNNEL_ID__?: string | null;
+    __AUTONNEL_VISIT_STEP_TYPE__?: string | null;
     __AUTONNEL_SERVER_ANID__?: string;
     __AUTONNEL_NO_TRACK__?: boolean;
     autonnel?: { track(name: unknown, metadata?: unknown): void };
@@ -69,11 +71,14 @@ function resolveSessionId(): string {
 }
 
 const visitorId = resolveVisitorId();
-if (!noTrack) writeCookie(ANID_COOKIE, visitorId);
+if (!noTrack) {
+  writeCookie(ANID_COOKIE, visitorId);
+  window.__AUTONNEL_VISITOR_ID__ = visitorId;
+}
 const sessionId = resolveSessionId();
-const funnelId = window.__AUTONNEL_FUNNEL_ID__ || null;
+const funnelId = (window.__AUTONNEL_VISIT_FUNNEL_ID__ !== undefined ? window.__AUTONNEL_VISIT_FUNNEL_ID__ : window.__AUTONNEL_FUNNEL_ID__) || null;
 const pageId = window.__AUTONNEL_PAGE_ID__ || null;
-const stepId = window.__AUTONNEL_FUNNEL_PAGE_TYPE__ || null;
+const stepId = (window.__AUTONNEL_VISIT_STEP_TYPE__ !== undefined ? window.__AUTONNEL_VISIT_STEP_TYPE__ : window.__AUTONNEL_FUNNEL_PAGE_TYPE__) || null;
 const loadedAt = Date.now();
 let attention: AttentionTracker | null = null;
 

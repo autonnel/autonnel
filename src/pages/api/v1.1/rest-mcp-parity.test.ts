@@ -50,6 +50,7 @@ vi.mock('@/composition/mcp/tools', () => {
       ...['sync_orders', 'sync_ad_spend', 'sync_ad_objects'].map((n) =>
         echo(n, n === 'sync_orders' ? 'ORDERS' : 'ANALYTICS', false, z.object({ cursor: z.string().optional(), limit: z.number().int().optional() })),
       ),
+      echo('sync_tag_values', 'ANALYTICS', false, z.object({ key: z.string(), cursor: z.string().optional(), limit: z.number().int().optional() })),
       ...['create_funnel', 'update_funnel', 'delete_funnel', 'create_page', 'update_page'].map((n) =>
         echo(n, n.includes('page') ? 'PAGES' : 'FUNNELS', true, z.object({}).passthrough()),
       ),
@@ -68,6 +69,7 @@ import { GET as StatsGet } from './analytics/index';
 import { GET as SyncOrdersGet } from './sync/orders';
 import { GET as SyncAdSpendGet } from './sync/ad-spend';
 import { GET as SyncAdObjectsGet } from './sync/ad-objects';
+import { GET as SyncTagValuesGet } from './sync/tag-values';
 
 function ctx(method: string, path: string, params: Record<string, string> = {}) {
   const url = new URL(`http://test${path}`);
@@ -111,6 +113,7 @@ describe('REST routes run the MCP tool of the same name', () => {
     ['sync_orders', SyncOrdersGet, ctx('GET', '/api/v1.1/sync/orders?cursor=abc&limit=500'), { cursor: 'abc', limit: 500 }],
     ['sync_ad_spend', SyncAdSpendGet, ctx('GET', '/api/v1.1/sync/ad-spend?limit=1'), { limit: 1 }],
     ['sync_ad_objects', SyncAdObjectsGet, ctx('GET', '/api/v1.1/sync/ad-objects'), {}],
+    ['sync_tag_values', SyncTagValuesGet, ctx('GET', '/api/v1.1/sync/tag-values?key=project&limit=5'), { key: 'project', limit: 5 }],
   ])('%s', async (tool, route, c, input) => {
     const { status, body } = await call(route, c);
     expect(status).toBe(200);

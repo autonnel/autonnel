@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { TagValidationError, canonicalizeTags, countTags, funnelIdsWithAnyTag, narrowScopeByTags, normalizeTags, parseTagsParam } from './tags';
+import { TagValidationError, normalizeTags, parseTagsParam } from './tags';
 
 describe('normalizeTags', () => {
   it('trims, collapses whitespace and dedupes case-insensitively keeping the first spelling', () => {
@@ -29,15 +29,6 @@ describe('normalizeTags input checks', () => {
   });
 });
 
-describe('countTags', () => {
-  it('counts funnels per tag case-insensitively, sorted', () => {
-    expect(countTags([{ tags: ['vip', 'Hair'] }, { tags: ['VIP'] }, { tags: [] }])).toEqual([
-      { tag: 'Hair', count: 1 },
-      { tag: 'vip', count: 2 },
-    ]);
-  });
-});
-
 describe('parseTagsParam', () => {
   it('splits on commas and drops blanks and duplicates', () => {
     expect(parseTagsParam(' a, ,B,b ')).toEqual(['a', 'B']);
@@ -51,34 +42,6 @@ describe('parseTagsParam', () => {
   });
 });
 
-describe('scope narrowing', () => {
-  const funnels = [
-    { id: 'f1', tags: ['vip'] },
-    { id: 'f2', tags: ['Hair'] },
-    { id: 'f3', tags: [] },
-  ];
-
-  it('matches any selected tag, ignoring case', () => {
-    expect([...funnelIdsWithAnyTag(funnels, ['VIP', 'hair'])].sort()).toEqual(['f1', 'f2']);
-  });
-
-  it('leaves the scope alone without tags', () => {
-    expect(narrowScopeByTags({ all: true }, funnels, [])).toEqual({ all: true });
-  });
-
-  it('narrows a full scope to the tagged funnels', () => {
-    expect(narrowScopeByTags({ all: true }, funnels, ['vip'])).toEqual({ all: false, funnelIds: ['f1'] });
-  });
-
-  it('never widens a restricted scope', () => {
-    expect(narrowScopeByTags({ all: false, funnelIds: ['f2'] }, funnels, ['vip'])).toEqual({ all: false, funnelIds: [] });
-  });
-
-  it('matches nothing for an unknown tag', () => {
-    expect(narrowScopeByTags({ all: true }, funnels, ['nope'])).toEqual({ all: false, funnelIds: [] });
-  });
-});
-
 describe('normalizeTags options', () => {
   it('names the subject in the limit error', () => {
     expect(() => normalizeTags(Array.from({ length: 21 }, (_, i) => `t${i}`), { subject: 'An order' })).toThrow(
@@ -87,12 +50,3 @@ describe('normalizeTags options', () => {
   });
 });
 
-describe('canonicalizeTags', () => {
-  it('uses the known spelling and keeps unknown tags', () => {
-    expect(canonicalizeTags(['vip', 'New'], ['VIP'])).toEqual(['VIP', 'New']);
-  });
-
-  it('dedupes after mapping to the known spelling', () => {
-    expect(canonicalizeTags(['vip', 'VIP'], ['Vip'])).toEqual(['Vip']);
-  });
-});

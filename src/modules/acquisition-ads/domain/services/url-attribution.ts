@@ -14,12 +14,15 @@ export interface PageRef {
 export interface FunnelRef {
   id: string;
   steps: unknown;
+  /** The funnel's own address, if it has one. */
+  url?: { domain: string; path: string } | null;
 }
 
 export interface PageIndex {
   pageIdByHostPath: Map<string, string>;
   pageIdsByPath: Map<string, Set<string>>;
   funnelIdsByPageId: Map<string, string[]>;
+  funnelIdByHostPath: Map<string, string>;
 }
 
 export interface UrlMatch {
@@ -70,6 +73,14 @@ export function normalizeHost(rawUrl: string | null | undefined): string | null 
   }
 }
 
+function funnelIdParam(rawUrl: string | null | undefined): string | null {
+  try {
+    return new URL((rawUrl ?? '').trim(), 'https://placeholder.invalid').searchParams.get('funnelId');
+  } catch {
+    return null;
+  }
+}
+
 function hostPathKey(host: string, path: string): string {
   return `${host.toLowerCase()}${path}`;
 }
@@ -92,7 +103,9 @@ export function buildPageIndex(pages: PageRef[], funnels: FunnelRef[]): PageInde
   }
 
   const funnelIdsByPageId = new Map<string, string[]>();
+  const funnelIdByHostPath = new Map<string, string>();
   for (const funnel of funnels) {
+    if (funnel.url) funnelIdByHostPath.set(hostPathKey(funnel.url.domain, pathForSlug(funnel.url.path)), funnel.id);
     const steps = Array.isArray(funnel.steps) ? (funnel.steps as Array<{ pageId?: string }>) : [];
     const seen = new Set<string>();
     for (const step of steps) {
@@ -105,7 +118,7 @@ export function buildPageIndex(pages: PageRef[], funnels: FunnelRef[]): PageInde
     }
   }
 
-  return { pageIdByHostPath, pageIdsByPath, funnelIdsByPageId };
+  return { pageIdByHostPath, pageIdsByPath, funnelIdsByPageId, funnelIdByHostPath };
 }
 
 export function resolvePageId(index: PageIndex, host: string | null, path: string): string | null {
@@ -123,7 +136,14 @@ export function matchPath(rawUrl: string | null | undefined, index: PageIndex): 
     return { normalizedPath: null, pageId: null, funnelId: null, candidateFunnelIds: [], state: 'UNMATCHED' };
   }
 
-  const pageId = resolvePageId(index, normalizeHost(rawUrl), normalizedPath);
+  const host = normalizeHost(rawUrl);
+  const key = host ? hostPathKey(host, normalizedPath) : null;
+  const urlFunnelId = key && !index.pageIdByHostPath.has(key) ? index.funnelIdByHostPath.get(key) : undefined;
+  if (urlFunnelId) {
+    return { normalizedPath, pageId: null, funnelId: urlFunnelId, candidateFunnelIds: [urlFunnelId], state: 'MATCHED' };
+  }
+
+  const pageId = resolvePageId(index, host, normalizedPath);
   if (!pageId) {
     return { normalizedPath, pageId: null, funnelId: null, candidateFunnelIds: [], state: 'UNMATCHED' };
   }
@@ -131,6 +151,10 @@ export function matchPath(rawUrl: string | null | undefined, index: PageIndex): 
   const candidateFunnelIds = index.funnelIdsByPageId.get(pageId) ?? [];
   if (candidateFunnelIds.length === 1) {
     return { normalizedPath, pageId, funnelId: candidateFunnelIds[0], candidateFunnelIds, state: 'MATCHED' };
+  }
+  const named = funnelIdParam(rawUrl);
+  if (named && candidateFunnelIds.includes(named)) {
+    return { normalizedPath, pageId, funnelId: named, candidateFunnelIds, state: 'MATCHED' };
   }
   if (candidateFunnelIds.length > 1) {
     return { normalizedPath, pageId, funnelId: null, candidateFunnelIds, state: 'AMBIGUOUS' };

@@ -92,6 +92,12 @@ describe("toMcpError", () => {
     expect(mapped.message).toBe("Unknown template key: NOPE");
   });
 
+  it("keeps the message of a plugin tool refusal, matched by name because plugins cannot share the class", () => {
+    const mapped = toMcpError(Object.assign(new Error("Unknown tag key"), { name: "PluginToolError" })) as ProtocolError;
+    expect(mapped.code).toBe(ProtocolErrorCode.InvalidRequest);
+    expect(mapped.message).toBe("Unknown tag key");
+  });
+
   it("maps unconfigured storage to InvalidRequest so the caller is told where to configure it", async () => {
     const { StorageNotConfiguredError } = await import("@/lib/s3");
     const mapped = toMcpError(new StorageNotConfiguredError()) as ProtocolError;

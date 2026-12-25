@@ -36,7 +36,7 @@ interface PaymentCapturedPayload {
   providerChargeId: string;
   capturedAmountMinor: number;
   currencyCode: string;
-  payer?: { email?: string; name?: string; address?: { line1?: string; line2?: string; city?: string; region?: string; countryCode?: string; postalCode?: string } };
+  payer?: { email?: string; name?: string; phone?: string; address?: { line1?: string; line2?: string; city?: string; region?: string; countryCode?: string; postalCode?: string } };
 }
 
 interface RefundIssuedPayload {
@@ -85,7 +85,7 @@ function backfillDeferredBuyer(snapshot: CheckoutSnapshot, payer: PaymentCapture
       channel: "email",
       normalized: email,
       hashedIdentity: sha256Hex(email),
-      ...(snapshot.buyer.phone ? { phone: snapshot.buyer.phone } : {}),
+      ...(snapshot.buyer.phone || payer.phone ? { phone: snapshot.buyer.phone || payer.phone } : {}),
     },
   };
 }

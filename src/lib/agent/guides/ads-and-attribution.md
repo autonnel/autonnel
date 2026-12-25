@@ -21,7 +21,7 @@ Admin: Marketing (`/marketing`, `marketing` permission) lists accounts, postback
 
 - Spend is stored per ad per day in the ad account's own reporting timezone. Facebook and TikTok also sync hourly and per-country breakdowns, which lets Marketing → Ad spend re-cut spend to another timezone (badge "spend re-cut"); Google does not.
 - Each ad is attributed to the funnel most of its visitors landed on, using the ad id in landing URLs over the last 90 days. With no visitors yet, the platform's destination URL is matched against page slugs; ambiguous or unmatched ads wait in an assignment list on Marketing → Ad spend for a person to assign. Manual assignments are never overwritten.
-- `get_ad_spend` returns spend, impressions, link clicks and platform conversions and revenue per funnel and ad account, grouped by currency, next to onsite orders. `sync_ad_spend` and `sync_ad_objects` are incremental exports for external systems; prefer `get_ad_spend` for questions.
+- `get_ad_spend` returns spend, impressions, link clicks and platform conversions and revenue per funnel and ad account, grouped by currency, next to onsite orders. `sync_ad_spend` and `sync_ad_objects` are incremental exports for external systems, and `sync_tag_values` exports the tag value (for example the project) of every campaign and funnel; prefer `get_ad_spend` for questions.
 - An ad whose account is not connected by OAuth has no spend at all. "Ads running but no spend" usually means the account is not connected in Settings → Ads.
 
 ## Ad links and visitor identity

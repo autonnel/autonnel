@@ -20,6 +20,10 @@ import {
 } from '@/lib/dashboard/marketing-helpers';
 import { formatNumber, relativeTime } from '@/lib/dashboard/overview-helpers';
 import { cn } from '@/lib/utils';
+import TagFilter from '@/components/funnels/TagFilter';
+import { makeTags } from '@/composition/make-tags';
+import { parseTagsParam } from '@/lib/funnels/tags';
+import { matchesTagTerms, parseTagTerms, tagChips, tagOptionGroups, type Attributes, type TagOptionGroup } from '@/lib/tags/filter';
 import { dsSelectClass } from '@/components/primitives/field-styles';
 import Stat from '@/components/primitives/ds/Stat';
 import NewAdsPlatformModal from '@/components/marketing/NewAdsPlatformModal';
@@ -53,11 +57,24 @@ const kpi = await loadMarketingKpi(now).catch(() => ({
 }));
 
 let platforms: Awaited<ReturnType<typeof loadAdPlatformCards>> = [];
+const selectedTags = parseTagsParam(url.searchParams.get('tags'));
+let accounts: Array<(typeof platforms)[number] & { attributes: Attributes }> = [];
+let tagGroups: TagOptionGroup[] = [];
+let defaultTagKey: string | undefined;
 let postbacks: Awaited<ReturnType<typeof loadPostbacks>> = { rows: [], total: 0 };
 let bindings: Awaited<ReturnType<typeof loadBindingGroups>> = [];
 
 if (tab === 'platforms') {
   platforms = await loadAdPlatformCards().catch(() => []);
+  const [keys, held] = await Promise.all([
+    makeTags().keys('ad_account'),
+    makeTags().attributesOf('ad_account', platforms.map((p) => p.id)),
+  ]).catch(() => [[], new Map()] as const);
+  const tagged = platforms.map((p) => ({ ...p, attributes: held.get(p.id) ?? {} }));
+  const terms = parseTagTerms(selectedTags, keys);
+  defaultTagKey = keys.find((k) => k.isDefault)?.name;
+  tagGroups = tagOptionGroups(tagged, keys);
+  accounts = tagged.filter((p) => matchesTagTerms(p.attributes, terms));
 } else if (tab === 'postbacks') {
   postbacks = await loadPostbacks({ page, perPage, status: statusFilter || undefined }).catch(
     () => ({ rows: [], total: 0 }),
@@ -153,8 +170,23 @@ const emptyStateHint = adsPlatformNames.length <= 1
             </button>
           </div>
         ) : (
+          <>
+          <form method="get" action="/marketing" class="mb-4 flex flex-wrap items-center gap-2">
+            <input type="hidden" name="tab" value="platforms" />
+            <TagFilter client:load name="tags" groups={tagGroups} value={selectedTags} />
+            <button
+              type="submit"
+              class="inline-flex items-center justify-center font-medium rounded-[7px] h-8 px-3 text-[13px] gap-2 bg-ds-card border border-ds-line text-ds-ink hover:bg-[#F9FAFB]"
+            >
+              Filter
+            </button>
+            <span class="text-[12.5px] text-ds-muted">
+              <span class="font-ds-mono tabular">{accounts.length}</span> of <span class="font-ds-mono tabular">{platforms.length}</span> accounts
+            </span>
+          </form>
+          {accounts.length === 0 && <div class="py-10 text-center text-[13px] text-ds-muted">No ad accounts have these tags.</div>}
           <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
-            {platforms.map((p) => {
+            {accounts.map((p) => {
               const lastTone = postbackStatusTone(p.lastPostbackStatus);
               const activeTone = p.isActive ? 'ok' : 'muted';
               return (
@@ -198,6 +230,13 @@ const emptyStateHint = adsPlatformNames.length <= 1
                       <div class="text-[12.5px] text-ds-ink font-ds-mono tabular truncate mt-0.5" title={p.accountId}>
                         {p.accountId}
                       </div>
+                      {Object.keys(p.attributes).length > 0 && (
+                        <div class="mt-1.5 flex flex-wrap gap-1">
+                          {tagChips(p.attributes, defaultTagKey).map((tag) => (
+                            <span class="inline-flex items-center rounded-[4px] border border-ds-line bg-ds-surface2 px-1.5 text-[11px] leading-[16px] text-ds-slate">{tag}</span>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   </div>
 
@@ -239,6 +278,7 @@ const emptyStateHint = adsPlatformNames.length <= 1
               );
             })}
           </div>
+          </>
         )}
       </div>
     )}

@@ -33,7 +33,7 @@ export interface CaptureResultProps {
   cardNetwork?: string;
   last4?: string;
   capturedAt: Date;
-  payer?: { email?: string; name?: string; address?: { line1?: string; line2?: string; city?: string; region?: string; countryCode?: string; postalCode?: string } };
+  payer?: { email?: string; name?: string; phone?: string; address?: { line1?: string; line2?: string; city?: string; region?: string; countryCode?: string; postalCode?: string } };
 }
 
 export class CaptureResult {

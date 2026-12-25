@@ -14,7 +14,7 @@ export function sha256(buf: Buffer | Uint8Array): string {
 }
 
 // Pure-JS zip reader: walk the End-Of-Central-Directory + central directory and
-// inflate each local entry. Only STORE (0) and DEFLATE (8) are supported — the
+// inflate each local entry. Only STORE (0) and DEFLATE (8) are supported; the
 // methods JSZip/zip produce for the small text packs we ship. No native dep.
 function readZipEntries(buf: Buffer): ZipEntry[] {
   const eocd = findEocd(buf);
@@ -86,11 +86,15 @@ export function unzipToDir(buf: Buffer, destDir: string): string[] {
   return written;
 }
 
+export type PackKind = 'template' | 'plugin';
+
 export interface PackValidation {
   ok: boolean;
   errors: string[];
   enginesRange?: string;
   packageName?: string;
+  kind?: PackKind;
+  factory?: string;
 }
 
 interface PackageJsonExports {
@@ -104,6 +108,7 @@ interface PackPackageJson {
   exports?: PackageJsonExports;
   engines?: { autonnel?: string };
   peerDependencies?: { autonnel?: string };
+  autonnel?: { factory?: unknown };
 }
 
 function exportResolves(value: unknown): boolean {
@@ -114,9 +119,32 @@ function exportResolves(value: unknown): boolean {
   return false;
 }
 
-// Validate an extracted pack against the AutonnelPlugin contract: package.json must
-// declare `.` and `./builder` exports, ship src/index.ts + src/builder.ts, and its
-// engines.autonnel (or peerDependencies.autonnel) range must admit installedAutonnelVersion.
+const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+const NPM_PACKAGE_NAME = /^(?:@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/;
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+// Validation runs before any pack code is executed (a checkout install later loads it to learn
+// hasSchema), so exports are text-scanned.
+function sourceExports(source: string, name: string): boolean {
+  if (name === 'default') return /\bexport\s+default\b/.test(source);
+  const n = escapeRegExp(name);
+  if (new RegExp(`\\bexport\\s+(?:async\\s+)?(?:function\\*?|const|let|var|class)\\s+${n}\\b`).test(source)) return true;
+  for (const m of source.matchAll(/\bexport\s*\{([^}]*)\}/g)) {
+    for (const part of m[1].split(',')) {
+      const exported = part.trim().split(/\s+as\s+/).pop()?.trim();
+      if (exported === name) return true;
+    }
+  }
+  return false;
+}
+
+// Validate an extracted pack. A pack with exports["./builder"] is a template and needs
+// src/builder.ts; otherwise it is a plugin whose factory (autonnel.factory, default "default")
+// must be exported by src/index.ts. engines.autonnel (or peerDependencies.autonnel) must admit
+// installedAutonnelVersion.
 export function validateExtractedPack(dir: string, installedAutonnelVersion: string): PackValidation {
   const errors: string[] = [];
   const pkgPath = join(dir, 'package.json');
@@ -131,18 +159,46 @@ export function validateExtractedPack(dir: string, installedAutonnelVersion: str
     return { ok: false, errors: ['package.json is not valid JSON'] };
   }
 
+  const packageName = typeof pkg.name === 'string' && NPM_PACKAGE_NAME.test(pkg.name) ? pkg.name : undefined;
+  if (!packageName) errors.push('package.json name is missing or not a valid npm package name');
+
   const exp = pkg.exports;
+  const kind: PackKind = exp && exportResolves(exp['./builder']) ? 'template' : 'plugin';
   if (!exp || !exportResolves(exp['.'])) {
     errors.push('package.json exports["."] is missing or unresolved');
   }
-  if (!exp || !exportResolves(exp['./builder'])) {
-    errors.push('package.json exports["./builder"] is missing or unresolved');
-  }
-  if (!existsSync(join(dir, 'src', 'index.ts'))) {
-    errors.push('src/index.ts is missing');
-  }
-  if (!existsSync(join(dir, 'src', 'builder.ts'))) {
+
+  const indexPath = join(dir, 'src', 'index.ts');
+  const hasIndex = existsSync(indexPath);
+  if (!hasIndex) errors.push('src/index.ts is missing');
+  if (kind === 'template' && !existsSync(join(dir, 'src', 'builder.ts'))) {
     errors.push('src/builder.ts is missing');
+  }
+
+  let factory: string | undefined;
+  if (kind === 'template') {
+    if (hasIndex && !sourceExports(readFileSync(indexPath, 'utf8'), 'default')) {
+      errors.push('src/index.ts has no default export (template packs are loaded through it)');
+    } else {
+      factory = 'default';
+    }
+  } else {
+    const declared = pkg.autonnel?.factory;
+    if (declared !== undefined && (typeof declared !== 'string' || declared.length === 0)) {
+      errors.push('package.json autonnel.factory must be a non-empty string');
+    } else if (typeof declared === 'string' && declared !== 'default' && !IDENTIFIER.test(declared)) {
+      errors.push(`autonnel.factory "${declared}" is not a valid identifier`);
+    } else if (hasIndex) {
+      const source = readFileSync(indexPath, 'utf8');
+      if (declared === undefined) {
+        if (sourceExports(source, 'default')) factory = 'default';
+        else errors.push('package.json autonnel.factory is missing and src/index.ts has no default export');
+      } else if (sourceExports(source, declared)) {
+        factory = declared;
+      } else {
+        errors.push(`autonnel.factory "${declared}" is not exported by src/index.ts`);
+      }
+    }
   }
 
   const range = pkg.engines?.autonnel ?? pkg.peerDependencies?.autonnel;
@@ -152,18 +208,33 @@ export function validateExtractedPack(dir: string, installedAutonnelVersion: str
     errors.push(`requires autonnel ${range}, you have ${installedAutonnelVersion}`);
   }
 
-  return { ok: errors.length === 0, errors, enginesRange: range, packageName: pkg.name };
+  return { ok: errors.length === 0, errors, enginesRange: range, packageName, kind, factory };
 }
 
 // Derive a flat directory name from a scoped npm name: '@autonnel/template-atelier' -> 'template-atelier'.
+// The result is joined under packages/ and later rm -rf'd, so '', '.', '..' and dot names are refused.
 export function packageDirName(scopedName: string): string {
   const slash = scopedName.lastIndexOf('/');
   const tail = slash >= 0 ? scopedName.slice(slash + 1) : scopedName;
-  return tail.replace(/^@/, '').replace(/[^a-zA-Z0-9._-]/g, '-');
+  const dir = tail.replace(/^@/, '').replace(/[^a-zA-Z0-9._-]/g, '-');
+  if (dir === '' || dir.startsWith('.')) {
+    throw new Error(`"${scopedName}" is not a usable package directory name`);
+  }
+  return dir;
+}
+
+// A non-pack dependency with the same name would be silently replaced by the file: spec.
+export function conflictingDependency(pkg: ConsumerPackageJson, name: string): string | null {
+  for (const deps of [pkg.dependencies, pkg.devDependencies]) {
+    const spec = deps?.[name];
+    if (spec !== undefined && !spec.startsWith('file:./packages/')) return spec;
+  }
+  return null;
 }
 
 export interface ConsumerPackageJson {
   dependencies?: Record<string, string>;
+  devDependencies?: Record<string, string>;
   [k: string]: unknown;
 }
 
@@ -178,15 +249,23 @@ export function addFileDependency(pkg: ConsumerPackageJson, name: string, fileSp
 
 export interface FactoryImport {
   packageName: string;
-  importName: string;
+  factory: string;
+}
+
+function localName(i: FactoryImport): string {
+  return i.factory === 'default' ? importIdentifier(i.packageName) : i.factory;
 }
 
 // Render the exact astro.config lines a consumer pastes to wire installed packs into
 // `autonnel({ plugins: [...] })`. We never auto-edit astro.config (build-time graph).
 export function renderIntegrationSnippet(imports: FactoryImport[]): string {
   if (imports.length === 0) return '';
-  const importLines = imports.map((i) => `import ${i.importName} from '${i.packageName}';`);
-  const pluginCalls = imports.map((i) => `    ${i.importName}(),`);
+  const importLines = imports.map((i) =>
+    i.factory === 'default'
+      ? `import ${localName(i)} from '${i.packageName}';`
+      : `import { ${i.factory} } from '${i.packageName}';`,
+  );
+  const pluginCalls = imports.map((i) => `    ${localName(i)}(),`);
   return [
     ...importLines,
     '',

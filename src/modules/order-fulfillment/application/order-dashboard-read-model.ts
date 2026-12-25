@@ -1,3 +1,5 @@
+import type { Attributes, TagTerm } from "@/lib/tags/filter";
+
 export type OrderStatusKey =
   | "PENDING"
   | "PAID"
@@ -14,7 +16,9 @@ export interface OrderListFilters {
   // Storefront host the checkout was submitted on (attribution.storefrontHost).
   domain?: string;
   paymentProvider?: string;
+  // As typed (value, key:value or key:); tagTerms is the parsed form the read side filters on.
   tags?: string[];
+  tagTerms?: TagTerm[];
 }
 
 export interface OrderListItem {
@@ -30,6 +34,7 @@ export interface OrderListItem {
   storefrontHost: string | null;
   paymentProvider: string | null;
   tags: string[];
+  attributes: Attributes;
   lines: OrderListLine[];
   createdAt: string;
 }
@@ -114,6 +119,7 @@ export interface OrderDetailView {
   storefrontHost: string | null;
   paymentProvider: string | null;
   tags: string[];
+  attributes: Attributes;
   contactChannel: string | null;
   contactNormalized: string | null;
   hashedIdentity: string | null;

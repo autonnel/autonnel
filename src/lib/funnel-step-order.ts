@@ -45,3 +45,19 @@ export function nextStepInWorkflow<T extends OrderableStep>(
   const next = position >= 0 && position < ordered.length - 1 ? ordered[position + 1] : null;
   return { next, position };
 }
+
+export function firstPageIdOf(
+  steps: OrderableStep[],
+  typeByPageId: Map<string, string | null | undefined>,
+): string | null {
+  return orderStepsByWorkflow(steps.filter((s) => !!s?.pageId), typeByPageId)[0]?.pageId ?? null;
+}
+
+// The page a funnel URL opens: a landing or checkout page. Thank-you and error pages never are one.
+export function entryPageIdOf(
+  steps: OrderableStep[],
+  typeByPageId: Map<string, string | null | undefined>,
+): string | null {
+  const first = firstPageIdOf(steps, typeByPageId);
+  return first && workflowRankForType(typeByPageId.get(first)) <= WORKFLOW_RANK.CHECKOUT ? first : null;
+}

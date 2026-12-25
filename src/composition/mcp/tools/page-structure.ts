@@ -3,6 +3,10 @@ import { resolveVisibleFunnels } from "@/lib/policy/visible-funnels";
 import { nextStepInWorkflow } from "@/lib/funnel-step-order";
 import { tenantPageSessions } from "@/lib/pages/page-sessions";
 import { extractPageLinks } from "@/lib/pages/page-links";
+import { FUNNEL_URL_SELECT, type FunnelUrlRow } from "@/lib/funnels/funnel-url";
+import { withFollowedDomains } from "@/lib/funnels/followed-url";
+import { funnelUrlsByPage } from "@/lib/funnels/funnel-url-pages";
+import { findFunnelEntryByUrl } from "@/lib/storefront/funnel-url-lookup";
 import { findPublishedPageByHost } from "@/lib/storefront/find-page-by-host";
 import { nextStepHref } from "@/lib/storefront/next-step-href";
 import { loadPageEntryUrls, loadPageHosts } from "@/lib/storefront/sibling-hosts";
@@ -14,7 +18,7 @@ import { McpNotFoundError, McpRequestError } from "../tool-errors";
 import type { AnyMcpToolDefinition } from "../tool-definition";
 
 
-interface FunnelRow {
+interface FunnelRow extends FunnelUrlRow {
   id: string;
   steps: unknown;
 }
@@ -36,6 +40,12 @@ async function callerVisibility(): Promise<VisibleFunnels> {
   if (!principal) throw new McpRequestError("No authenticated caller.");
   return resolveVisibleFunnels({ id: principal.userId });
 }
+
+// Addresses of the funnels in `visible`, by the page each one opens.
+const visibleFunnelUrls = (funnels: FunnelRow[], visible: VisibleFunnels) =>
+  funnelUrlsByPage(funnels.filter((f) => canSee(visible, f.id)), async (ids) =>
+    getTenantPrisma().page.findMany({ where: { id: { in: ids } }, select: { id: true, type: true } }),
+  );
 
 const canSee = (visible: VisibleFunnels, funnelId: string) => visible.all || (visible.funnelIds ?? []).includes(funnelId);
 
@@ -121,19 +131,22 @@ interface LinkPage {
   htmlContent: string | null;
 }
 
+const LINK_PAGE_SELECT = { id: true, name: true, status: true, editorType: true, publishedData: true, htmlContent: true } as const;
+
 type LivePagesInput = { days?: number; minVisits?: number; adOnly?: boolean; funnelId?: string; host?: string; limit?: number };
 
 // Live pages before the limit, newest traffic first; funnel memberships only of funnels in `visible`.
 async function liveCandidates(input: Omit<LivePagesInput, "limit">, visible: VisibleFunnels) {
   const db = getTenantPrisma();
   const host = input.host?.trim().toLowerCase() || undefined;
-  const [funnels, pages] = (await Promise.all([
-    db.funnel.findMany({ select: { id: true, steps: true } }),
-    db.page.findMany({
-      where: { status: "PUBLISHED", domains: { some: host ? { domain: { host } } : {} } },
-      select: { id: true, name: true, slug: true },
-    }),
-  ])) as [FunnelRow[], Array<{ id: string; name: string; slug: string }>];
+  const funnels = await withFollowedDomains(db, (await db.funnel.findMany({ select: { id: true, steps: true, ...FUNNEL_URL_SELECT } })) as FunnelRow[]);
+  const funnelUrls = await visibleFunnelUrls(funnels, visible);
+  const openedIds = [...funnelUrls].filter(([, urls]) => !host || urls.some((u) => u.host === host)).map(([pageId]) => pageId);
+  const onDomain = { domains: { some: host ? { domain: { host } } : {} } };
+  const pages = (await db.page.findMany({
+    where: { status: "PUBLISHED", ...(openedIds.length > 0 ? { OR: [onDomain, { id: { in: openedIds } }] } : onDomain) },
+    select: { id: true, name: true, slug: true },
+  })) as Array<{ id: string; name: string; slug: string }>;
   if (input.funnelId && !funnels.some((f) => f.id === input.funnelId)) throw notVisible(`Funnel "${input.funnelId}"`);
 
   const memberships = membershipsByPage(funnels, visible);
@@ -155,29 +168,35 @@ async function liveCandidates(input: Omit<LivePagesInput, "limit">, visible: Vis
         b.counts.visits - a.counts.visits ||
         a.page.name.localeCompare(b.page.name),
     );
-  return { days, host, funnels, memberships, membershipOf, counted };
+  return { days, host, funnels, funnelUrls, memberships, membershipOf, counted };
 }
 
 // Every live page in system scope (all funnels, pages in no funnel included), for the daily coverage check.
 export async function liveCoveragePages(input: { days: number; minVisits: number }) {
-  const { counted, memberships } = await liveCandidates(input, { all: true });
+  const { counted, memberships, funnelUrls } = await liveCandidates(input, { all: true });
   const hosts = await loadPageHosts(counted.map((r) => r.page.id));
   return counted.map(({ page }) => ({
     pageId: page.id,
     name: page.name,
     funnelIds: (memberships.get(page.id) ?? []).map((m) => m.funnelId),
-    hosts: hosts.get(page.id) ?? [],
+    hosts: [...new Set([...(hosts.get(page.id) ?? []), ...(funnelUrls.get(page.id) ?? []).map((u) => u.host)])],
   }));
 }
 
 async function listLivePages(input: LivePagesInput) {
   const visible = await callerVisibility();
   if (input.funnelId && !canSee(visible, input.funnelId)) throw notVisible(`Funnel "${input.funnelId}"`);
-  const { days, host, funnels, membershipOf, counted } = await liveCandidates(input, visible);
+  const { days, host, funnels, funnelUrls, membershipOf, counted } = await liveCandidates(input, visible);
   const limit = input.limit ?? 200;
   const shown = counted.slice(0, limit);
 
   const urls = await loadPageEntryUrls(shown.map((r) => r.page.id), host);
+  const funnelUrlOn = (pageId: string) => funnelUrls.get(pageId)?.find((u) => !host || u.host === host)?.href;
+  for (const { page } of shown) {
+    const own = urls.get(page.id);
+    const viaFunnel = !own || (host && hostOf(own) !== host) ? funnelUrlOn(page.id) : undefined;
+    if (viaFunnel) urls.set(page.id, viaFunnel);
+  }
   const pairs = shown.flatMap(({ page }) => {
     const m = membershipOf(page.id);
     return m ? [{ pageId: page.id, funnelId: m.funnelId, host: hostOf(urls.get(page.id)) }] : [];
@@ -195,6 +214,7 @@ async function listLivePages(input: LivePagesInput) {
         url,
         host: hostOf(url),
         slug: page.slug,
+        funnelUrl: (m && funnelUrls.get(page.id)?.find((u) => u.funnelId === m.funnelId)?.href) ?? null,
         funnelId: m?.funnelId ?? null,
         stepSlug: m?.stepSlug ?? null,
         nextStepUrl: m ? next.get(`${page.id}:${m.funnelId}`) ?? null : null,
@@ -318,7 +338,7 @@ export function pageStructureTools(): AnyMcpToolDefinition[] {
       name: "list_live_pages",
       title: "List live pages",
       description:
-        "Published pages attached to a domain that had storefront sessions in the last `days` (1-30, default 3), newest traffic first. Each: pageId, name, url (on its default domain, or on `host` when given), host, slug, funnelId and stepSlug (first funnel you can see that contains the page, null when in none), nextStepUrl (where the funnel CTA goes, null when there is no next step), visits (sessions), adVisits (sessions of visitors who arrived with an ad click id from a non-datacenter network) and lastVisitAt. Counts read up to 1000 sessions per page, so higher numbers mean at least that. minVisits (default 1; 0 lists every live page) applies to visits, or to adVisits when adOnly is true. Optional funnelId and host narrow the list; at most `limit` (default 200, max 500) pages, truncated: true when cut. Only pages in funnels you can see are listed when your access is limited to some funnels.",
+        "Published pages attached to a domain, or opened by a funnel's own URL, that had storefront sessions in the last `days` (1-30, default 3), newest traffic first. Each: pageId, name, url (on its default domain, or on `host` when given; the funnel's own URL when the page has no address there), host, slug, funnelUrl (the own URL of funnelId when it opens this page, else null), funnelId and stepSlug (first funnel you can see that contains the page, null when in none), nextStepUrl (where the funnel CTA goes, null when there is no next step), visits (sessions), adVisits (sessions of visitors who arrived with an ad click id from a non-datacenter network) and lastVisitAt. Counts read up to 1000 sessions per page, so higher numbers mean at least that. minVisits (default 1; 0 lists every live page) applies to visits, or to adVisits when adOnly is true. Optional funnelId and host narrow the list; at most `limit` (default 200, max 500) pages, truncated: true when cut. Only pages in funnels you can see are listed when your access is limited to some funnels.",
       requiredFeature: "PAGES",
       writeAccess: false,
       respectsFunnelVisibility: true,
@@ -371,22 +391,30 @@ export function pageStructureTools(): AnyMcpToolDefinition[] {
 
         let page: LinkPage | null;
         let pageUrl: string | null;
+        let urlFunnelId: string | null = null;
         if (input.url) {
           const url = parseUrl(input.url);
-          page = (await findPublishedPageByHost(url.hostname.toLowerCase(), url.pathname.replace(/^\/+/, ""))) as LinkPage | null;
+          const slug = url.pathname.replace(/^\/+/, "");
+          page = (await findPublishedPageByHost(url.hostname.toLowerCase(), slug)) as LinkPage | null;
+          if (!page) {
+            const entry = await findFunnelEntryByUrl(url.hostname, slug);
+            urlFunnelId = entry?.funnelId ?? null;
+            page = entry && ((await db.page.findFirst({ where: { id: entry.pageId, status: "PUBLISHED" }, select: LINK_PAGE_SELECT })) as LinkPage | null);
+          }
           if (!page) throw new McpNotFoundError(`No published page at ${url.origin}${url.pathname}.`);
           pageUrl = `${url.origin}${url.pathname}`;
         } else {
           page = (await db.page.findFirst({
             where: { id: input.pageId },
-            select: { id: true, name: true, status: true, editorType: true, publishedData: true, htmlContent: true },
+            select: LINK_PAGE_SELECT,
           })) as LinkPage | null;
           if (!page) throw visible.all ? new McpNotFoundError(`Page "${input.pageId}" not found.`) : notVisible(`Page "${input.pageId}"`);
           pageUrl = (await loadPageEntryUrls([page.id])).get(page.id) ?? null;
         }
 
-        const funnels = (await db.funnel.findMany({ select: { id: true, steps: true } })) as FunnelRow[];
-        const memberships = membershipsByPage(funnels, visible).get(page.id) ?? [];
+        const funnels = await withFollowedDomains(db, (await db.funnel.findMany({ select: { id: true, steps: true, ...FUNNEL_URL_SELECT } })) as FunnelRow[]);
+        pageUrl ??= (await visibleFunnelUrls(funnels, visible)).get(page.id)?.[0].href ?? null;
+        const memberships = (membershipsByPage(funnels, visible).get(page.id) ?? []).filter((m) => !urlFunnelId || m.funnelId === urlFunnelId);
         if (!visible.all && memberships.length === 0) throw notVisible(`Page "${input.pageId ?? input.url}"`);
 
         const base = { pageId: page.id, name: page.name, url: pageUrl, editorType: page.editorType };
