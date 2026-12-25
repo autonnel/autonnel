@@ -1,5 +1,137 @@
 # Changelog
 
+## 1.44.1
+
+- **The REST switch covers plugin routes.** With the REST API off in Settings → API Keys, routes that plugins add under `/api/v1.1` now answer `403 rest_disabled` like the built-in ones. Integrations that call them stop too.
+
+## 1.44.0
+
+- **Plugin tools for AI agents.** A plugin's `agentTools` entry with a `rest` address is offered to API keys over MCP and in `GET /api/v1.1/tools`, with the same permission and Write checks as built-in tools. Without `rest`, only the admin assistant has it. A plugin error named `PluginToolError` shows its message to the caller.
+
+## 1.43.0
+
+- **Tags on plugin objects.** Plugins declare their own object types in `taggables` and read and write tags with `runtime.tags`. The types appear under Used on in Settings → Tags. Run `prisma db push` before deploying: `tag_assignments` gets two columns and a unique index.
+
+## 1.42.1
+
+- **Visitors keep their identity when the browser drops the cookie.** Links between funnel steps on one domain carry the visitor id, so in-app browsers that lose the cookie no longer count one person twice.
+
+## 1.42.0
+
+- **User codes.** Settings → Users has a Code per member, 2 to 10 letters or digits and unique in the workspace. Plugins read it with `runtime.read.userCode` and `runtime.read.members`. Run `prisma db push` before deploying: `memberships` gets a column and a unique index.
+
+## 1.41.0
+
+- **Tag values in the sync API.** `GET /api/v1.1/sync/tag-values?key=<key>` (tool `sync_tag_values`) returns the tag value of every campaign and funnel. Order sync rows carry `funnelId`.
+
+## 1.40.2
+
+- **Visits stay with the funnel they came in through.** When cloaking shows another page at a funnel's address, page views and other behaviour events are recorded under the requested funnel and step. They used to go to the shown page's own funnel, or to none. The shown page keeps its own scripts, pixels, links and checkout.
+
+## 1.40.1
+
+- **Ad spend no longer lands on a page shown in place of the ad's page.** Ads are assigned to the funnel their visitors reach. When cloaking showed another page at the ad's address, mostly to platform crawlers, the ad could be assigned to that page's funnel and its spend reported there. Such visits now count for the funnel whose page the address names, and people outrank crawlers. Existing ads are corrected by the next hourly sync; manual assignments are untouched.
+
+## 1.40.0
+
+- **New funnels get their own URL.** When the first landing or checkout page is added, the funnel gets a free address, `<page slug>-<number>`, on that page's domain. Change or clear it in the funnel's Settings tab. A duplicated funnel gets one too; experiment variants and existing funnels are unchanged.
+- **A funnel URL can follow the first page's domain.** Leave the domain at "Same as the first page" and enter only a path: the address works on every domain the first page is attached to and moves with it. On other domains of the store it redirects to the page. New funnels use this. In the API, leave `domain` out of `url`; responses carry `followsPage`. Removing a domain now moves the URLs that used it to the first page's domain, with the same path.
+- **Copy ad link and View name the funnel.** For a funnel without its own URL, the link carries `funnelId`, so visits to a page shared by several funnels are recorded under the right one. `entryUrl` of `get_funnel` does the same, and ad destination links with `funnelId` match that funnel.
+
+## 1.39.0
+
+- New read-only tool `diagnose_funnel` (assistant, MCP and `GET /api/v1.1/funnels/:funnelId/diagnosis`): explains why a funnel step has few visitors, clicks or conversions, including visits recorded under another funnel and button clicks that stopped.
+
+## 1.38.0
+
+### Added
+
+- **A tag key can accept listed values only.** Turn on "Only allow listed values" on a key in Settings > Tags. People then pick from the values listed under the key and cannot type new ones. This holds on every path: funnel, order and ad account pages, the order list's bulk tagging, the API, MCP and the assistant. Values already in use stay listed. Admins add values with the new Add value box on each key's card (`POST /api/settings/tags/:keyId/values`), and rename or delete them as before. `list_tag_keys` returns `restricted`.
+- **Tag fields open a searchable list.** Clicking a tag field lists the key's values, and typing narrows the list. Arrow keys and Enter pick a value. On free-text keys, a typed value that isn't listed yet appears as the first entry. The order list's bulk tag box uses the same field.
+
+### Upgrade
+
+- `db push` adds `tag_keys.restricted` (boolean, default false). Push before deploying.
+
+## 1.37.0
+
+### Added
+
+- **Plugin read port `paypalAccessTokens()`**: an access token for each active PayPal account, from the same cache checkout uses. The client secret is never returned. For private deployments where another system calls PayPal with the same app.
+- **API key routes can require a feature.** `apiGuard({ auth: 'externalApi', feature })` checks the feature against the key's permissions (the owner's grants narrowed by the key's ceiling) instead of refusing every request. It works on paths where API keys are accepted (`/api/v1.1/*`, `/api/mcp`), so plugin routes there can be gated on their own features.
+
+## 1.36.0
+
+### Changed
+
+- **A tag key says which types it is required on**, instead of a single "required on funnels" switch. In Settings > Tags each type the key is used on has its own Required box, offered only on types people create by hand (funnels today; orders and ad accounts are created automatically). The API and `list_tag_keys` use `requiredOn` (a list of types); `list_tag_keys` still returns `required`, true when funnels are in the list. A type the key stops being used on leaves the list.
+
+### Upgrade
+
+- `db push` adds `tag_keys.requiredOn`. Run `npx autonnel tags:migrate` before and after deploying: it carries the 1.35 required flag over. The old `required` column is kept in step, so going back to 1.35 keeps the rule.
+
+## 1.35.0
+
+### Added
+
+- **Tags have keys.** Settings > Tags defines the keys (for example Project or Owner), which objects they apply to (funnels, orders, ad accounts), whether an object can have several values, and whether a new funnel must have one. Only people with the new `settings.tags` permission create keys; everyone else picks a key and fills in a value. Values can be renamed, moved to another key or deleted for every object at once.
+- **Ad accounts can be tagged** on their page under Marketing, and the list filters by tag.
+- Tag filters list values under their key, with "Not set" for keys that allow one value. Values of one key are alternatives; different keys must all match. In URLs and tools: `Key:value`, `Key:` for objects without the key, or a bare value under any key.
+- `attributes` (key name to values) on funnels and orders in the API and the MCP tools, and a `list_tag_keys` tool. `tags` keeps working and means the default key.
+- The plugin read port has `tagKeys(entity)`, and `funnels()` returns `attributes`.
+
+### Upgrade
+
+- `db push` adds three tables (`tag_keys`, `tag_values`, `tag_assignments`). Then run `npx autonnel tags:migrate`, deploy, and run it once more. It puts every existing tag under a default key called `name`, and can be repeated.
+
+## 1.34.1
+
+### Fixed
+
+- **A funnel URL no longer returns 404 after its landing page is deleted.** If the checkout page that takes its place is not attached to the domain of the funnel URL, visitors are redirected to the checkout page's own address, with their query parameters and the funnel id.
+
+## 1.34.0
+
+### Added
+
+- **Funnels can have their own URL.** Settings tab, `url` on `POST`/`PUT /api/funnel`, `create_funnel` and `update_funnel`. It opens the funnel's first page on any of your domains, and everything that belongs to the visit (analytics, ads, cloaking) uses that funnel. Without one, the first page's address is used as before. `get_funnel` returns `url` and `entryUrl`; `list_live_pages` returns `funnelUrl`.
+- The plugin read port's `funnels()` returns each funnel's `url`.
+
+### Upgrade
+
+- `db push` refuses to add a unique index on its own. Run this first, then `db push`, then deploy:
+
+  ```sql
+  ALTER TABLE funnels ADD COLUMN IF NOT EXISTS "urlDomainId" TEXT, ADD COLUMN IF NOT EXISTS "urlPath" TEXT;
+  CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS "funnels_urlDomainId_urlPath_key" ON funnels ("urlDomainId", "urlPath");
+  ```
+
+## 1.33.0
+
+### Added
+
+- **Plugins can add tabs inside a funnel.** The new `funnel.tabs.append` UI slot puts a plugin page next to the built-in funnel tabs.
+- **Storefront guards know the funnel.** `storefrontGuard` input carries `funnel` (`id`, `entryOf`), and the plugin read port's `funnels()` returns each funnel's `firstPageId`.
+
+## 1.32.1
+
+### Fixed
+
+- **Meta catalog and dynamic creative ads get their destination URL.** The sync now also reads the link of catalog ads (`object_story_spec.template_data.link`) and dynamic creatives (`asset_feed_spec.link_urls[].website_url`). Before, these ads had no destination URL, so they could only be matched to a funnel through visits that carried their `ad_id`.
+- **Unassigned creatives list tells same-named ads apart.** **Marketing → Ad spend → Unassigned creatives** now shows each ad's campaign, ad set and ad id, so ads that share a name (common with duplicated ad sets) can be assigned to the right funnel.
+
+## 1.32.0
+
+### Added
+
+- **Marketplace page.** A new top-level **Marketplace** item in the admin lists the plugins and templates sold on autonnel.com, grouped by kind, each opening its product page. The catalog is loaded by the browser from autonnel.com; when it can't be reached the page says so and links to https://autonnel.com/marketplace. The built-in admin role sees it; custom roles need the new **Marketplace** permission. autonnel.com counts self-hosted deployments from the origin of these catalog requests and receives nothing else.
+- **Activate purchased plugins and templates in a source checkout.** `pnpm autonnel install <item>` downloads the package into `packages/`, records it in `autonnel.plugins.json`, regenerates `autonnel.plugins.ts` (loaded on Node and Workers) and runs `schema:sync` to merge the plugin's tables into `prisma/composed/`. `pnpm autonnel uninstall <item>` removes it and lists the tables it leaves behind. The published `npx autonnel` refuses to install into a checkout. Marketplace packages declare their factory export in `package.json` `autonnel.factory`.
+- **`docker-compose.build.yml`** builds your own image with the installed plugins; the official image can't load plugins.
+
+### Fixed
+
+- **Marketplace images load on self-hosted deployments.** Catalog images are resolved against autonnel.com instead of the admin's own origin, where every one returned 404 (this also affected the templates section of the new page dialog).
+
 ## 1.31.0
 
 ### Added
