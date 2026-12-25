@@ -134,6 +134,9 @@ production), `:1.3` (auto-update on patches), `:1` (auto-update on minor and
 patches). The container listens on 4321 and has a `HEALTHCHECK` against
 `/api/health` (database plus cache connectivity).
 
+Coming from 1.31 or earlier? Run the SQL under **Upgrade from 1.31** in
+[CHANGELOG.md](CHANGELOG.md) first, or the schema step fails.
+
 Schema changes ship with the image. After pulling a newer tag, apply them with:
 
 ```bash

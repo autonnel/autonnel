@@ -4,6 +4,24 @@
 
 - **The REST switch covers plugin routes.** With the REST API off in Settings → API Keys, routes that plugins add under `/api/v1.1` now answer `403 rest_disabled` like the built-in ones. Integrations that call them stop too.
 
+### Upgrade from 1.31
+
+`prisma db push` stops with a data loss warning, because this version adds unique indexes to existing tables. With Docker Compose the `schema` service then fails and the app does not start. The columns are new and empty, so nothing is lost. Back up the database, then add them by hand **before** you start the new version:
+
+```sql
+ALTER TABLE funnels ADD COLUMN IF NOT EXISTS "urlDomainId" TEXT, ADD COLUMN IF NOT EXISTS "urlPath" TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS "funnels_urlDomainId_urlPath_key" ON funnels ("urlDomainId", "urlPath");
+ALTER TABLE memberships ADD COLUMN IF NOT EXISTS code TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS "memberships_tenantId_code_key" ON memberships ("tenantId", code);
+```
+
+With the bundled Compose database, save this as `upgrade.sql` and run `docker compose exec -T db psql -U autonnel -d autonnel < upgrade.sql`.
+
+Then upgrade as usual (`docker compose pull && docker compose up -d`, or `prisma db push` and deploy). Finally copy existing funnel and order tags to the new tag keys, otherwise they are not shown. This can be repeated:
+
+- Docker Compose: `docker compose run --rm app node dist/cli/index.js tags:migrate`
+- Elsewhere: `npx autonnel tags:migrate`
+
 ## 1.44.0
 
 - **Plugin tools for AI agents.** A plugin's `agentTools` entry with a `rest` address is offered to API keys over MCP and in `GET /api/v1.1/tools`, with the same permission and Write checks as built-in tools. Without `rest`, only the admin assistant has it. A plugin error named `PluginToolError` shows its message to the caller.
