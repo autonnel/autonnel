@@ -135,6 +135,15 @@ export interface DomainPaymentDto {
   providers: DomainPaymentProviderDto[];
 }
 
+/** A domain as seen from one payment account: its binding for that account's provider. */
+export interface AccountDomainDto {
+  id: string;
+  host: string;
+  binding: Pick<DomainPaymentBindingDto, 'accountId' | 'accountName' | 'settings'> | null;
+  /** An active account of another provider is bound, so the domain can still take payments without this one. */
+  hasOtherActivePayment: boolean;
+}
+
 export interface DomainPaymentPutInput {
   provider: string;
   accountId: string | null;

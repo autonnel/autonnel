@@ -6,6 +6,7 @@ import { userHasFeature, FEATURES } from '@/lib/rbac';
 import { getProviderByDbKey, isSecretField } from '@/lib/adapters/payment/registry';
 import '@/lib/adapters/payment/providers';
 import { getPaymentAccount, getPaymentAccountCredentials } from '@/lib/payments/accounts';
+import { listAccountDomains } from '@/lib/payments/account-domains';
 import PaymentProviderForm from '@/components/settings/payment/PaymentProviderForm';
 
 const auth = await checkAuth(Astro);
@@ -31,6 +32,11 @@ for (const field of formFields) {
 }
 const isFormField = formFields.some((f) => f.key === 'siteId');
 const legacySiteId = !isFormField && credentials.siteId ? credentials.siteId : undefined;
+const bindingFields = (entry?.bindingFields ?? []).map(({ key, label, placeholder, hint }) => ({ key, label, placeholder, hint }));
+const bindingPrefill = Object.fromEntries(bindingFields.flatMap((f) => (credentials[f.key] ? [[f.key, credentials[f.key]]] : [])));
+const canEditAccount = canEdit && !!entry;
+const allDomains = await listAccountDomains(account.provider);
+const domains = canEditAccount ? allDomains : allDomains.filter((d) => d.binding?.accountId === account.id);
 const displayName = entry?.displayName ?? account.provider;
 
 const breadcrumbs = [
@@ -62,10 +68,12 @@ const breadcrumbs = [
           mode: typeof account.settings.mode === 'string' ? account.settings.mode : 'sandbox',
           values: visibleValues,
           settings: account.settings,
-          boundDomains: account.boundDomains,
+          domains,
+          bindingFields,
+          bindingPrefill,
           legacySiteId,
         }}
-        canEdit={canEdit && !!entry}
+        canEdit={canEditAccount}
         client:load
       />
     </div>

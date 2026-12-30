@@ -17,7 +17,7 @@ Prices are always reloaded from the backend and the cart is priced again when th
 
 - An account holds one provider's credentials. Create accounts and manage secrets in the Payment menu (`/payment`, `/payment/accounts/<id>`). A payment plugin may expose tools for specific non-secret fields. Check its guide and tool descriptions for availability and replacement rules.
 - Core providers are Stripe and PayPal; plugins can add more. Each provider has its own description in the account form and its own checkout button.
-- Each domain binds at most one account per provider on its Payment tab, or with `set_domain_payment_account`. Checkout offers only the providers bound to the visited domain. A domain with nothing bound cannot check out (409), and there is no fallback to another domain's account.
+- Each domain binds at most one account per provider on its Payment tab, on the account's page (`/payment/accounts/<id>`), or with `set_domain_payment_account`. Checkout offers only the providers bound to the visited domain. A domain with nothing bound cannot check out (409), and there is no fallback to another domain's account.
 - A payment remembers the account it was created with; returns, webhooks, upsells and refunds keep using it even after rebinding. Deactivating an account stops new charges.
 - Changing bindings needs `settings.payment`; with only `settings.domains` the Payment tab is read-only.
 

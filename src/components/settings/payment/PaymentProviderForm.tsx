@@ -1,10 +1,11 @@
 import React, { useState } from 'react';
 import { Loader2 } from 'lucide-react';
-import { Button as DsButton, Badge as DsBadge } from '../../primitives/ds';
+import { Button as DsButton } from '../../primitives/ds';
 import { FormInput, FormSelect, FormTextarea, AlertBox, Switch, Label } from '../../primitives';
 import { apiCall, ApiCallError } from '@/lib/api/client';
 import type { PaymentFormFieldSpec, PaymentSettingToggleSpec } from '@/lib/adapters/payment/registry';
-import { domainPaymentHref } from './PaymentProvidersGrid';
+import type { AccountDomainDto, DomainPaymentProviderDto } from '@/contracts/site-config';
+import PaymentAccountDomains from './PaymentAccountDomains';
 
 interface ExistingAccount {
   name: string;
@@ -12,7 +13,9 @@ interface ExistingAccount {
   mode: string;
   values?: Record<string, string>;
   settings?: Record<string, unknown>;
-  boundDomains: { id: string; host: string }[];
+  domains: AccountDomainDto[];
+  bindingFields: DomainPaymentProviderDto['bindingFields'];
+  bindingPrefill: Record<string, string>;
   legacySiteId?: string;
 }
 
@@ -55,7 +58,8 @@ export default function PaymentProviderForm({
   const slug = providerId.toLowerCase();
   const modeDetected = providerId === 'PAYPAL';
   const listHref = `/payment#${slug}`;
-  const boundDomains = existing?.boundDomains ?? [];
+  const [domains, setDomains] = useState<AccountDomainDto[]>(existing?.domains ?? []);
+  const isBound = domains.some((d) => d.binding?.accountId === accountId);
 
   const run = async (action: () => Promise<void>, fallback: string) => {
     setBusy(true);
@@ -79,10 +83,11 @@ export default function PaymentProviderForm({
       const settings = modeless ? { ...kept, ...toggles } : { ...kept, mode, ...toggles };
       if (accountId) {
         await apiCall('PATCH /api/settings/payment/accounts/:id', { name, credentials, settings }, { params: { id: accountId } });
+        window.location.href = listHref;
       } else {
-        await apiCall('POST /api/settings/payment/accounts', { provider: providerId, name, credentials, settings, isActive: true });
+        const created = await apiCall('POST /api/settings/payment/accounts', { provider: providerId, name, credentials, settings, isActive: true });
+        window.location.href = `/payment/accounts/${encodeURIComponent(created.id)}#domains`;
       }
-      window.location.href = listHref;
     }, 'Save failed');
 
   const handleToggleActive = () =>
@@ -167,7 +172,7 @@ export default function PaymentProviderForm({
           value={existing.legacySiteId}
           readOnly
           disabled
-          hint="Kept for refunds and reconciliation of payments made before domain binding. New checkouts use the Site ID set on each domain's Payment tab."
+          hint="Kept for refunds and reconciliation of payments made before domain binding. New checkouts use the Site ID set for each domain below."
         />
       )}
 
@@ -185,27 +190,6 @@ export default function PaymentProviderForm({
           </div>
         </div>
       ))}
-
-      {existing && (
-        <div className="flex flex-col gap-1.5">
-          <span className="text-[13px] font-medium text-ds-ink">Domains</span>
-          {boundDomains.length === 0 ? (
-            <span className="text-[12.5px] text-ds-muted">
-              Not bound to any domain. Bind it on a domain's Payment tab (Pages, Domains).
-            </span>
-          ) : (
-            <ul className="flex flex-wrap gap-2">
-              {boundDomains.map((d) => (
-                <li key={d.id}>
-                  <a href={domainPaymentHref(d.id)} className="no-underline">
-                    <DsBadge>{d.host}</DsBadge>
-                  </a>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-      )}
 
       <div className="flex flex-wrap items-center gap-3 pt-2">
         {canEdit && (
@@ -225,18 +209,32 @@ export default function PaymentProviderForm({
             <DsButton
               variant="default"
               onClick={handleDelete}
-              disabled={busy || boundDomains.length > 0}
-              title={boundDomains.length > 0 ? 'Unbind the account from every domain first, or deactivate it' : undefined}
+              disabled={busy || isBound}
+              title={isBound ? 'Unbind the account from every domain first, or deactivate it' : undefined}
             >
               Delete
             </DsButton>
           </div>
         )}
       </div>
-      {canEdit && accountId && boundDomains.length > 0 && (
+      {canEdit && accountId && isBound && (
         <p className="text-[12px] text-ds-muted -mt-2 text-right">
           Delete is unavailable while the account is bound to a domain. Deactivate it instead, or unbind it first.
         </p>
+      )}
+
+      {accountId && existing && (
+        <PaymentAccountDomains
+          accountId={accountId}
+          accountName={existing.name}
+          accountActive={existing.isActive}
+          provider={providerId}
+          bindingFields={existing.bindingFields}
+          prefill={existing.bindingPrefill}
+          domains={domains}
+          canEdit={canEdit}
+          onChange={setDomains}
+        />
       )}
     </div>
   );

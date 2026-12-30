@@ -2,7 +2,8 @@ import React, { useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import { Button as DsButton, Card as DsCard, Badge as DsBadge } from '@/components/primitives/ds';
 import { FormInput, FormSelect, AlertBox } from '@/components/primitives';
-import { apiCall, ApiCallError } from '@/lib/api/client';
+import { apiCall } from '@/lib/api/client';
+import { bindingErrorMessage } from '@/lib/payments/binding-error';
 import type { DomainPaymentDto, DomainPaymentProviderDto } from '@/contracts/site-config';
 
 export const NO_BINDING_BANNER = 'This domain cannot take payments until an account is bound.';
@@ -11,25 +12,6 @@ interface Props {
   view: DomainPaymentDto;
   /** SETTINGS_PAYMENT: change bindings. Without it the tab is read-only. */
   canEdit: boolean;
-}
-
-function bindingError(err: unknown, row: DomainPaymentProviderDto): string {
-  if (!(err instanceof ApiCallError)) return err instanceof Error ? err.message : 'Save failed';
-  if (err.status !== 422) return err.message;
-  switch (err.message) {
-    case 'MISSING_FIELD': {
-      const field = row.bindingFields.find((f) => f.key === err.body.field);
-      return `${field?.label ?? String(err.body.field ?? 'A field')} is required`;
-    }
-    case 'ACCOUNT_INACTIVE':
-      return 'This account is inactive. Activate it on the Payment page first.';
-    case 'ACCOUNT_NOT_FOUND':
-      return 'This account no longer exists.';
-    case 'PROVIDER_MISMATCH':
-      return 'This account belongs to another provider.';
-    default:
-      return err.message;
-  }
 }
 
 function fillEmpty(settings: Record<string, string>, prefill: Record<string, string>, keys: string[]): Record<string, string> {
@@ -86,7 +68,7 @@ function ProviderRow({
       setSaved(true);
       onSaved(view);
     } catch (err) {
-      setError(bindingError(err, row));
+      setError(bindingErrorMessage(err, row.bindingFields));
     } finally {
       setSaving(false);
     }

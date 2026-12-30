@@ -43,7 +43,7 @@ const providers: ProviderGroupData[] = getAllProviders().map((entry) => ({
   <div class="grid grid-cols-12 gap-5">
     <div class="col-span-12">
       <div class="mb-5 text-[12.5px] text-ds-muted">
-        Each payment account holds one set of provider credentials. Bind accounts to domains on each domain's Payment tab; a domain takes payments only through the accounts bound to it.
+        Each payment account holds one set of provider credentials. Open an account to bind it to domains, or use each domain's Payment tab. A domain takes payments only through the accounts bound to it.
       </div>
       <PaymentProvidersGrid providers={providers} canEdit={canEdit} />
     </div>

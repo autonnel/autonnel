@@ -123,7 +123,7 @@ export const FEATURE_DESCRIPTIONS: Record<FeatureId, string> = {
   [FEATURES.SETTINGS_STORAGE]: 'Configure S3 / CDN storage and static domain',
   [FEATURES.SETTINGS_DOMAINS]: 'Bind domains and manage each brand: store name, logo, favicon, email sender, custom code and search indexing',
   [FEATURES.SETTINGS_EMAIL]: 'Manage email config and templates',
-  [FEATURES.SETTINGS_PAYMENT]: 'Create, edit and delete payment accounts (Payment menu) and bind them to domains (domain Payment tab); without it both are read-only',
+  [FEATURES.SETTINGS_PAYMENT]: 'Create, edit and delete payment accounts (Payment menu) and bind them to domains (account page or domain Payment tab); without it both are read-only',
   [FEATURES.SETTINGS_ECOMMERCE]: 'Manage ecommerce backend (Shopify, WooCommerce)',
   [FEATURES.SETTINGS_RECALL]: 'Configure abandoned cart recall',
   [FEATURES.SETTINGS_COUPON]: 'Manage coupons',

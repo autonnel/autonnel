@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.50.0
+
+- **Bind domains from the payment account page.** An account's page (`/payment/accounts/<id>`) now has an editable **Domains** section: bind a domain, change its binding fields such as PhotonPay's Site ID, or unbind it. Replacing another account on a domain asks for confirmation first. Creating an account opens its page so it can be bound right away. The **Payment** tab on each domain works as before. No schema change.
+
 ## 1.49.2
 
 - **Variant images in the order list.** Every variant of a product showed the same product image. The list now shows the variant's own image and falls back to the product image when it has none. Needs a schema update (`catalog_variant_views.imageUrl`); images appear after the next catalog sync.
