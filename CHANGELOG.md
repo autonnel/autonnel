@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.50.1
+
+- **Date and time in the order list.** The **Created** column shows the full date and time in the site time zone instead of "12h ago". Hover over it for the relative time and the time zone. No schema change.
+
 ## 1.50.0
 
 - **Bind domains from the payment account page.** An account's page (`/payment/accounts/<id>`) now has an editable **Domains** section: bind a domain, change its binding fields such as PhotonPay's Site ID, or unbind it. Replacing another account on a domain asks for confirmation first. Creating an account opens its page so it can be bound right away. The **Payment** tab on each domain works as before. No schema change.

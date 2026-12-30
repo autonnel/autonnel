@@ -341,8 +341,8 @@ function customerLabel(email: string, name: string | null): { line1: string; lin
                     <td class="px-2.5 py-3 text-[13.5px] text-ds-ink border-b border-[#F3F4F6] text-right font-ds-mono tabular">
                       {formatMoney(row.total, row.currency)}
                     </td>
-                    <td class="px-2.5 py-3 text-[12.5px] text-ds-muted border-b border-[#F3F4F6] text-right font-ds-mono tabular whitespace-nowrap" title={`${formatDateTimeInTimezone(row.createdAt, tz)} ${timezoneLabel(tz)}`}>
-                      {relativeTime(row.createdAt, now)}
+                    <td class="px-2.5 py-3 text-[12.5px] text-ds-muted border-b border-[#F3F4F6] text-right font-ds-mono tabular whitespace-nowrap" title={`${relativeTime(row.createdAt, now)} · ${timezoneLabel(tz)}`}>
+                      {formatDateTimeInTimezone(row.createdAt, tz)}
                     </td>
                     <td class="px-2.5 py-3 border-b border-[#F3F4F6] text-right">
                       {!row.unpaid && (
