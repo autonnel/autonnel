@@ -1,4 +1,5 @@
 import type { PaymentProviderPort, ProviderCreateIntentInput, ProviderCreateIntentResult, ProviderCaptureResult, ProviderRefundResult, ParsedWebhook } from '../../application/ports/outbound';
+import { CaptureDeclinedError, CapturePendingError } from '../../domain/errors';
 
 type FetchFn = typeof fetch;
 
@@ -30,6 +31,37 @@ function paymentSource(input: ProviderCreateIntentInput): Record<string, unknown
 function capturedCard(order: any): { cardBrand?: string; last4?: string } {
   const card = order?.payment_source?.card;
   return { ...(card?.brand ? { cardBrand: card.brand } : {}), ...(card?.last_digits ? { last4: card.last_digits } : {}) };
+}
+
+type CaptureOutcome = 'CAPTURED' | 'PENDING' | 'FAILED';
+
+// A declined capture still has an id and an amount, and its order can read COMPLETED: only the
+// capture's own status says whether money moved. Unknown statuses count as pending, never as paid.
+function captureOutcome(capture: any): CaptureOutcome {
+  switch (capture?.status) {
+    case 'COMPLETED':
+    case 'PARTIALLY_REFUNDED':
+      return 'CAPTURED';
+    case 'DECLINED':
+    case 'FAILED':
+    case 'REFUNDED':
+      return 'FAILED';
+    default:
+      return 'PENDING';
+  }
+}
+
+// One order can hold several captures when an earlier attempt was declined.
+function decisiveCapture(order: any): any {
+  const captures: any[] = order?.purchase_units?.[0]?.payments?.captures ?? [];
+  const byOutcome = (outcome: CaptureOutcome) => captures.find((c) => captureOutcome(c) === outcome);
+  return byOutcome('CAPTURED') ?? byOutcome('PENDING') ?? captures.at(-1);
+}
+
+function describeCapture(capture: any): string {
+  const code = capture.processor_response?.response_code;
+  const reason = capture.status_details?.reason;
+  return [capture.id, capture.status, reason, code && `processor ${code}`].filter(Boolean).join(' ');
 }
 
 export class PayPalProviderAdapter implements PaymentProviderPort {
@@ -136,11 +168,23 @@ export class PayPalProviderAdapter implements PaymentProviderPort {
       const existing = await this.authed(`/v2/checkout/orders/${providerIntentId}`);
       if (existing.ok) json = await existing.json();
     }
-    const cap = json.purchase_units?.[0]?.payments?.captures?.[0];
+    let cap = decisiveCapture(json);
+    if (cap && captureOutcome(cap) === 'PENDING') {
+      // A replayed PayPal-Request-Id can return the original response, so read the current state.
+      const current = await this.authed(`/v2/checkout/orders/${providerIntentId}`);
+      if (current.ok) {
+        const order: any = await current.json();
+        const latest = decisiveCapture(order);
+        if (latest) { json = order; cap = latest; }
+      }
+    }
     if (!cap?.id || !cap.amount) {
       const issues = (json.details ?? []).map((d: any) => d.issue).filter(Boolean).join(',');
       throw new Error(`PayPal capture failed (${res.status}): ${json.name ?? json.status ?? ''} ${issues} ${json.message ?? ''}`.replace(/\s+/g, ' ').trim());
     }
+    const outcome = captureOutcome(cap);
+    if (outcome === 'FAILED') throw new CaptureDeclinedError(describeCapture(cap));
+    if (outcome === 'PENDING') throw new CapturePendingError(describeCapture(cap));
     const amount = cap.amount;
     const payerObj = json.payer ?? {};
     const ship = json.purchase_units?.[0]?.shipping;
@@ -165,8 +209,10 @@ export class PayPalProviderAdapter implements PaymentProviderPort {
   async getIntent(providerIntentId: string) {
     const res = await this.authed(`/v2/checkout/orders/${providerIntentId}`);
     const json: any = await res.json();
-    if (json.status === 'COMPLETED') {
-      const cap = json.purchase_units?.[0]?.payments?.captures?.[0] ?? {};
+    const cap = decisiveCapture(json);
+    if (cap) {
+      const outcome = captureOutcome(cap);
+      if (outcome !== 'CAPTURED') return { status: outcome };
       const amount = cap.amount ?? { value: '0', currency_code: 'USD' };
       return { status: 'CAPTURED', capture: { providerChargeId: cap.id, capturedAmountMinor: Math.round(parseFloat(amount.value) * 100), currencyCode: amount.currency_code, capturedAt: cap.create_time ?? new Date().toISOString(), ...capturedCard(json) } };
     }

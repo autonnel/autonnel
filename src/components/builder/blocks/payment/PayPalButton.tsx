@@ -124,6 +124,15 @@ export function PayPalButton({ onProcessingChange: _onProcessingChange }: PayPal
   }, []);
 
   useEffect(() => {
+    const onPaymentError = (event: Event) => {
+      const detail = (event as CustomEvent).detail;
+      if (detail?.source === 'paypal') setButtonError(detail.message);
+    };
+    window.addEventListener('autonnel:showPaymentError', onPaymentError);
+    return () => window.removeEventListener('autonnel:showPaymentError', onPaymentError);
+  }, []);
+
+  useEffect(() => {
     if (initializedRef.current) return;
 
     const init = () => {
@@ -167,6 +176,7 @@ export function PayPalButton({ onProcessingChange: _onProcessingChange }: PayPal
             }
 
             setValidationError(null);
+            setButtonError(null);
             return actions.resolve();
           },
           createOrder: createPayPalOrderPromise,

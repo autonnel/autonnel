@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { PayPalProviderAdapter } from '../paypal-provider.adapter';
+import { CaptureDeclinedError, CapturePendingError } from '../../../domain/errors';
 import { createPaymentProvider } from '../provider-factory';
 import { StripeProviderAdapter } from '../stripe-provider.adapter';
 
@@ -93,7 +94,7 @@ describe('PayPalProviderAdapter', () => {
 
   it('capture posts to the order capture endpoint and normalizes the capture', async () => {
     const fetchFn = routedFetch({
-      '/capture': { purchase_units: [{ payments: { captures: [{ id: 'cap_1', amount: { value: '19.99', currency_code: 'USD' }, create_time: '2026-06-04T00:00:00Z' }] } }] },
+      '/capture': { purchase_units: [{ payments: { captures: [{ id: 'cap_1', status: 'COMPLETED', amount: { value: '19.99', currency_code: 'USD' }, create_time: '2026-06-04T00:00:00Z' }] } }] },
     }) as unknown as typeof fetch;
     const adapter = new PayPalProviderAdapter(cfg(fetchFn));
     const out = await adapter.capture('order_1', 'k1');
@@ -106,7 +107,7 @@ describe('PayPalProviderAdapter', () => {
     const order = {
       status: 'COMPLETED',
       payment_source: { card: { brand: 'VISA', last_digits: '7704', type: 'CREDIT' } },
-      purchase_units: [{ payments: { captures: [{ id: 'cap_1', amount: { value: '19.99', currency_code: 'USD' }, create_time: '2026-06-04T00:00:00Z' }] } }],
+      purchase_units: [{ payments: { captures: [{ id: 'cap_1', status: 'COMPLETED', amount: { value: '19.99', currency_code: 'USD' }, create_time: '2026-06-04T00:00:00Z' }] } }],
     };
     const adapter = new PayPalProviderAdapter(cfg(routedFetch({ '/v2/checkout/orders': order }) as unknown as typeof fetch));
     expect(await adapter.capture('order_1', 'k1')).toMatchObject({ cardBrand: 'VISA', last4: '7704' });
@@ -114,7 +115,7 @@ describe('PayPalProviderAdapter', () => {
   });
 
   it('capture leaves the card empty for a PayPal wallet payment', async () => {
-    const fetchFn = routedFetch({ '/capture': { payment_source: { paypal: { email_address: 'a@b.co' } }, purchase_units: [{ payments: { captures: [{ id: 'cap_1', amount: { value: '1.00', currency_code: 'USD' } }] } }] } });
+    const fetchFn = routedFetch({ '/capture': { payment_source: { paypal: { email_address: 'a@b.co' } }, purchase_units: [{ payments: { captures: [{ id: 'cap_1', status: 'COMPLETED', amount: { value: '1.00', currency_code: 'USD' } }] } }] } });
     const out = await new PayPalProviderAdapter(cfg(fetchFn as unknown as typeof fetch)).capture('order_1', 'k1');
     expect(out.cardBrand).toBeUndefined();
     expect(out.last4).toBeUndefined();
@@ -140,11 +141,55 @@ describe('PayPalProviderAdapter', () => {
   });
 
   it('capture returns the existing capture when the order was already captured', async () => {
-    const completed = { status: 'COMPLETED', purchase_units: [{ payments: { captures: [{ id: 'cap_9', amount: { value: '5.00', currency_code: 'USD' }, create_time: '2026-06-04T00:00:00Z' }] } }] };
+    const completed = { status: 'COMPLETED', purchase_units: [{ payments: { captures: [{ id: 'cap_9', status: 'COMPLETED', amount: { value: '5.00', currency_code: 'USD' }, create_time: '2026-06-04T00:00:00Z' }] } }] };
     const adapter = new PayPalProviderAdapter(cfg(captureFetch(422, { name: 'UNPROCESSABLE_ENTITY', details: [{ issue: 'ORDER_ALREADY_CAPTURED' }] }, completed)));
     const out = await adapter.capture('order_1', 'k2');
     expect(out.providerChargeId).toBe('cap_9');
     expect(out.capturedAmountMinor).toBe(500);
+  });
+
+  const orderWith = (...statuses: string[]) => ({
+    status: 'COMPLETED',
+    purchase_units: [{ payments: { captures: statuses.map((status, i) => ({
+      id: `cap_${i + 1}`, status, amount: { value: '25.00', currency_code: 'USD' }, create_time: '2026-06-04T00:00:00Z',
+      processor_response: { cvv_code: 'M', response_code: '9500' },
+    })) } }],
+  });
+
+  it.each(['DECLINED', 'FAILED', 'REFUNDED'])('capture rejects a %s capture even though it has an id and amount', async (status) => {
+    const adapter = new PayPalProviderAdapter(cfg(captureFetch(201, orderWith(status))));
+    const err = await adapter.capture('order_1', 'k1').catch((e) => e);
+    expect(err).toBeInstanceOf(CaptureDeclinedError);
+    expect(err.message).toContain(status);
+    expect(err.message).toContain('9500');
+  });
+
+  it('capture rejects a declined capture found on an already captured order', async () => {
+    const already = { name: 'UNPROCESSABLE_ENTITY', details: [{ issue: 'ORDER_ALREADY_CAPTURED' }] };
+    const adapter = new PayPalProviderAdapter(cfg(captureFetch(422, already, orderWith('DECLINED'))));
+    await expect(adapter.capture('order_1', 'k1')).rejects.toBeInstanceOf(CaptureDeclinedError);
+  });
+
+  it.each(['PENDING', 'SOMETHING_NEW'])('capture reports a %s capture as pending', async (status) => {
+    const adapter = new PayPalProviderAdapter(cfg(captureFetch(201, orderWith(status), orderWith(status))));
+    await expect(adapter.capture('order_1', 'k1')).rejects.toBeInstanceOf(CapturePendingError);
+  });
+
+  it('capture re-reads the order when a replayed response still says pending', async () => {
+    const adapter = new PayPalProviderAdapter(cfg(captureFetch(201, orderWith('PENDING'), orderWith('COMPLETED'))));
+    expect((await adapter.capture('order_1', 'k1')).capturedAmountMinor).toBe(2500);
+  });
+
+  it('capture picks the completed capture when an earlier one was declined', async () => {
+    const adapter = new PayPalProviderAdapter(cfg(captureFetch(201, orderWith('DECLINED', 'COMPLETED'))));
+    expect((await adapter.capture('order_1', 'k1')).providerChargeId).toBe('cap_2');
+  });
+
+  it.each([['DECLINED', 'FAILED'], ['PENDING', 'PENDING'], ['COMPLETED', 'CAPTURED']])('getIntent maps a %s capture to %s', async (status, expected) => {
+    const adapter = new PayPalProviderAdapter(cfg(captureFetch(200, {}, orderWith(status))));
+    const out = await adapter.getIntent('order_1');
+    expect(out.status).toBe(expected);
+    expect(Boolean(out.capture)).toBe(expected === 'CAPTURED');
   });
 
   it('capture extracts the express payer (email, name, phone, shipping address)', async () => {
@@ -153,7 +198,7 @@ describe('PayPalProviderAdapter', () => {
         payer: { email_address: 'buyer@paypal.com', name: { given_name: 'Pat', surname: 'Payer' }, phone: { phone_number: { national_number: '5405551234' } } },
         purchase_units: [{
           shipping: { name: { full_name: 'Pat Payer' }, address: { address_line_1: '5 Main', admin_area_2: 'NYC', admin_area_1: 'NY', country_code: 'US', postal_code: '10001' } },
-          payments: { captures: [{ id: 'cap_1', amount: { value: '19.99', currency_code: 'USD' }, create_time: '2026-06-04T00:00:00Z' }] },
+          payments: { captures: [{ id: 'cap_1', status: 'COMPLETED', amount: { value: '19.99', currency_code: 'USD' }, create_time: '2026-06-04T00:00:00Z' }] },
         }],
       },
     }) as unknown as typeof fetch;
@@ -220,7 +265,7 @@ describe('PayPalProviderAdapter', () => {
 
   it('parseWebhook normalizes a PAYMENT.CAPTURE.COMPLETED event', () => {
     const adapter = new PayPalProviderAdapter(cfg(vi.fn() as unknown as typeof fetch));
-    const body = JSON.stringify({ id: 'evt_1', event_type: 'PAYMENT.CAPTURE.COMPLETED', resource: { id: 'cap_1', amount: { value: '19.99', currency_code: 'USD' }, supplementary_data: { related_ids: { order_id: 'order_1' } } } });
+    const body = JSON.stringify({ id: 'evt_1', event_type: 'PAYMENT.CAPTURE.COMPLETED', resource: { id: 'cap_1', status: 'COMPLETED', amount: { value: '19.99', currency_code: 'USD' }, supplementary_data: { related_ids: { order_id: 'order_1' } } } });
     const parsed = adapter.parseWebhook(body);
     expect(parsed.type).toBe('PAYMENT_CAPTURED');
     expect(parsed.providerIntentId).toBe('order_1');

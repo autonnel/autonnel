@@ -2,9 +2,10 @@ import type { PaymentIntent } from '../domain/payment-intent';
 import { CaptureResult, SaleRef } from '../domain/value-objects';
 import { Money } from '../../shared-kernel/money';
 import { CaptureResultReconciler, CaptureSource } from '../domain/capture-result-reconciler';
+import { CaptureDeclinedError, CapturePendingError } from '../domain/errors';
 import { paymentCaptured } from '../domain/events';
 import { PaymentIntentStatus } from '../domain/payment-intent-state-machine';
-import type { PaymentProviderPort, PaymentIntentRepositoryPort } from './ports/outbound';
+import type { PaymentProviderPort, PaymentIntentRepositoryPort, ProviderCaptureResult } from './ports/outbound';
 import type { DomainEventPublisherPort } from '../../shared-kernel/event-envelope';
 import { createLogger } from '../../../lib/logger';
 import type { CheckoutGuardInput } from '../../../lib/plugins/types';
@@ -32,6 +33,7 @@ export interface ApproveInput {
 
 export type ConfirmPayPalOrderResult =
   | { status: 'succeeded'; deferred?: boolean }
+  | { status: 'pending' }
   | { status: 'failed'; error?: string; message?: string; previousOrderUrl?: string | null };
 
 export class ConfirmPayPalOrderService {
@@ -104,7 +106,14 @@ export class ConfirmPayPalOrderService {
   private async captureAndPublish(intent: PaymentIntent, idempotencyKey?: string): Promise<ConfirmPayPalOrderResult> {
     const provider = await this.deps.providerForIntent(intent);
     const idemKey = idempotencyKey ?? `capture:${intent.providerRef!.providerIntentId}`;
-    const capture = await provider.capture(intent.providerRef!.providerIntentId, idemKey);
+    let capture: ProviderCaptureResult;
+    try {
+      capture = await provider.capture(intent.providerRef!.providerIntentId, idemKey);
+    } catch (err) {
+      if (err instanceof CaptureDeclinedError) return this.recordDeclined(intent, err);
+      if (err instanceof CapturePendingError) return this.recordPending(intent, err);
+      throw err;
+    }
 
     const captureResult = CaptureResult.of({
       providerChargeId: capture.providerChargeId,
@@ -125,5 +134,22 @@ export class ConfirmPayPalOrderService {
     );
     logger.info('PayPal order captured', { saleRef: intent.saleRef.value });
     return { status: 'succeeded' };
+  }
+
+  private async recordDeclined(intent: PaymentIntent, err: CaptureDeclinedError): Promise<ConfirmPayPalOrderResult> {
+    intent.markFailed();
+    intent.setCaptureDeferred(false);
+    await this.deps.intentRepo.save(intent);
+    logger.warn('PayPal capture declined', { saleRef: intent.saleRef.value, error: err.message });
+    return { status: 'failed', error: 'payment_declined' };
+  }
+
+  // Kept as a deferred capture so the orders.auto-capture sweep checks it again until PayPal decides.
+  private async recordPending(intent: PaymentIntent, err: CapturePendingError): Promise<ConfirmPayPalOrderResult> {
+    if (intent.status !== PaymentIntentStatus.AUTHORIZED) intent.markAuthorized();
+    intent.setCaptureDeferred(true);
+    await this.deps.intentRepo.save(intent);
+    logger.warn('PayPal capture pending', { saleRef: intent.saleRef.value, error: err.message });
+    return { status: 'pending' };
   }
 }

@@ -97,6 +97,8 @@ function toCartLine(item: SelectedProductDetail, currency: string): CartLine {
 }
 
 
+const SALE_ENDED_ERRORS = new Set(['intent_canceled', 'intent_failed', 'payment_declined']);
+
 class CheckoutOrchestrator {
   private readonly stepSlug: string;
   private readonly pageType: string;
@@ -463,8 +465,8 @@ class CheckoutOrchestrator {
         const message = limited
           ? orderLimitMessage(res.data.message || res.data.error, res.data.previousOrderUrl)
           : translateCheckoutMessage(pageLanguage(), res.data.error, 'payment.failedTryAgain');
-        if (limited || res.data.error === 'intent_canceled') {
-          // The PayPal order belongs to a canceled sale; the next click must start a new one.
+        if (limited || SALE_ENDED_ERRORS.has(res.data.error ?? '')) {
+          // The PayPal order belongs to a sale that has ended; the next click must start a new one.
           const slot = isCard ? 'PAYPAL:card' : 'PAYPAL';
           delete this.ensuredByProvider[slot];
           delete this.orderPromiseByProvider[slot];
@@ -474,6 +476,7 @@ class CheckoutOrchestrator {
             detail: {
               message,
               reason: res.data.error || t('en', 'payment.failedTryAgain'),
+              source: isCard ? 'paypal-card' : 'paypal',
               ...(limited ? { code: ORDER_LIMIT_CODE } : {}),
             },
           }),

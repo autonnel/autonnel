@@ -24,6 +24,7 @@ const EXACT_MESSAGE_KEYS: Record<string, TranslationKey> = {
   empty_cart: 'checkout.chooseProduct',
   intent_canceled: 'payment.failedTryAgain',
   intent_failed: 'payment.failedTryAgain',
+  payment_declined: 'payment.failedTryAnotherCard',
   COD_ADDRESS_NOT_FOUND: 'cod.addressNotFound',
   COD_ADDRESS_IMPRECISE: 'cod.addressImprecise',
   COD_POSTAL_MISMATCH: 'cod.postalMismatch',

@@ -241,6 +241,18 @@ export function PayPalCardForm({
     window.dispatchEvent(new CustomEvent('autonnel:paymentProcessing', { detail: { active: processing } }));
   }, [processing, onProcessingChange]);
 
+  // The server captures after onApprove, so a decline arrives here once submit() has resolved.
+  useEffect(() => {
+    const onPaymentError = (event: Event) => {
+      const detail = (event as CustomEvent).detail;
+      if (detail?.source !== 'paypal-card') return;
+      setErrors({ general: detail.message });
+      setProcessing(false);
+    };
+    window.addEventListener('autonnel:showPaymentError', onPaymentError);
+    return () => window.removeEventListener('autonnel:showPaymentError', onPaymentError);
+  }, []);
+
   useEffect(() => {
     if (initializedRef.current) return;
 

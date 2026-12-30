@@ -97,6 +97,15 @@ export function PayPalExpressButton(props: PayPalExpressButtonProps) {
 
   const paypalButtonRef = useRef<HTMLDivElement>(null);
 
+  useEffect(() => {
+    const onPaymentError = (event: Event) => {
+      const detail = (event as CustomEvent).detail;
+      if (detail?.source === 'paypal') setError(detail.message);
+    };
+    window.addEventListener('autonnel:showPaymentError', onPaymentError);
+    return () => window.removeEventListener('autonnel:showPaymentError', onPaymentError);
+  }, []);
+
   // Storefront reloads the SDK (e.g. on currency change) by firing this event;
   // reset, then wait for exactly one follow-up 'paypal-sdk-ready'.
   useEffect(() => {
@@ -183,6 +192,7 @@ export function PayPalExpressButton(props: PayPalExpressButtonProps) {
     // so the response listener MUST be attached before dispatching the request.
     const createOrder = async () =>
       new Promise<string>((resolve, reject) => {
+        setError(null);
         const onCreated = (e: any) => {
           window.removeEventListener('autonnel:paypalOrderCreated', onCreated);
           clearTimeout(timer);

@@ -21,7 +21,7 @@ export async function runDeferredCaptureSweep(deps: {
     try {
       const r = await deps.confirm.captureNow({ saleRef: intent.saleRef.value, idempotencyKey: `safetynet:${intent.id}` });
       if (r.status === 'succeeded') captured++;
-      else failed++;
+      else if (r.status === 'failed') failed++;
     } catch (err) {
       failed++;
       logger.error('abandoned deferred capture failed', { error: err, saleRef: intent.saleRef.value });

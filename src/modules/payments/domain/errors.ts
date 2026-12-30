@@ -25,3 +25,19 @@ export class RefundExceedsCapturedError extends Error {
     this.name = 'RefundExceedsCapturedError';
   }
 }
+
+// The provider created a charge record but took no money.
+export class CaptureDeclinedError extends Error {
+  constructor(detail: string) {
+    super(`Payment declined: ${detail}`);
+    this.name = 'CaptureDeclinedError';
+  }
+}
+
+// The provider holds the payment (e.g. for review); it may still complete or be declined.
+export class CapturePendingError extends Error {
+  constructor(detail: string) {
+    super(`Payment pending: ${detail}`);
+    this.name = 'CapturePendingError';
+  }
+}

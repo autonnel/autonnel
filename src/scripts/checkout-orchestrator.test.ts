@@ -158,6 +158,19 @@ describe('checkout orchestrator cart sync', () => {
       expect(created[1]).toEqual({ orderId: 'h2' });
     });
 
+    it('starts a new PayPal order after a declined payment and says to try another card', async () => {
+      const errors: Array<Record<string, unknown>> = [];
+      window.addEventListener('autonnel:showPaymentError', (e) => errors.push((e as CustomEvent).detail));
+      const { submits, created } = await approveRejected({ success: false, error: 'payment_declined' });
+      await vi.waitFor(() => expect(errors).toContainEqual({
+        message: 'Payment failed. Please try another card.', reason: 'payment_declined', source: 'paypal',
+      }));
+      window.dispatchEvent(new CustomEvent('autonnel:paypalCreateOrder', { detail: { type: 'paypal' } }));
+      await vi.waitFor(() => expect(created).toHaveLength(2));
+      expect(submits).toHaveLength(2);
+      expect(created[1]).toEqual({ orderId: 'h2' });
+    });
+
     it('uses the no-link default on approve when there is no previous order', async () => {
       await approveRejected({ success: false, error: 'ORDER_LIMIT_REACHED', message: 'ORDER_LIMIT_REACHED' });
       await vi.waitFor(() => expect(modalText()).toContain('You have reached the order limit for now. Please try again later.'));

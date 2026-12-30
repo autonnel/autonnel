@@ -24,6 +24,12 @@ describe('runDeferredCaptureSweep', () => {
     expect(firstCall.idempotencyKey).toBe('safetynet:i1');
   });
 
+  it('does not count a payment PayPal is still reviewing as captured or failed', async () => {
+    const intentRepo = { findDeferredOlderThan: vi.fn(async () => [{ id: 'i1', saleRef: { value: 's1' } }]) } as never;
+    const confirm = { captureNow: vi.fn(async () => ({ status: 'pending' })) } as never;
+    expect(await runDeferredCaptureSweep({ intentRepo, confirm, cutoff: new Date(), limit: 50 })).toEqual({ captured: 0, failed: 0, scanned: 1 });
+  });
+
   it('no-ops cleanly when nothing is abandoned', async () => {
     const intentRepo = { findDeferredOlderThan: vi.fn(async () => []) } as never;
     const confirm = { captureNow: vi.fn() } as never;

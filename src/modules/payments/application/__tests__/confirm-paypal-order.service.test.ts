@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { ConfirmPayPalOrderService } from '../confirm-paypal-order.service';
 import { PaymentIntent } from '../../domain/payment-intent';
 import { SaleRef, CaptureMethod } from '../../domain/value-objects';
+import { CaptureDeclinedError, CapturePendingError } from '../../domain/errors';
 import { Money } from '../../../shared-kernel/money';
 
 function makeIntent(opts: { authorized?: boolean } = {}): PaymentIntent {
@@ -78,6 +79,49 @@ describe('ConfirmPayPalOrderService', () => {
 
     expect(out.status).toBe('failed');
     expect(d.provider.capture).not.toHaveBeenCalled();
+  });
+
+  function serviceWith(intent: PaymentIntent, capture: () => Promise<unknown>) {
+    const d = makeDeps(intent);
+    d.provider.capture.mockImplementation(capture as never);
+    const svc = new ConfirmPayPalOrderService({ providerForIntent: async () => d.provider as never, intentRepo: d.intentRepo as never, events: d.events as never });
+    return { d, svc };
+  }
+
+  it.each([false, true])('a declined capture fails the intent and never publishes payment.captured (deferred=%s)', async (authorized) => {
+    const intent = makeIntent({ authorized });
+    const { d, svc } = serviceWith(intent, async () => { throw new CaptureDeclinedError('DECLINED 9500'); });
+
+    const out = authorized ? await svc.captureNow({ saleRef: 'sale_1' }) : await svc.approve({ saleRef: 'sale_1' });
+
+    expect(out).toEqual({ status: 'failed', error: 'payment_declined' });
+    expect(intent.status).toBe('FAILED');
+    expect(intent.captureDeferred).toBe(false);
+    expect(d.intentRepo.save).toHaveBeenCalledOnce();
+    expect(d.events.publish).not.toHaveBeenCalled();
+  });
+
+  it('a pending capture creates no order until a later sweep sees it completed', async () => {
+    const intent = makeIntent();
+    const { d, svc } = serviceWith(intent, async () => { throw new CapturePendingError('PENDING'); });
+
+    expect(await svc.approve({ saleRef: 'sale_1' })).toEqual({ status: 'pending' });
+    expect(intent.status).toBe('AUTHORIZED');
+    expect(intent.captureDeferred).toBe(true);
+    expect(d.events.publish).not.toHaveBeenCalled();
+
+    d.provider.capture.mockResolvedValue({ providerChargeId: 'cap_1', capturedAmountMinor: 1999, currencyCode: 'USD', capturedAt: new Date().toISOString() });
+    expect(await svc.captureNow({ saleRef: 'sale_1' })).toEqual({ status: 'succeeded' });
+    expect(intent.status).toBe('CAPTURED');
+    expect(d.events.publish).toHaveBeenCalledOnce();
+  });
+
+  it('leaves the intent untouched when the provider call itself breaks', async () => {
+    const intent = makeIntent();
+    const { d, svc } = serviceWith(intent, async () => { throw new Error('network'); });
+    await expect(svc.approve({ saleRef: 'sale_1' })).rejects.toThrow('network');
+    expect(intent.status).toBe('REQUIRES_PAYMENT');
+    expect(d.intentRepo.save).not.toHaveBeenCalled();
   });
 
   describe('checkout guard after approval', () => {

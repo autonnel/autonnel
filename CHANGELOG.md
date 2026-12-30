@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.50.2
+
+- **Declined PayPal payments no longer become paid orders.** PayPal can return a capture ID and an amount for a card it declined, and checkout recorded that as paid. An order is now created only when PayPal reports the capture as completed. A declined buyer sees an error and can try another card. A payment PayPal is still reviewing creates its order once PayPal completes it. Check earlier PayPal card orders against your PayPal account before shipping. No schema change.
+
 ## 1.50.1
 
 - **Date and time in the order list.** The **Created** column shows the full date and time in the site time zone instead of "12h ago". Hover over it for the relative time and the time zone. No schema change.
