@@ -309,7 +309,7 @@ export async function makeAcquisitionAds(deps: AdsDeps) {
   const recordConversion = new RecordConversionService({
     mappingRepo, attributionStore, postbackRepo,
     jobQueue: deps.jobQueue, events: deps.events, newId: deps.newId,
-    funnelBindings: funnelBindingRepo, connectionRepo,
+    funnelBindings: funnelBindingRepo, connectionRepo, adPixels: creativeRepo,
   });
 
   const captureAttribution = new CaptureAttributionService({ attributionStore });

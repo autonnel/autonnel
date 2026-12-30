@@ -1,5 +1,7 @@
 import { getCache } from "@/lib/adapters/cache";
 import { createLogger } from "@/lib/logger";
+import { getCurrentTenantId } from "@/lib/tenant/context";
+import { DEFAULT_TENANT } from "@/modules/shared-kernel";
 import { CRON_JOBS } from "./catalog";
 
 const log = createLogger("Cron:sweep");
@@ -8,12 +10,18 @@ const lockTtlByName = new Map(CRON_JOBS.map((j) => [j.name, j.lockTtlSeconds]));
 const intervalByName = new Map(CRON_JOBS.map((j) => [j.name, j.intervalMs]));
 const lockNameByName = new Map(CRON_JOBS.map((j) => [j.name, j.lockAs ?? j.name]));
 
+// Tenants of a multi-tenant host are swept independently, so each has its own lock and marker.
+function tenantSuffix(): string {
+  const tenantId = getCurrentTenantId();
+  return tenantId === DEFAULT_TENANT ? "" : `:${tenantId}`;
+}
+
 export function cronLockKey(name: string): string {
-  return `cron:lock:${name}`;
+  return `cron:lock:${name}${tenantSuffix()}`;
 }
 
 function lastRunKey(name: string): string {
-  return `cron:last:${name}`;
+  return `cron:last:${name}${tenantSuffix()}`;
 }
 
 // A tick can arrive a few ms before its nominal boundary. Comparing against the exact interval

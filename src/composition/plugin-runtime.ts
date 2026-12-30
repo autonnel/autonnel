@@ -11,7 +11,8 @@ import { getCache } from '../lib/adapters/cache';
 import { enforceRateLimit, rateLimitKey, RATE_LIMITS } from '../lib/adapters/rate-limit';
 import { getCurrentTenantId } from '../lib/tenant/context';
 import { getPluginPaymentProvider } from '../lib/plugins/payment-providers';
-import { getPaymentAccountCredentials, listPaymentAccounts } from '../lib/payments/accounts';
+import { isSecretField } from '../lib/adapters/payment/registry';
+import { getPaymentAccountCredentials, listPaymentAccounts, replacePaymentAccountField } from '../lib/payments/accounts';
 import { getTenantPrisma } from '../modules/platform/infra/prisma-tenant-extension';
 import { recordExternalConversion } from './plugin-external-conversions';
 import { makeActivityIngest } from './analytics/make-activity';
@@ -56,6 +57,14 @@ export function makePluginRuntime(pluginName: string, locals?: Locals): PluginRu
     model: (name) => pluginModel(pluginName, name),
     cache: pluginCache(pluginName),
     paymentAccounts: (slug) => pluginPaymentAccounts(pluginName, slug),
+    replacePaymentAccountField: async (slug, accountId, field, expected, value) => {
+      const entry = getPluginPaymentProvider(slug);
+      const spec = entry?.provider.registration.formFields.find((f) => f.key === field);
+      if (entry?.pluginName !== pluginName || !entry.provider.writableAccountFields?.includes(field) || !spec || isSecretField(spec)) {
+        throw new Error('Payment account field is not writable by this plugin');
+      }
+      return replacePaymentAccountField(slug, accountId, field, expected, value);
+    },
     read: makePluginReadPort(),
     llm: makePluginLlmPort(),
     recordExternalConversion: async (input) => {

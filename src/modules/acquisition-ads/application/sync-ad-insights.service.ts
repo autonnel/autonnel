@@ -740,6 +740,7 @@ export class SyncAdInsightsService {
         matchState: landedFunnelId ? 'MATCHED' : m.state,
         lastSeenAt: now,
         creative: creativeByAd.get(r.externalAdId),
+        conversionPixelId: r.conversionPixelId,
       });
     }
     return [...byAdId.values()];

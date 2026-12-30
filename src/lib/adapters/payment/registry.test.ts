@@ -25,3 +25,15 @@ describe('getPaymentDisplayByProvider', () => {
     expect(getPaymentDisplayByProvider('NOPE')).toBeNull();
   });
 });
+
+describe('getOrderPaymentDisplay', () => {
+  it('names the PayPal button when the order recorded it', async () => {
+    await import('./providers');
+    const { getOrderPaymentDisplay } = await import('./registry');
+    expect(getOrderPaymentDisplay('PAYPAL', 'card')?.label).toBe('PayPal Card');
+    expect(getOrderPaymentDisplay('PAYPAL', 'express')?.label).toBe('PayPal Express');
+    expect(getOrderPaymentDisplay('PAYPAL', null)?.label).toBe('PayPal');
+    expect(getOrderPaymentDisplay('STRIPE', 'card')?.label).not.toContain('PayPal');
+    expect(getOrderPaymentDisplay(null, 'card')).toBeNull();
+  });
+});

@@ -1,4 +1,4 @@
-import { createHash } from 'crypto';
+import { checkoutConversion } from './meta-storefront';
 import type { DomainEventEnvelope } from '../modules/shared-kernel/event-envelope';
 import { getTenantPrisma } from '../modules/platform/infra/prisma-tenant-extension';
 import { Money } from '../modules/shared-kernel/money';
@@ -34,10 +34,6 @@ async function loadSubmittedIntent(saleRef: string): Promise<SubmittedIntent | n
   });
 }
 
-function sha256Hex(value: string): string {
-  return createHash('sha256').update(value.trim().toLowerCase()).digest('hex');
-}
-
 function refsOf(envelope: DomainEventEnvelope): { saleRef: string; sessionId: string } | null {
   const p = (envelope.payload ?? {}) as CheckoutSubmittedPayload;
   const saleRef = p.saleRef ?? envelope.correlation?.saleRef;
@@ -55,12 +51,6 @@ export async function deliverInitiatePayment(envelope: DomainEventEnvelope, loca
     const intent = await loadSubmittedIntent(refs.saleRef);
     const snapshot = intent?.checkoutSnapshot;
     if (!intent || !snapshot) return;
-    const buyer = snapshot.buyer;
-    const contactHandle = isDeferredContactNormalized(buyer.normalized)
-      ? undefined
-      : buyer.channel === 'email'
-        ? { emailSha256: sha256Hex(buyer.normalized) }
-        : { phoneSha256: sha256Hex(buyer.normalized) };
     const ads = await makeAcquisitionAds(await createAdsDepsForRequest(locals as never));
     await ads.recordConversion.recordConversion({
       trigger: 'InitiatePayment',
@@ -69,9 +59,8 @@ export async function deliverInitiatePayment(envelope: DomainEventEnvelope, loca
       funnelId: snapshot.funnelId ?? '',
       eventTimeMs: new Date(envelope.occurredAt).getTime(),
       value: Money.of(intent.amountMinor, intent.currencyCode),
-      sourceUrl: snapshot.host ? `https://${snapshot.host}/` : undefined,
       consentLevel: 'UNKNOWN',
-      contactHandle,
+      ...checkoutConversion(snapshot),
     });
   } catch (error) {
     // Non-blocking: a lost InitiatePayment postback must not hold up the outbox row.

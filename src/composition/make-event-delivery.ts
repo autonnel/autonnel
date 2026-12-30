@@ -8,6 +8,7 @@ import { IdempotencyKey } from "../modules/shared-kernel/idempotency-key";
 import { snapshotBuyerPhone, type CheckoutSnapshot } from "../modules/storefront-checkout/application/checkout-snapshot";
 import { isDeferredContactNormalized } from "../modules/storefront-checkout/domain/value-objects/deferred-contact";
 import type { AddressSnapshot } from "../modules/order-fulfillment/domain/value-objects";
+import { checkoutConversion } from "./meta-storefront";
 import { handlePaymentCaptured } from "../modules/acquisition-ads/infra/jobs/payment-captured.subscriber";
 import { makeOrderFulfillment, type OrderFulfillmentContext } from "./make-order-fulfillment";
 import { makeCommerceGatewayReadSide } from "./make-commerce-gateway";
@@ -331,12 +332,6 @@ async function deliverConversion(envelope: DomainEventEnvelope, locals?: unknown
   // without any analytics-session lookup.
   const funnelId = snapshot.funnelId ?? "";
 
-  const buyer = snapshot.buyer;
-  const contactHandle =
-    buyer.channel === "email"
-      ? { emailSha256: sha256Hex(buyer.normalized) }
-      : { phoneSha256: sha256Hex(buyer.normalized) };
-
   const ads = await makeAcquisitionAds(await createAdsDepsForRequest(locals as never));
   await handlePaymentCaptured(
     {
@@ -348,8 +343,7 @@ async function deliverConversion(envelope: DomainEventEnvelope, locals?: unknown
         currencyCode: payment.currencyCode,
       },
       capturedAtMs: new Date(envelope.occurredAt).getTime(),
-      sourceUrl: snapshot.host ? `https://${snapshot.host}/` : undefined,
-      contactHandle,
+      ...checkoutConversion(snapshot, saleRef),
       consentLevel: "UNKNOWN",
     },
     ads.recordConversion,

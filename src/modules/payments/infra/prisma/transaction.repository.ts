@@ -1,5 +1,6 @@
 import { RefundTransaction } from '../../domain/refund-transaction';
 import type { RefundKind } from '../../domain/value-objects';
+import { RefundRetryMismatchError } from '../../domain/errors';
 import { Money } from '../../../shared-kernel/money';
 import { getCurrentTenantId } from '../../../../lib/tenant/context';
 import type {
@@ -22,7 +23,7 @@ export class PrismaTransactionRepository implements TransactionRepositoryPort {
       const existing = await tx.transaction.findFirst({
         where: { tenantId, idempotencyKey: input.idempotencyKey, type: 'REFUND' },
       });
-      if (existing) return { status: 'duplicate', refund: this.toDomain(existing) };
+      if (existing && existing.status !== 'FAILED') return { status: 'duplicate', refund: this.toDomain(existing) };
 
       const agg = await tx.transaction.aggregate({
         where: { tenantId, parentTransactionId: input.parentTransactionId, chargeRef: input.chargeRef, type: 'REFUND', status: { not: 'FAILED' } },
@@ -31,6 +32,14 @@ export class PrismaTransactionRepository implements TransactionRepositoryPort {
       const priorMinor = agg?._sum?.amountMinor ?? 0;
 
       const decided = input.decide(priorMinor); // throws (e.g. RefundExceedsCapturedError) -> rolls back
+
+      // A failed call may still have reached the provider, so a retry must resend the same key and amount.
+      if (existing) {
+        const refund = this.toDomain(existing);
+        if (!refund.amount.equals(decided.amount)) throw new RefundRetryMismatchError();
+        await tx.transaction.update({ where: { id: existing.id }, data: { status: 'PENDING' } });
+        return { status: 'reserved', refund };
+      }
 
       await tx.transaction.create({
         data: {

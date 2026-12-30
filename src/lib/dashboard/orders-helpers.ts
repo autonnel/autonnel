@@ -53,12 +53,15 @@ export function statusTone(status: string | null | undefined): Tone {
     case 'SENT':
       return 'ok';
     case 'PENDING':
+    case 'UNPAID':
+    case 'PROCESSING':
     case 'SENDING':
     case 'RETRYING':
     case 'SHIPPED':
       return 'warn';
     case 'FAILED':
     case 'CANCELLED':
+    case 'CANCELED':
       return 'bad';
     case 'REFUNDED':
     case 'PARTIALLY_REFUNDED':
@@ -188,8 +191,33 @@ const ORDER_STATUS_KEYS: ReadModelOrderStatusKey[] = [
   'REFUNDED',
 ];
 
+// The orders page's single status choice. 'all' also lists payment attempts without an order.
+export const ORDER_VIEWS: ReadonlyArray<{ value: string; label: string; status?: ReadModelOrderStatusKey[] }> = [
+  { value: 'all', label: 'All' },
+  { value: 'paid', label: 'Paid', status: ['PAID', 'SHIPPED', 'DELIVERED'] },
+  { value: 'shipped', label: 'Shipped', status: ['SHIPPED'] },
+  { value: 'delivered', label: 'Delivered', status: ['DELIVERED'] },
+  { value: 'refunded', label: 'Refunded', status: ['REFUNDED', 'PARTIALLY_REFUNDED'] },
+];
+
+// Links that carry only a search must find any order; everything else opens on paid.
+export function orderViewOf(params: URLSearchParams): string {
+  const requested = (params.get('status') ?? '').toLowerCase();
+  if (ORDER_VIEWS.some((v) => v.value === requested)) return requested;
+  if (requested === 'partially_refunded') return 'refunded';
+  if (requested === 'pending') return 'all';
+  return params.get('q') || params.get('search') ? 'all' : 'paid';
+}
+
+export function parseOrderPageFilters(params: URLSearchParams): OrderListFilters {
+  const { status: _status, unpaid: _unpaid, ...rest } = parseOrderListFilters(params);
+  const status = ORDER_VIEWS.find((v) => v.value === orderViewOf(params))?.status;
+  return status ? { ...rest, status: [...status] } : { ...rest, unpaid: true };
+}
+
 // Shared by the orders list page, its CSV export and GET /api/order so all three read the same
-// query params: q (or search), status (repeatable), from/to (or dateFrom/dateTo), domain, payment.
+// query params: q (or search), status (repeatable), from/to (or dateFrom/dateTo), domain, payment,
+// tags. status=all also lists payment attempts without an order.
 export function parseOrderListFilters(params: URLSearchParams): OrderListFilters {
   const filters: OrderListFilters = {};
   const status = params
@@ -208,6 +236,7 @@ export function parseOrderListFilters(params: URLSearchParams): OrderListFilters
   if (payment) filters.paymentProvider = payment;
   const tags = parseTagsParam(params.get('tags'));
   if (tags.length > 0) filters.tags = tags;
+  if (params.get('status') === 'all') filters.unpaid = true;
   return filters;
 }
 
@@ -220,6 +249,7 @@ export function orderListFilterParams(filters: OrderListFilters): URLSearchParam
   if (filters.domain) params.set('domain', filters.domain);
   if (filters.paymentProvider) params.set('payment', filters.paymentProvider);
   if (filters.tags?.length) params.set('tags', filters.tags.join(','));
+  if (filters.unpaid) params.set('status', 'all');
   return params;
 }
 
@@ -330,7 +360,7 @@ function addressPart(source: Record<string, unknown>, key: string): string {
   return typeof value === 'string' ? value.trim() : '';
 }
 
-function countryName(code: string): string {
+export function countryName(code: string): string {
   if (!/^[A-Z]{2}$/i.test(code)) return code;
   try {
     const name = new Intl.DisplayNames(['en'], { type: 'region' }).of(code.toUpperCase());

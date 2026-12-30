@@ -46,6 +46,23 @@ describe('DispatchPostbackService', () => {
     expect(res.status).toBe('ACKNOWLEDGED');
     expect(saved.at(-1).status).toBe('ACKNOWLEDGED');
     expect(saved.at(-1).providerRef).toBe('fbtrace1');
+    expect(saved.at(-1).attempts[0]).not.toHaveProperty('eventsReceived');
+  });
+
+  it('records the platform receipt count only on the successful attempt', async () => {
+    const { svc, saved, pb } = makeService({
+      conversionApiFor: () => ({
+        platform: 'META',
+        sendConversion: async () => ({ acknowledged: true, providerRef: 'T1', eventsReceived: 1 }),
+      }),
+    });
+    pb.beginDispatch();
+    pb.fail('429', true);
+    await svc.dispatch({ postbackId: 'p1' });
+    expect(saved.at(-1).attempts).toEqual([
+      { attempt: 1, at: expect.any(Number), error: '429', retryable: true },
+      { attempt: 2, at: expect.any(Number), eventsReceived: 1 },
+    ]);
   });
 
   it('marks PENDING again on a retryable failure', async () => {

@@ -1,3 +1,5 @@
+import { paymentMethodKey, paymentMethodLabel } from '@/lib/analytics/payment-methods';
+
 export interface PaymentEventTypes {
   clickEvents: string[];
   successEvents: string[];
@@ -161,6 +163,14 @@ export function getPaymentDisplayByProvider(dbProvider: string | null): PaymentD
     if (registration.dbProvider.toUpperCase() === key) return registration.display;
   }
   return null;
+}
+
+// Display for one order: PayPal orders with a recorded flow say which PayPal button was used.
+export function getOrderPaymentDisplay(dbProvider: string | null, flow: string | null): PaymentDisplayInfo | null {
+  const display = getPaymentDisplayByProvider(dbProvider);
+  const key = paymentMethodKey(dbProvider, flow);
+  if (!display || !key?.startsWith('paypal_')) return display;
+  return { ...display, label: paymentMethodLabel(key) };
 }
 
 export function getPaymentDetailDisplay(paymentDetail: string): PaymentDetailInfo {

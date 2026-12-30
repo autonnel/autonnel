@@ -1,3 +1,4 @@
+import type { MetaEventData } from '../../domain/value-objects/meta-event-data';
 import { Money } from '@/modules/shared-kernel/money';
 import type { ConversionTriggerPort } from '@/modules/acquisition-ads/application/ports/inbound';
 
@@ -10,6 +11,8 @@ export interface PaymentCapturedEvent {
   sourceUrl?: string;
   contactHandle?: { emailSha256?: string; phoneSha256?: string };
   consentLevel?: 'GRANTED' | 'DENIED' | 'UNKNOWN';
+  meta?: MetaEventData;
+  metaConsent?: 'GRANTED' | 'DENIED';
 }
 
 export async function handlePaymentCaptured(
@@ -26,5 +29,7 @@ export async function handlePaymentCaptured(
     sourceUrl: event.sourceUrl,
     consentLevel: event.consentLevel ?? 'UNKNOWN',
     contactHandle: event.contactHandle,
+    meta: event.meta,
+    metaConsent: event.metaConsent,
   });
 }

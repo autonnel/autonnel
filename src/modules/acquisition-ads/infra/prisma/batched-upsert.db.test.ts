@@ -78,7 +78,7 @@ describe.skipIf(!LOCAL_DB)('batched ad upserts on a real database', () => {
       const content = { creativeExternalId: 'cr1', format: 'image' as const, headline: 'H', body: 'B', thumbnailSourceUrl: 'https://img.test/1.jpg' };
 
       const first = await perRow.upsertMany('conn-a', 'META', [creative('a1', { creative: content }), creative('a2')]);
-      const second = await batched.upsertMany('conn-b', 'META', [creative('a1', { creative: content }), creative('a2')]);
+      const second = await batched.upsertMany('conn-b', 'META', [creative('a1', { creative: content, conversionPixelId: 'px1' }), creative('a2')]);
       const rowsA = await db.adCreative.findMany({ where: { connectionId: 'conn-a' }, orderBy: { externalAdId: 'asc' } });
       const rowsB = await db.adCreative.findMany({ where: { connectionId: 'conn-b' }, orderBy: { externalAdId: 'asc' } });
       expect(rowsB.map(pick)).toEqual(rowsA.map(pick));
@@ -96,6 +96,9 @@ describe.skipIf(!LOCAL_DB)('batched ad upserts on a real database', () => {
       const updated = await db.adCreative.findFirst({ where: { id: a1 } });
       expect(updated).toMatchObject({ name: 'Renamed twice', manualFunnelId: 'f-manual', creativeExternalId: 'cr1', headline: 'H' });
       expect(updated.creativeSyncedAt).not.toBeNull();
+      expect(updated.conversionPixelId).toBe('px1');
+      expect(await batched.pixelForAd('a1')).toBe('px1');
+      expect(await batched.pixelForAd('a2')).toBeNull();
       const a3 = await db.adCreative.findFirst({ where: { id: again.get('a3') } });
       expect(a3).toMatchObject({ connectionId: 'conn-b', platform: 'META', creativeExternalId: null, creativeSyncedAt: null });
     });

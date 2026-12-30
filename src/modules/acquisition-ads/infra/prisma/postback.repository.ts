@@ -5,6 +5,7 @@ import { ClickIdentifier } from '../../domain/value-objects/click-identifier';
 import { HashedIdentity } from '../../domain/value-objects/hashed-identity';
 import { Money } from '../../../shared-kernel/money';
 import type { ConsentDecision } from '../../domain/services/consent-gate';
+import type { InternalTrigger } from '../../domain/mapping/event-mapping-profile';
 import type { PostbackRepositoryPort } from '../../application/ports/outbound';
 
 function dispatchContextToDomain(raw: any): DispatchContext | undefined {
@@ -23,7 +24,7 @@ function dispatchContextToDomain(raw: any): DispatchContext | undefined {
   });
   // Rows written before the decision was persisted have no field: treat as non-PII.
   const consentDecision: ConsentDecision = raw.consentDecision === 'SEND_FULL' ? 'SEND_FULL' : 'SEND_NON_PII';
-  return { clickIdentifiers, hashedIdentity, consentDecision };
+  return { clickIdentifiers, hashedIdentity, consentDecision, meta: raw.meta };
 }
 
 function dispatchContextToPersistence(ctx: DispatchContext | undefined) {
@@ -40,6 +41,7 @@ function dispatchContextToPersistence(ctx: DispatchContext | undefined) {
       phone: ctx.hashedIdentity.phone ?? null,
     },
     consentDecision: ctx.consentDecision ?? 'SEND_NON_PII',
+    ...(ctx.meta && { meta: ctx.meta }),
   };
 }
 
@@ -48,6 +50,13 @@ interface PostbackDelegate {
   findFirst(args: { where: Record<string, unknown> }): Promise<any | null>;
   findMany?(args: unknown): Promise<any[]>;
 }
+
+const startsWith = (trigger: InternalTrigger) => ({ eventId: { startsWith: `${trigger}:` } });
+const VIEWS = [startsWith('PageView'), startsWith('CheckoutView')];
+const PAYMENT_START = startsWith('InitiatePayment');
+
+// Sales first. They are matched by exclusion because affiliate sales carry the network's own event id.
+const CLAIM_ORDER = [{ NOT: [...VIEWS, PAYMENT_START] }, PAYMENT_START, { OR: VIEWS }];
 
 function toDomain(row: any): Postback {
   const value = row.eventSnapshot.value
@@ -113,14 +122,17 @@ export class PrismaPostbackRepository implements PostbackRepositoryPort {
   }
 
   async claimDuePending(limit: number, nowMs: number): Promise<Postback[]> {
-    const rows =
-      (await this.delegate.findMany?.({
-        where: {
-          status: 'PENDING',
-          OR: [{ nextAttemptAt: null }, { nextAttemptAt: { lte: new Date(nowMs) } }],
-        },
-        take: limit,
-      })) ?? [];
+    const due = { OR: [{ nextAttemptAt: null }, { nextAttemptAt: { lte: new Date(nowMs) } }] };
+    const rows: any[] = [];
+    for (const tier of CLAIM_ORDER) {
+      if (rows.length >= limit) break;
+      const found = await this.delegate.findMany?.({
+        where: { status: 'PENDING', AND: [due, tier] },
+        orderBy: { createdAt: 'asc' },
+        take: limit - rows.length,
+      });
+      rows.push(...(found ?? []));
+    }
     return rows.map(toDomain);
   }
 }

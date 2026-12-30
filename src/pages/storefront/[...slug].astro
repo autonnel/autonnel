@@ -20,6 +20,7 @@ import { createLogger } from '@/lib/logger';
 import HtmlEditorPageLayout from '@/layouts/HtmlEditorPageLayout.astro';
 import Tracking from '@/components/storefront/Tracking.astro';
 import DepthMarkerScroll from '@/components/storefront/DepthMarkerScroll.astro';
+import { metaLanding, metaView } from '@/composition/meta-storefront';
 import { makeAcquisitionAds } from '@/composition/make-acquisition-ads';
 import { recordStorefrontStepConversion, storefrontStepTriggers } from '@/composition/funnel-step-conversions';
 import { createAdsDepsForRequest } from '@/composition/make-ads-deps';
@@ -140,7 +141,10 @@ if (guardOutcome.kind === 'page') {
 // Same ?_ad= exemption as the cookie above: an operator's own browser routinely
 // holds _fbp/_ga cookies, which would otherwise satisfy hasClickSignal and write
 // a bogus first-touch attribution record on every deep-link click.
-const fbpCookie = Astro.cookies.get('_fbp')?.value;
+const metaContext = noTrack || isPreviewRequest ? undefined : metaLanding(Astro.request, !!url.searchParams.get('fbclid'), (value) => {
+  Astro.cookies.set('_fbp', value, { path: '/', sameSite: 'lax', secure: true, maxAge: 90 * 86400 });
+});
+const fbpCookie = metaContext?.denied ? undefined : metaContext?.fbp ?? Astro.cookies.get('_fbp')?.value;
 const gaCookie = Astro.cookies.get('_ga')?.value;
 const hasClickSignal =
   AD_CLICK_ID_PARAMS.some((p) => url.searchParams.has(p)) || !!fbpCookie || !!gaCookie;
@@ -279,6 +283,7 @@ const stepConversions = effectiveTrackingId && !isPreviewRequest && probe === nu
         eventTimeMs: Date.now(),
         sourceUrl: `https://${storefrontHost}/${pageSlug}`,
         consentLevel: 'UNKNOWN',
+        ...metaView(metaContext, effectiveTrackingId),
         eventIdOverride: `${trigger}:${effectiveTrackingId}:${page.id}`,
       }),
     ))

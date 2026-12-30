@@ -12,6 +12,13 @@ export class IntentNotCapturedError extends Error {
   }
 }
 
+export class RefundRetryMismatchError extends Error {
+  constructor() {
+    super('The refundable amount changed since this refund failed. Reload the page and try again.');
+    this.name = 'RefundRetryMismatchError';
+  }
+}
+
 export class RefundExceedsCapturedError extends Error {
   constructor() {
     super('Summed refunds would exceed the captured total');

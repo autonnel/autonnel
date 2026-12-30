@@ -12,7 +12,7 @@ import {
   formatMoneyMinor,
   summarizeMetadata,
 } from '@/lib/dashboard/orders-helpers';
-import { getPaymentDisplayByProvider } from '@/lib/adapters/payment/registry';
+import { getOrderPaymentDisplay } from '@/lib/adapters/payment/registry';
 import { loadPluginOrderFacts } from '@/lib/plugins/order-facts';
 import { relativeTime } from '@/lib/dashboard/overview-helpers';
 import { formatDateTimeInTimezone, timezoneLabel, DEFAULT_TIMEZONE } from '@/lib/constants/timezone';
@@ -52,7 +52,7 @@ const postbacks = await loadOrderPostbacks(order.saleRef, order.attributionSessi
 const activity = await loadOrderActivity(order.attributionVisitorId, order.attributionSessionId);
 
 const effectiveProvider = order.paymentProvider ?? payment?.provider ?? null;
-const paymentBadge = getPaymentDisplayByProvider(effectiveProvider);
+const paymentBadge = getOrderPaymentDisplay(effectiveProvider, payment?.paymentFlow ?? null);
 const orderFacts = await loadPluginOrderFacts({ saleRef: order.saleRef, paymentProvider: effectiveProvider }, Astro.locals);
 
 const capturedMinor = order.capturedTotalMinor - order.refundedMinor;
@@ -223,7 +223,7 @@ const shortRef = (s: string | null) => (s ? (s.length > 14 ? s.slice(0, 14) + '�
             <div>
               <div class="text-[11.5px] uppercase tracking-[0.02em] text-ds-muted mb-0.5">Method</div>
               <div class="font-ds-mono tabular text-ds-ink">
-                {payment.provider} · {payment.cardBrand ? `${payment.cardBrand} ····${payment.last4}` : '—'}
+                {payment.provider} · {[payment.cardBrand, payment.last4 && `····${payment.last4}`].filter(Boolean).join(' ') || '-'}
               </div>
             </div>
           )}
@@ -302,6 +302,7 @@ const shortRef = (s: string | null) => (s ? (s.length > 14 ? s.slice(0, 14) + '�
                         data-charge-ref={ch.chargeRef}
                         data-currency={ledger?.currency || order.currency}
                         data-refundable-minor={ch.refundableMinor}
+                        data-refund-key={`refund:${crypto.randomUUID()}`}
                       >
                         <div>
                           <label class={dsFieldLabelClass}>Type</label>

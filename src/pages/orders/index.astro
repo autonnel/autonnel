@@ -5,19 +5,23 @@ import { checkAuth } from '@/lib/auth/middleware';
 import { userHasFeature, FEATURES } from '@/lib/rbac';
 import { loadOrdersListData, loadOrderDomainHosts, EMPTY_ORDER_KPI } from '@/lib/dashboard/orders-data';
 import {
-  parseOrderListFilters,
+  parseOrderPageFilters,
+  orderViewOf,
+  ORDER_VIEWS,
   orderExportHref,
   pageNumbers,
   statusBadgeClasses,
   formatMoney,
+  countryName,
 } from '@/lib/dashboard/orders-helpers';
+import { listsUnpaid } from '@/modules/order-fulfillment/application/order-dashboard-query.service';
 import { computeDelta, formatNumber, relativeTime } from '@/lib/dashboard/overview-helpers';
 import { formatDateTimeInTimezone, timezoneLabel, DEFAULT_TIMEZONE } from '@/lib/constants/timezone';
 import { getSiteTimezone } from '@/lib/config/keys';
 import { cn } from '@/lib/utils';
 import { SearchableSelect } from '@/components/primitives/SearchableSelect';
 import { dsFieldClass, dsSelectClass } from '@/components/primitives/field-styles';
-import { getAllProviders, getPaymentDisplayByProvider } from '@/lib/adapters/payment/registry';
+import { getAllProviders, getOrderPaymentDisplay } from '@/lib/adapters/payment/registry';
 import Stat from '@/components/primitives/ds/Stat';
 import TagFilter from '@/components/funnels/TagFilter';
 import OrderBulkTags from '@/components/orders/OrderBulkTags';
@@ -34,9 +38,9 @@ if (!hasAccess) {
 }
 
 const url = new URL(Astro.request.url);
-const filters = parseOrderListFilters(url.searchParams);
+const filters = parseOrderPageFilters(url.searchParams);
 const search = filters.search ?? '';
-const statusParams: string[] = filters.status ?? [];
+const view = orderViewOf(url.searchParams);
 const dateFromStr = url.searchParams.get('from') || '';
 const dateToStr = url.searchParams.get('to') || '';
 const domainFilter = filters.domain ?? '';
@@ -65,7 +69,7 @@ const boundHosts = await loadOrderDomainHosts();
 const domainOptions = domainFilter && !boundHosts.includes(domainFilter) ? [...boundHosts, domainFilter] : boundHosts;
 const paymentOptions = getAllProviders().map((p) => ({ value: p.dbProvider, label: p.displayName }));
 if (paymentFilter && !paymentOptions.some((o) => o.value === paymentFilter)) paymentOptions.push({ value: paymentFilter, label: paymentFilter });
-const paymentDisplay = getPaymentDisplayByProvider;
+const paymentDisplay = getOrderPaymentDisplay;
 const exportHref = orderExportHref(filters);
 const paged = { items: data.rows, page: data.page, totalPages: data.totalPages, total: data.total };
 
@@ -74,13 +78,13 @@ const paidDelta = computeDelta(data.kpi.paid24h, data.kpi.paidPrev24h);
 const pendingDelta = computeDelta(data.kpi.pending24h, data.kpi.pendingPrev24h, { invertTone: true });
 const refundedDelta = computeDelta(data.kpi.refunded24h, data.kpi.refundedPrev24h, { invertTone: true });
 
-const statusOptions = ['PAID', 'PENDING', 'SHIPPED', 'DELIVERED', 'REFUNDED', 'PARTIALLY_REFUNDED'];
-
 function pageHref(p: number): string {
   const params = new URLSearchParams(url.searchParams);
   params.set('page', String(p));
   return `/orders?${params.toString()}`;
 }
+
+const unpaidHidden = !!filters.unpaid && !listsUnpaid(filters);
 
 function customerLabel(email: string, name: string | null): { line1: string; line2: string } {
   const trimmed = (name || '').trim();
@@ -130,7 +134,7 @@ function customerLabel(email: string, name: string | null): { line1: string; lin
       </div>
     </div>
 
-    {!data.hasAnyOrders ? (
+    {!data.hasAnyOrders && !filters.unpaid ? (
       <div class="col-span-12 bg-ds-card border border-ds-line rounded-[10px] shadow-[0_1px_2px_rgba(17,24,39,.04)]">
         <div class="px-6 py-16 flex flex-col items-center text-center gap-3">
           <div class="w-12 h-12 rounded-full bg-ds-surface2 border border-ds-line flex items-center justify-center">
@@ -143,62 +147,35 @@ function customerLabel(email: string, name: string | null): { line1: string; lin
           <div class="text-[12.5px] text-ds-muted max-w-[320px]">
             Orders will appear here once customers complete checkout.
           </div>
+          <a href="/orders?status=all" class="text-[12.5px] text-ds-accent">Show unpaid checkouts</a>
         </div>
       </div>
     ) : (
       <div class="col-span-12 bg-ds-card border border-ds-line rounded-[10px] shadow-[0_1px_2px_rgba(17,24,39,.04)]">
         <div class="px-6 pt-5 pb-4 flex items-start justify-between gap-4 flex-wrap">
           <div class="min-w-0">
-            <div class="text-[14px] font-semibold text-ds-ink">All orders</div>
+            <div class="text-[14px] font-semibold text-ds-ink">{ORDER_VIEWS.find((v) => v.value === view)?.label} orders</div>
             <div class="text-[12.5px] text-ds-muted mt-0.5">
               <span class="font-ds-mono tabular">{paged.total}</span> matching · showing
               <span class="font-ds-mono tabular"> {paged.items.length}</span>
             </div>
+            {unpaidHidden && (
+              <div class="text-[12px] text-ds-muted mt-0.5">Unpaid checkouts have no tags, so they are hidden while a tag filter is set.</div>
+            )}
           </div>
           <form method="get" action="/orders" class="flex items-center justify-end gap-2 min-w-0 flex-wrap">
             <input
               type="text"
               name="q"
               value={search}
-              placeholder="Order # or email…"
+              placeholder="Order #, email or user ID…"
               class={cn(dsFieldClass, "h-8 w-[220px]")}
             />
-            <div class="relative" data-status-filter>
-              <button
-                type="button"
-                data-status-trigger
-                class="bg-ds-surface2 border border-ds-line rounded-lg px-2.5 h-8 text-[13px] text-ds-ink focus:outline-none focus:ring-2 focus:ring-ds-accent inline-flex items-center gap-1.5 min-w-[150px] justify-between"
-              >
-                <span data-status-label class="truncate">
-                  {statusParams.length === 0
-                    ? 'All statuses'
-                    : statusParams.length === 1
-                    ? statusParams[0].replace('_', ' ')
-                    : `${statusParams.length} selected`}
-                </span>
-                <svg class="w-3 h-3 text-ds-muted shrink-0" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M5.5 7.5L10 12l4.5-4.5" />
-                </svg>
-              </button>
-              <div
-                data-status-panel
-                hidden
-                class="absolute z-20 top-[calc(100%+4px)] left-0 min-w-[200px] bg-ds-card border border-ds-line rounded-lg shadow-[0_8px_24px_rgba(17,24,39,.08)] py-1.5"
-              >
-                {statusOptions.map((s) => (
-                  <label class="flex items-center gap-2 px-3 py-1.5 text-[13px] text-ds-ink hover:bg-ds-surface2 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      name="status"
-                      value={s}
-                      checked={statusParams.includes(s)}
-                      class={cn("h-4 w-4 shrink-0 rounded-[4px] cursor-pointer accent-ds-accent")}
-                    />
-                    <span>{s.replace('_', ' ')}</span>
-                  </label>
-                ))}
-              </div>
-            </div>
+            <select name="status" class={cn(dsSelectClass, "h-8 w-auto")} aria-label="Status">
+              {ORDER_VIEWS.map((v) => (
+                <option value={v.value} selected={view === v.value}>{v.label}</option>
+              ))}
+            </select>
             {domainOptions.length > 0 && (
               <SearchableSelect
                 client:load
@@ -249,42 +226,52 @@ function customerLabel(email: string, name: string | null): { line1: string; lin
                 <th class="pl-4 py-2.5 w-[28px]" onclick="event.stopPropagation()">
                   <input type="checkbox" data-order-select-all aria-label="Select all orders on this page" class="h-4 w-4 rounded-[4px] cursor-pointer accent-ds-accent" />
                 </th>
-                <th class="px-4 py-2.5 text-[11.5px] uppercase tracking-[0.02em] font-medium text-ds-muted text-left">Status</th>
-                <th class="px-4 py-2.5 text-[11.5px] uppercase tracking-[0.02em] font-medium text-ds-muted text-left">Order #</th>
-                <th class="px-4 py-2.5 text-[11.5px] uppercase tracking-[0.02em] font-medium text-ds-muted text-left">Products</th>
-                <th class="px-4 py-2.5 text-[11.5px] uppercase tracking-[0.02em] font-medium text-ds-muted text-left">Customer</th>
-                <th class="px-4 py-2.5 text-[11.5px] uppercase tracking-[0.02em] font-medium text-ds-muted text-left">Domain</th>
-                <th class="px-4 py-2.5 text-[11.5px] uppercase tracking-[0.02em] font-medium text-ds-muted text-left">Payment</th>
-                <th class="px-4 py-2.5 text-[11.5px] uppercase tracking-[0.02em] font-medium text-ds-muted text-right">Amount</th>
-                <th class="px-4 py-2.5 text-[11.5px] uppercase tracking-[0.02em] font-medium text-ds-muted text-right">Created</th>
-                <th class="px-4 py-2.5 text-[11.5px] uppercase tracking-[0.02em] font-medium text-ds-muted text-right w-[40px]"></th>
+                <th class="px-2.5 py-2.5 text-[11.5px] uppercase tracking-[0.02em] font-medium text-ds-muted text-left">Status</th>
+                <th class="px-2.5 py-2.5 text-[11.5px] uppercase tracking-[0.02em] font-medium text-ds-muted text-left">Error</th>
+                <th class="px-2.5 py-2.5 text-[11.5px] uppercase tracking-[0.02em] font-medium text-ds-muted text-left">Order #</th>
+                <th class="px-2.5 py-2.5 text-[11.5px] uppercase tracking-[0.02em] font-medium text-ds-muted text-left">Products</th>
+                <th class="px-2.5 py-2.5 text-[11.5px] uppercase tracking-[0.02em] font-medium text-ds-muted text-left">User ID</th>
+                <th class="px-2.5 py-2.5 text-[11.5px] uppercase tracking-[0.02em] font-medium text-ds-muted text-left">Customer</th>
+                <th class="px-2.5 py-2.5 text-[11.5px] uppercase tracking-[0.02em] font-medium text-ds-muted text-left">Country</th>
+                <th class="px-2.5 py-2.5 text-[11.5px] uppercase tracking-[0.02em] font-medium text-ds-muted text-left">Domain</th>
+                <th class="px-2.5 py-2.5 text-[11.5px] uppercase tracking-[0.02em] font-medium text-ds-muted text-left">Payment</th>
+                <th class="px-2.5 py-2.5 text-[11.5px] uppercase tracking-[0.02em] font-medium text-ds-muted text-right">Amount</th>
+                <th class="px-2.5 py-2.5 text-[11.5px] uppercase tracking-[0.02em] font-medium text-ds-muted text-right">Created</th>
+                <th class="px-2.5 py-2.5 text-[11.5px] uppercase tracking-[0.02em] font-medium text-ds-muted text-right w-[40px]"></th>
               </tr>
             </thead>
             <tbody>
               {paged.items.length === 0 && (
                 <tr>
-                  <td colspan="10" class="px-4 py-12 text-center text-[13px] text-ds-muted">
+                  <td colspan="13" class="px-4 py-12 text-center text-[13px] text-ds-muted">
                     No orders match the current filters.
                   </td>
                 </tr>
               )}
               {paged.items.map((row) => {
-                const cust = customerLabel(row.customerEmail, row.customerName);
+                const cust = row.unpaid && !row.customerEmail && !row.customerName ? { line1: 'No contact info', line2: '' } : customerLabel(row.customerEmail, row.customerName);
                 return (
                   <tr
-                    class="hover:bg-ds-surface2 transition-colors cursor-pointer"
-                    onclick={`window.location.href='/orders/${row.id}'`}
+                    class={cn("hover:bg-ds-surface2 transition-colors", !row.unpaid && "cursor-pointer")}
+                    onclick={row.unpaid ? undefined : `window.location.href='/orders/${row.id}'`}
                   >
                     <td class="pl-4 py-3 border-b border-[#F3F4F6]" onclick="event.stopPropagation()">
-                      <input type="checkbox" data-order-select value={row.id} aria-label={`Select order ${row.orderNumber}`} class="h-4 w-4 rounded-[4px] cursor-pointer accent-ds-accent" />
+                      {!row.unpaid && <input type="checkbox" data-order-select value={row.id} aria-label={`Select order ${row.orderNumber}`} class="h-4 w-4 rounded-[4px] cursor-pointer accent-ds-accent" />}
                     </td>
-                    <td class="px-4 py-3 border-b border-[#F3F4F6]">
+                    <td class="px-2.5 py-3 border-b border-[#F3F4F6]">
                       <span class={`inline-flex items-center gap-1.5 rounded-full border px-2 py-[3px] text-[11.5px] font-medium leading-none ${statusBadgeClasses(row.status)}`}>
                         {row.status.replace('_', ' ')}
                       </span>
                     </td>
-                    <td class="px-4 py-3 text-[13.5px] text-ds-ink border-b border-[#F3F4F6]">
-                      <span class="font-ds-mono tabular">{row.orderNumber}</span>
+                    <td class="px-2.5 py-3 text-[12px] border-b border-[#F3F4F6]">
+                      {row.error ? (
+                        <span class="block max-w-[190px] break-words line-clamp-2 text-ds-bad" title={row.error.detail}>{row.error.summary}</span>
+                      ) : (
+                        <span class="text-ds-faint">-</span>
+                      )}
+                    </td>
+                    <td class="px-2.5 py-3 text-[13.5px] text-ds-ink border-b border-[#F3F4F6]">
+                      {row.unpaid ? <span class="text-ds-faint">-</span> : <span class="font-ds-mono tabular">{row.orderNumber}</span>}
                       {Object.keys(row.attributes).length > 0 && (
                         <div class="mt-1 flex flex-wrap gap-1 max-w-[220px]">
                           {tagChips(row.attributes, defaultTagKey).map((tag) => (
@@ -293,34 +280,38 @@ function customerLabel(email: string, name: string | null): { line1: string; lin
                         </div>
                       )}
                     </td>
-                    <td class="px-4 py-3 border-b border-[#F3F4F6] whitespace-nowrap">
+                    <td class="px-2.5 py-3 border-b border-[#F3F4F6] min-w-[190px] max-w-[260px]">
                       {row.products.length === 0 ? (
                         <span class="text-ds-faint text-[12.5px]">-</span>
                       ) : (
-                        <div class="flex items-center gap-1.5">
-                          {row.products.map((p) => {
-                            const label = p.quantity > 1 ? `${p.title} × ${p.quantity}` : p.title;
-                            return (
-                              <span class="relative group/thumb inline-flex" aria-label={label}>
-                                {p.imageUrl ? (
-                                  <img src={p.imageUrl} alt="" loading="lazy" decoding="async" class="w-8 h-8 rounded-[6px] border border-ds-line object-cover bg-ds-surface2" />
-                                ) : (
-                                  <span class="w-8 h-8 rounded-[6px] border border-ds-line bg-ds-surface2 inline-flex items-center justify-center text-[11px] font-medium text-ds-muted uppercase">{p.title.trim().charAt(0) || '?'}</span>
-                                )}
-                                {p.quantity > 1 && (
-                                  <span class="absolute -top-1.5 -right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-ds-ink text-ds-card text-[10px] leading-4 text-center font-ds-mono tabular">{p.quantity}</span>
-                                )}
-                                <span class="pointer-events-none absolute left-1/2 bottom-full mb-1.5 -translate-x-1/2 z-20 hidden group-hover/thumb:block whitespace-nowrap max-w-[320px] truncate rounded-md bg-ds-ink px-2 py-1 text-[11.5px] text-ds-card shadow-lg">{label}</span>
-                              </span>
-                            );
-                          })}
+                        <div class="flex flex-col gap-1.5">
+                          {row.products.map((p) => (
+                            <div class="flex items-center gap-2" title={p.title}>
+                              {p.imageUrl ? (
+                                <img src={p.imageUrl} alt="" loading="lazy" decoding="async" class="w-8 h-8 shrink-0 rounded-[6px] border border-ds-line object-cover bg-ds-surface2" />
+                              ) : (
+                                <span class="w-8 h-8 shrink-0 rounded-[6px] border border-ds-line bg-ds-surface2 inline-flex items-center justify-center text-[11px] font-medium text-ds-muted uppercase">{p.title.trim().charAt(0) || '?'}</span>
+                              )}
+                              <span class="text-[12.5px] leading-[16px] text-ds-ink line-clamp-2">{p.variant}</span>
+                              {p.quantity > 1 && <span class="shrink-0 text-[11.5px] text-ds-muted font-ds-mono tabular">× {p.quantity}</span>}
+                            </div>
+                          ))}
                           {row.moreProducts > 0 && (
                             <span class="text-[11.5px] text-ds-muted font-ds-mono tabular">+{row.moreProducts}</span>
                           )}
                         </div>
                       )}
                     </td>
-                    <td class="px-4 py-3 text-[13.5px] text-ds-ink border-b border-[#F3F4F6]">
+                    <td class="px-2.5 py-3 text-[12px] border-b border-[#F3F4F6] whitespace-nowrap" onclick="event.stopPropagation()">
+                      {row.visitorId ? (
+                        <button type="button" data-copy={row.visitorId} title={`${row.visitorId} (click to copy)`} aria-label={`Copy user ID ${row.visitorId}`} class="font-ds-mono text-ds-ink hover:text-ds-accent">
+                          {row.visitorId.length > 12 ? `${row.visitorId.slice(0, 12)}…` : row.visitorId}
+                        </button>
+                      ) : (
+                        <span class="text-ds-faint">-</span>
+                      )}
+                    </td>
+                    <td class="px-2.5 py-3 text-[13.5px] text-ds-ink border-b border-[#F3F4F6]">
                       <div class="min-w-0">
                         <div class="text-[13.5px] text-ds-ink truncate max-w-[240px]">{cust.line1}</div>
                         {cust.line2 && (
@@ -328,29 +319,33 @@ function customerLabel(email: string, name: string | null): { line1: string; lin
                         )}
                       </div>
                     </td>
-                    <td class="px-4 py-3 text-[12.5px] border-b border-[#F3F4F6] whitespace-nowrap">
+                    <td class="px-2.5 py-3 text-[12.5px] border-b border-[#F3F4F6] whitespace-nowrap">
+                      {row.country ? <span class="text-ds-ink" title={countryName(row.country)}>{row.country}</span> : <span class="text-ds-faint">-</span>}
+                    </td>
+                    <td class="px-2.5 py-3 text-[12.5px] border-b border-[#F3F4F6] whitespace-nowrap">
                       {row.storefrontHost ? (
                         <span class="text-ds-ink truncate inline-block max-w-[200px] align-bottom" title={row.storefrontHost}>{row.storefrontHost}</span>
                       ) : (
                         <span class="text-ds-faint">-</span>
                       )}
                     </td>
-                    <td class="px-4 py-3 text-[12.5px] border-b border-[#F3F4F6] whitespace-nowrap">
-                      {paymentDisplay(row.paymentProvider) ? (
-                        <span class={`inline-flex items-center rounded-full border px-2 py-[3px] text-[11.5px] font-medium leading-none ${paymentDisplay(row.paymentProvider)?.badgeClass}`}>
-                          {paymentDisplay(row.paymentProvider)?.label}
+                    <td class="px-2.5 py-3 text-[12.5px] border-b border-[#F3F4F6] whitespace-nowrap">
+                      {paymentDisplay(row.paymentProvider, row.paymentFlow) ? (
+                        <span class={`inline-flex items-center rounded-full border px-2 py-[3px] text-[11.5px] font-medium leading-none ${paymentDisplay(row.paymentProvider, row.paymentFlow)?.badgeClass}`}>
+                          {paymentDisplay(row.paymentProvider, row.paymentFlow)?.label}
                         </span>
                       ) : (
                         <span class="text-ds-faint">-</span>
                       )}
                     </td>
-                    <td class="px-4 py-3 text-[13.5px] text-ds-ink border-b border-[#F3F4F6] text-right font-ds-mono tabular">
+                    <td class="px-2.5 py-3 text-[13.5px] text-ds-ink border-b border-[#F3F4F6] text-right font-ds-mono tabular">
                       {formatMoney(row.total, row.currency)}
                     </td>
-                    <td class="px-4 py-3 text-[12.5px] text-ds-muted border-b border-[#F3F4F6] text-right font-ds-mono tabular whitespace-nowrap" title={`${formatDateTimeInTimezone(row.createdAt, tz)} ${timezoneLabel(tz)}`}>
+                    <td class="px-2.5 py-3 text-[12.5px] text-ds-muted border-b border-[#F3F4F6] text-right font-ds-mono tabular whitespace-nowrap" title={`${formatDateTimeInTimezone(row.createdAt, tz)} ${timezoneLabel(tz)}`}>
                       {relativeTime(row.createdAt, now)}
                     </td>
-                    <td class="px-4 py-3 border-b border-[#F3F4F6] text-right">
+                    <td class="px-2.5 py-3 border-b border-[#F3F4F6] text-right">
+                      {!row.unpaid && (
                       <button
                         type="button"
                         class="text-ds-muted hover:text-ds-ink p-1"
@@ -363,6 +358,7 @@ function customerLabel(email: string, name: string | null): { line1: string; lin
                           <circle cx="13" cy="8" r="1.3" />
                         </svg>
                       </button>
+                      )}
                     </td>
                   </tr>
                 );
@@ -426,43 +422,23 @@ function customerLabel(email: string, name: string | null): { line1: string; lin
   </div>
 
   <script>
+    document.querySelectorAll<HTMLElement>('[data-copy]').forEach((el) => {
+      const label = el.textContent;
+      el.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(el.dataset.copy ?? '');
+        } catch {
+          return;
+        }
+        el.textContent = 'Copied';
+        setTimeout(() => (el.textContent = label), 1200);
+      });
+    });
     document.querySelectorAll<HTMLInputElement>('[data-order-select-all]').forEach((all) => {
       all.addEventListener('change', () => {
         document.querySelectorAll<HTMLInputElement>('input[data-order-select]').forEach((box) => {
           box.checked = all.checked;
         });
-      });
-    });
-
-    document.querySelectorAll<HTMLElement>('[data-status-filter]').forEach((root) => {
-      const trigger = root.querySelector<HTMLButtonElement>('[data-status-trigger]');
-      const panel = root.querySelector<HTMLElement>('[data-status-panel]');
-      const label = root.querySelector<HTMLElement>('[data-status-label]');
-      if (!trigger || !panel || !label) return;
-
-      const updateLabel = () => {
-        const checked = panel.querySelectorAll<HTMLInputElement>('input[type="checkbox"]:checked');
-        if (checked.length === 0) {
-          label.textContent = 'All statuses';
-        } else if (checked.length === 1) {
-          label.textContent = checked[0].value.replace('_', ' ');
-        } else {
-          label.textContent = `${checked.length} selected`;
-        }
-      };
-
-      trigger.addEventListener('click', () => {
-        panel.hidden = !panel.hidden;
-      });
-
-      panel.addEventListener('change', updateLabel);
-
-      document.addEventListener('click', (event) => {
-        if (!root.contains(event.target as Node)) panel.hidden = true;
-      });
-
-      document.addEventListener('keydown', (event) => {
-        if (event.key === 'Escape') panel.hidden = true;
       });
     });
   </script>

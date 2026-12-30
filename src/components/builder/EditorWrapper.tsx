@@ -14,9 +14,12 @@ import { ComponentListSearch } from './ComponentListSearch';
 import { PuckAiPanel } from './PuckAiPanel';
 import { mergePropsWithMediaPreservation } from './mergeMediaProps';
 import { autonnelFieldTransforms } from './inline-text-transform';
+import { withPageCurrencyField } from './fields/PageCurrencyField';
 import { EditorPageCurrencyContext, normalizePageCurrency } from './fields/editor-page-currency';
 
 const { useState, useEffect, useCallback, useRef, useMemo } = React;
+
+const editorConfig = withPageCurrencyField(puckConfig);
 
 type SaveState = 'saving' | 'saved' | 'error';
 
@@ -462,7 +465,7 @@ export function EditorWrapper({ initialData, planId, onSave, settingsPanel }: Ed
     <div className="puck-editor-container" ref={containerRef} style={{ position: 'absolute', inset: 0 }}>
       {!ready && <PuckLoading />}
       <Puck
-        config={puckConfig}
+        config={editorConfig}
         data={initialData}
         metadata={{ pageId: planId }}
         height="100%"

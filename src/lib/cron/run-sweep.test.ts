@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import type { CacheAdapter } from "@/lib/adapters/cache";
 import { setCache } from "@/lib/adapters/cache";
+import { runWithTenant } from "@/lib/tenant/context";
 import { markSweepRan, runSweep } from "./run-sweep";
 
 function fakeCache(): CacheAdapter & {
@@ -38,6 +39,13 @@ describe("runSweep", () => {
     expect(result).toBe(42);
     expect(cache.acquireLock).toHaveBeenCalledWith("cron:lock:fulfillment.sync", 7200);
     expect(cache.releaseLock).toHaveBeenCalledWith("cron:lock:fulfillment.sync");
+  });
+
+  it("keeps locks and interval markers apart per tenant", async () => {
+    await runWithTenant("t1", () => runSweep("fulfillment.sync", async () => 1));
+    expect(cache.acquireLock).toHaveBeenCalledWith("cron:lock:fulfillment.sync:t1", 7200);
+    expect(cache.get).toHaveBeenCalledWith("cron:last:fulfillment.sync:t1");
+    expect(cache.releaseLock).toHaveBeenCalledWith("cron:lock:fulfillment.sync:t1");
   });
 
   it("takes the lock of the job named by lockAs", async () => {

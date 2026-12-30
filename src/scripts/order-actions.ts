@@ -70,7 +70,8 @@ document.querySelectorAll('form.refund-form').forEach((el) => {
       fixedAmountMinor?: number;
       percentage?: number;
       reason?: string;
-    } = { intentId, kind: kind as 'full' | 'fixed' | 'percentage', currencyCode: currency, chargeRef, reason };
+      idempotencyKey: string;
+    } = { intentId, kind: kind as 'full' | 'fixed' | 'percentage', currencyCode: currency, chargeRef, reason, idempotencyKey: '' };
 
     if (kind === 'fixed') {
       const major = parseFloat(refundForm.querySelector<HTMLInputElement>('.rf-amount')?.value || '');
@@ -81,6 +82,8 @@ document.querySelectorAll('form.refund-form').forEach((el) => {
       if (!Number.isInteger(pct) || pct < 1 || pct > 100) { notify('error', 'Enter a percentage between 1 and 100.'); return; }
       input.percentage = pct;
     }
+    // The form key is new on every page load: retrying here cannot pay twice, a later refund of the same amount can go through.
+    input.idempotencyKey = `${refundForm.dataset.refundKey}:${kind}:${input.fixedAmountMinor ?? input.percentage ?? 'all'}`;
 
     if (!confirm('Issue this refund? This charges the payment provider and cannot be undone.')) return;
     const btn = refundForm.querySelector<HTMLButtonElement>('.rf-submit');

@@ -2,6 +2,7 @@ import type { Attributes } from '@/lib/tags/filter';
 import { makeOrderDashboardQuery, makeOrderEmailMonitor } from '@/composition/order-fulfillment-deps';
 import { getBasePrisma } from '@/lib/db';
 import { getCurrentTenantId } from '@/lib/tenant/context';
+import { loadCheckoutFacts, type CheckoutError, type CheckoutFacts } from './checkout-facts';
 import {
   aggregateOrderKpi,
   aggregateEmailKpi,
@@ -25,15 +26,21 @@ export interface OrdersListRow {
   customerName: string | null;
   storefrontHost: string | null;
   paymentProvider: string | null;
+  paymentFlow: string | null;
   tags: string[];
   attributes: Attributes;
   products: OrderProductThumb[];
   moreProducts: number;
+  unpaid: boolean;
+  visitorId: string | null;
+  country: string | null;
+  error: CheckoutError | null;
   createdAt: Date;
 }
 
 export interface OrderProductThumb {
   title: string;
+  variant: string;
   quantity: number;
   imageUrl: string | null;
 }
@@ -82,10 +89,17 @@ export async function loadOrdersListData(
     safe(query.list(input.filters ?? {}, input.page ?? 1, perPage), emptyPage(input.page ?? 1, perPage)),
   ]);
 
-  const images = await safe(
-    loadVariantImages(page.items.flatMap((o) => o.lines.slice(0, LIST_THUMBS).map((l) => l.externalRef))),
-    new Map<string, string>(),
-  );
+  const [variants, flows, facts] = await Promise.all([
+    safe(
+      loadVariants(page.items.flatMap((o) => o.lines.slice(0, LIST_THUMBS).map((l) => l.externalRef))),
+      new Map<string, VariantInfo>(),
+    ),
+    safe(
+      loadPaymentFlows(page.items.filter((o) => o.paymentProvider?.toUpperCase() === 'PAYPAL').map((o) => o.saleRef)),
+      new Map<string, string>(),
+    ),
+    safe(loadCheckoutFacts(page.items), new Map<string, CheckoutFacts>()),
+  ]);
   const rows: OrdersListRow[] = page.items.map((o) => ({
     id: o.id,
     orderNumber: o.orderNumber,
@@ -96,14 +110,20 @@ export async function loadOrdersListData(
     customerName: o.customerName,
     storefrontHost: o.storefrontHost ?? null,
     paymentProvider: o.paymentProvider ?? null,
+    paymentFlow: flows.get(o.saleRef) ?? null,
     tags: o.tags ?? [],
     attributes: o.attributes ?? {},
     products: o.lines.slice(0, LIST_THUMBS).map((l) => ({
       title: l.title,
       quantity: l.quantity,
-      imageUrl: images.get(l.externalRef) ?? null,
+      variant: variants.get(l.externalRef)?.title || l.title,
+      imageUrl: variants.get(l.externalRef)?.imageUrl ?? null,
     })),
     moreProducts: Math.max(0, o.lines.length - LIST_THUMBS),
+    unpaid: !!o.unpaid,
+    visitorId: o.visitorId ?? null,
+    country: facts.get(o.id)?.country ?? null,
+    error: facts.get(o.id)?.error ?? null,
     createdAt: new Date(o.createdAt),
   }));
 
@@ -121,20 +141,35 @@ export async function loadOrdersListData(
   };
 }
 
-async function loadVariantImages(refs: string[]): Promise<Map<string, string>> {
+async function loadPaymentFlows(saleRefs: string[]): Promise<Map<string, string>> {
+  if (saleRefs.length === 0) return new Map();
+  const rows = await getBasePrisma().$queryRaw<Array<{ saleRef: string; flow: string | null }>>`
+    SELECT "saleRef", "checkoutSnapshot"->>'paymentFlow' AS flow
+    FROM payment_intents
+    WHERE "tenantId" = ${getCurrentTenantId()} AND "saleRef" = ANY(${saleRefs})`;
+  return new Map(rows.flatMap((r) => (r.flow ? [[r.saleRef, r.flow] as const] : [])));
+}
+
+interface VariantInfo {
+  title: string;
+  imageUrl: string | null;
+}
+
+async function loadVariants(refs: string[]): Promise<Map<string, VariantInfo>> {
   const unique = [...new Set(refs.filter(Boolean))];
-  const images = new Map<string, string>();
-  if (unique.length === 0) return images;
+  const found = new Map<string, VariantInfo>();
+  if (unique.length === 0) return found;
   const variants = await getBasePrisma().catalogVariantView.findMany({
     where: { tenantId: getCurrentTenantId(), externalVariantRef: { in: unique } },
-    select: { externalVariantRef: true, product: { select: { mediaRefs: true } } },
+    select: { externalVariantRef: true, title: true, imageUrl: true, product: { select: { mediaRefs: true } } },
   });
   for (const v of variants) {
     const media = v.product.mediaRefs;
     const first = Array.isArray(media) ? media.find((m): m is string => typeof m === 'string' && m.length > 0) : undefined;
-    if (first) images.set(v.externalVariantRef, first);
+    const title = v.title.trim();
+    found.set(v.externalVariantRef, { title: /^default( title)?$/i.test(title) ? '' : title, imageUrl: v.imageUrl ?? first ?? null });
   }
-  return images;
+  return found;
 }
 
 export async function loadOrderDomainHosts(): Promise<string[]> {
@@ -361,6 +396,7 @@ export async function loadOrderDetail(orderId: string): Promise<OrderDetailData 
 export interface OrderPaymentData {
   intentId: string;
   provider: string;
+  paymentFlow: string | null;
   cardBrand: string | null;
   last4: string | null;
   providerIntentId: string | null;
@@ -376,6 +412,11 @@ export interface OrderPaymentData {
   }>;
 }
 
+function paymentFlowOf(snapshot: unknown): string | null {
+  const flow = (snapshot as { paymentFlow?: unknown } | null)?.paymentFlow;
+  return typeof flow === 'string' ? flow : null;
+}
+
 export async function loadOrderPayment(saleRef: string): Promise<OrderPaymentData | null> {
   try {
     const intent = await getBasePrisma().paymentIntent.findUnique({
@@ -386,6 +427,7 @@ export async function loadOrderPayment(saleRef: string): Promise<OrderPaymentDat
     return {
       intentId: intent.id,
       provider: intent.provider,
+      paymentFlow: paymentFlowOf(intent.checkoutSnapshot),
       cardBrand: intent.cardBrand,
       last4: intent.last4,
       providerIntentId: intent.providerIntentId,

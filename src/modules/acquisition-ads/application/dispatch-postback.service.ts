@@ -57,6 +57,10 @@ export class DispatchPostbackService {
       hashedIdentity,
     });
 
+    if (platform === 'META' && ctx?.meta) {
+      payload.meta = { ...ctx.meta, match: decision === 'SEND_FULL' ? ctx.meta.match : undefined };
+    }
+
     const result = await conversionApi.sendConversion({
       accessToken,
       destination,
@@ -65,7 +69,7 @@ export class DispatchPostbackService {
     });
 
     if (result.acknowledged) {
-      postback.acknowledge(result.providerRef ?? 'ack');
+      postback.acknowledge(result.providerRef ?? 'ack', result.eventsReceived);
       await this.deps.postbackRepo.save(postback);
       await this.deps.events.publish({ type: 'ConversionReported', payload: { postbackId: postback.id } });
       return { status: postback.status };

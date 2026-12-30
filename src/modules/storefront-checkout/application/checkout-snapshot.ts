@@ -30,7 +30,15 @@ export function snapshotBuyerPhone(buyer: CheckoutSnapshotBuyer | null | undefin
   return buyer.phone || (buyer.channel === 'phone' ? buyer.normalized : undefined);
 }
 
+export interface StorefrontMetaRequest {
+  denied?: boolean;
+  sourceUrl?: string;
+  fbp?: string;
+  encryptedBrowser?: string;
+}
+
 export interface CheckoutSnapshot {
+  metaRequest?: StorefrontMetaRequest;
   lines: CheckoutSnapshotLine[];
   buyer: CheckoutSnapshotBuyer;
   sessionId: string;

@@ -1,4 +1,5 @@
 import type {
+  ListHead,
   OrderReadPort,
   OrderListFilters,
   OrderListItem,
@@ -8,7 +9,7 @@ import type {
   OrderLineView,
   OrderRefundView,
 } from "../../application/order-dashboard-read-model";
-import { orderStorefrontHost, normalizeDomainFilter } from "../../application/order-dashboard-read-model";
+import { addressCountry, createdAtRange, orderStorefrontHost, normalizeDomainFilter } from "../../application/order-dashboard-read-model";
 import type { OrderRow } from "./order-mapper";
 import { dbAll } from "@/lib/db";
 import { groupTagTerms, type Attributes, type TagTerm } from "@/lib/tags/filter";
@@ -34,8 +35,6 @@ interface RefundJson {
   transactionId: string;
   amountMinor: number;
 }
-
-const EXPORT_CAP = 10000;
 
 const WITH_TAGS = {
   tagAssignments: {
@@ -78,14 +77,23 @@ export class PrismaOrderReadAdapter implements OrderReadPort {
     };
   }
 
-  async forExport(filters: OrderListFilters): Promise<OrderListItem[]> {
+  async count(filters: OrderListFilters): Promise<number> {
+    return this.db.order.count({ where: buildOrderListWhere(filters) });
+  }
+
+  async heads(filters: OrderListFilters, take: number): Promise<ListHead[]> {
     const rows = await this.db.order.findMany({
       where: buildOrderListWhere(filters),
-      include: WITH_TAGS,
-      orderBy: { createdAt: "desc" },
-      take: EXPORT_CAP,
+      select: { id: true, createdAt: true },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take,
     });
-    return rows.map(toListItem);
+    return rows as unknown as ListHead[];
+  }
+
+  async byIds(ids: string[]): Promise<OrderListItem[]> {
+    if (ids.length === 0) return [];
+    return (await this.db.order.findMany({ where: { id: { in: ids } }, include: WITH_TAGS })).map(toListItem);
   }
 
   async detail(orderId: string): Promise<OrderDetailView | null> {
@@ -101,20 +109,10 @@ export function buildOrderListWhere(filters: OrderListFilters): Record<string, u
     where.OR = [
       { orderNumber: { contains: filters.search, mode: "insensitive" } },
       { customerEmail: { contains: filters.search, mode: "insensitive" } },
+      { attribution: { path: ["visitorId"], equals: filters.search } },
     ];
   }
-  const createdAt: Record<string, Date> = {};
-  if (filters.dateFrom) {
-    const d = new Date(filters.dateFrom);
-    if (!Number.isNaN(d.getTime())) createdAt.gte = d;
-  }
-  if (filters.dateTo) {
-    const d = new Date(filters.dateTo);
-    if (!Number.isNaN(d.getTime())) {
-      d.setHours(23, 59, 59, 999);
-      createdAt.lte = d;
-    }
-  }
+  const createdAt = createdAtRange(filters);
   if (Object.keys(createdAt).length > 0) where.createdAt = createdAt;
   const domain = normalizeDomainFilter(filters.domain);
   if (domain) where.attribution = { path: ["storefrontHost"], equals: domain };
@@ -168,6 +166,8 @@ function toListItem(row: OrderRow & { createdAt?: Date | string }): OrderListIte
     paymentProvider: row.paymentProvider ?? null,
     ...rowTags(row),
     lines: rowLines(row),
+    visitorId: (row.attribution as { visitorId?: string | null } | null)?.visitorId || null,
+    countryCode: addressCountry(row.address),
     createdAt: toIso(row.createdAt),
   };
 }

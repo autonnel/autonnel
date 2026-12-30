@@ -23,6 +23,7 @@ export type { PaymentProviderRegistration, PaymentFormFieldSpec } from '@/lib/ad
 // Keyed by the provider slug, which must equal `registration.dbProvider` (e.g. 'ACME').
 export interface PluginPaymentProvider {
   registration: PaymentProviderRegistration;
+  writableAccountFields?: readonly string[];
   create(config: Record<string, string>, runtime: PluginRuntime): PaymentProviderPort;
 }
 export type PaymentProviderFactory = PluginPaymentProvider;
@@ -244,7 +245,8 @@ export interface PluginExternalConversionInput {
 export interface PluginExternalConversionResult {
   created: boolean;
   enqueuedPostbacks: number;
-  adsSkipReason: 'no-funnel' | 'unbound-funnel' | 'no-mapping' | 'disabled' | null;
+  adsSkipReason:
+    | 'no-funnel' | 'unbound-funnel' | 'no-mapping' | 'no-ad' | 'no-ad-pixel' | 'pixel-not-connected' | 'disabled' | null;
 }
 
 export interface PluginRuntime {
@@ -261,6 +263,7 @@ export interface PluginRuntime {
   cache: PluginCache;
   // Active accounts of a payment provider registered by this plugin: account-level settings plus decrypted credentials, without per-domain binding fields.
   paymentAccounts(slug: string): Promise<Array<{ id: string; config: Record<string, string> }>>;
+  replacePaymentAccountField(slug: string, accountId: string, field: string, expected: string, value: string): Promise<'updated' | 'unchanged' | 'not_found' | 'conflict'>;
   // Read-only, tenant-scoped views of core data.
   read: PluginReadPort;
   // Text models configured in Settings -> LLM.

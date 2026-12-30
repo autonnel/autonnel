@@ -1,5 +1,69 @@
 # Changelog
 
+## 1.49.2
+
+- **Variant images in the order list.** Every variant of a product showed the same product image. The list now shows the variant's own image and falls back to the product image when it has none. Needs a schema update (`catalog_variant_views.imageUrl`); images appear after the next catalog sync.
+
+## 1.49.1
+
+- **Large order exports no longer run out of memory.** Exporting thousands of orders to CSV, most of all with unpaid checkouts included, could fail on Cloudflare Workers. The export now loads orders in small batches. Columns, order, filters and the 10,000 row limit are the same.
+
+## 1.49.0
+
+- Payment plugins can update individual non-secret account fields that they explicitly declare writable. Updates check for concurrent edits and record a redacted audit entry.
+
+## 1.48.2
+
+- **Page Currency in the page editor.** The setting had no label and looked different from the options above it. It now has its title and the same style as the rest.
+
+## 1.48.1
+
+- **Repeated partial refunds.** Refunding the same amount or percentage twice on one charge showed a success message the second time, but no money was sent. Each refund now goes through until the charge is fully refunded. Retrying a refund that the payment provider rejected also sends it again instead of showing success.
+
+## 1.48.0
+
+- **More detail in the order list.** Each row now shows the user ID (the visitor ID used in analytics, click to copy), the product variant, the country and the last payment error of that checkout. Unpaid checkouts use the country of the visitor's connection, because PayPal Express has no real address until the buyer pays. The search box also finds a user ID, and the CSV export has the same details. An attempt that failed before a payment was started still has no row.
+
+## 1.47.0
+
+- **Unpaid checkouts in the order list.** The status filter on the Orders page is now one select: All, Paid, Shipped, Delivered and Refunded. It opens on Paid, which covers paid, shipped and delivered orders. All also lists buyers who started a payment that never became an order, with products, amount, payment method and domain. The CSV export follows it. The 24-hour numbers, the API and reports still count orders only.
+- **"To" date in the order filter.** On servers not running in UTC, the end date could cut off part of the chosen day. It now always covers the whole UTC day.
+
+## 1.46.0
+
+- **More complete Meta conversion events.** Storefront payment and purchase events can include the checkout page, product variants, quantities and prices. Purchases also carry the sale reference. With advanced matching enabled, Meta can match events using browser information and hashed customer details. A refusal takes priority. The postback now checks and records Meta's received event count.
+
+## 1.45.3
+
+- **Sales go first when ad events wait to be sent.** An ad event that could not be sent right away waits for the next scheduled run, and after a busy hour many page views can be waiting too. Purchases and affiliate sales are now sent first, then payment starts, then page and checkout views. Order pushes and emails waiting in the job queue also go ahead of page views.
+
+## 1.45.2
+
+- **Purchases reach ad platforms on time.** Internal records of page view postbacks shared one queue with payments. On a busy store that queue could run hours or days behind, and purchase events, payment start events and order notifications waited in it. Those records no longer take a place in the queue, and an existing backlog clears on the first scheduled run after the upgrade.
+
+## 1.45.1
+
+- **Orders show how a PayPal order was paid.** The order list and the order page now say PayPal Express, PayPal or PayPal Card instead of PayPal for all three. Orders placed before 1.14.0 have no record of the button and still say PayPal.
+- **Card details on PayPal card orders.** New orders paid through the PayPal card form show the card brand and last four digits on the order page.
+
+## 1.45.0
+
+- **Scheduled work for several tenants.** `runScheduled` takes `{ tenantIds }`, for hosts that serve several tenants from one database. Ad spend, postback retries, recall, payments, fulfillment and the other tenant-scoped sweeps then run for each tenant that has something to do. Such a host runs plugin crons itself. Single-store installs are unchanged.
+- **Uploads stay inside their storage prefix.** A crafted file name with encoded `..` segments could write outside the configured key prefix. Such names are now refused.
+
+## 1.44.4
+
+- **Store orders go to the clicked ad's pixel.** On a funnel without a bound ad account, an order from a Meta ad now goes only to the pixel that ad's ad set optimizes for. When that pixel is unknown or not connected, or the order did not come from a Meta ad, it still goes to every account with a Purchase mapping, so no order is lost. Bound funnels are unchanged.
+
+## 1.44.3
+
+- **Page view events go only where they can be matched.** Page view, checkout view and payment start events from a visitor without a Meta click are no longer sent to Meta, which rejected them. On a funnel without a bound ad account, these events now go only to the platform the visitor clicked from, and for Meta only to the pixel of the clicked ad. If you have several Meta pixels and that pixel is unknown, bind the funnel to keep sending them. Purchases are unchanged.
+
+## 1.44.2
+
+- **Affiliate sales find their pixel.** Affiliate conversions on a funnel without a bound ad account now go to the Meta pixel that the clicked ad's ad set optimizes for, as long as that pixel is connected. Before, they were not sent. Bound funnels and store orders are unchanged.
+- **Upgrade:** run `prisma db push` first (one nullable column, `ad_creatives.conversionPixelId`). It fills on the next ad spend sync.
+
 ## 1.44.1
 
 - **The REST switch covers plugin routes.** With the REST API off in Settings → API Keys, routes that plugins add under `/api/v1.1` now answer `403 rest_disabled` like the built-in ones. Integrations that call them stop too.

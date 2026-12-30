@@ -1,3 +1,4 @@
+import type { MetaEventData } from '../value-objects/meta-event-data';
 import type { ConversionEvent } from '../value-objects/conversion-event';
 import type { RetryPolicy } from '../value-objects/retry-policy';
 import type { ClickIdentifier } from '../value-objects/click-identifier';
@@ -11,6 +12,7 @@ export type DeliveryStatus =
 export interface AttemptLog {
   attempt: number;
   at: number;
+  eventsReceived?: number;
   error?: string;
   retryable?: boolean;
 }
@@ -24,6 +26,7 @@ export interface DispatchContext {
    * reconstitute; absence is treated as SEND_NON_PII (the safe direction).
    */
   consentDecision?: ConsentDecision;
+  meta?: MetaEventData;
 }
 
 interface CreateProps {
@@ -79,11 +82,11 @@ export class Postback {
     this._status = 'DISPATCHING';
   }
 
-  acknowledge(providerRef: string): void {
+  acknowledge(providerRef: string, eventsReceived?: number): void {
     if (this._status !== 'DISPATCHING') throw new PostbackTransitionError(this._status, 'ACKNOWLEDGED');
     this._attemptCount += 1;
     this._providerRef = providerRef;
-    this._attempts.push({ attempt: this._attemptCount, at: Date.now() });
+    this._attempts.push({ attempt: this._attemptCount, at: Date.now(), ...(eventsReceived !== undefined && { eventsReceived }) });
     this._status = 'ACKNOWLEDGED';
   }
 

@@ -102,6 +102,24 @@ describe('PayPalProviderAdapter', () => {
     expect(out.currencyCode).toBe('USD');
   });
 
+  it('capture and getIntent keep the card brand and last digits of a card payment', async () => {
+    const order = {
+      status: 'COMPLETED',
+      payment_source: { card: { brand: 'VISA', last_digits: '7704', type: 'CREDIT' } },
+      purchase_units: [{ payments: { captures: [{ id: 'cap_1', amount: { value: '19.99', currency_code: 'USD' }, create_time: '2026-06-04T00:00:00Z' }] } }],
+    };
+    const adapter = new PayPalProviderAdapter(cfg(routedFetch({ '/v2/checkout/orders': order }) as unknown as typeof fetch));
+    expect(await adapter.capture('order_1', 'k1')).toMatchObject({ cardBrand: 'VISA', last4: '7704' });
+    expect((await adapter.getIntent('order_1')).capture).toMatchObject({ cardBrand: 'VISA', last4: '7704' });
+  });
+
+  it('capture leaves the card empty for a PayPal wallet payment', async () => {
+    const fetchFn = routedFetch({ '/capture': { payment_source: { paypal: { email_address: 'a@b.co' } }, purchase_units: [{ payments: { captures: [{ id: 'cap_1', amount: { value: '1.00', currency_code: 'USD' } }] } }] } });
+    const out = await new PayPalProviderAdapter(cfg(fetchFn as unknown as typeof fetch)).capture('order_1', 'k1');
+    expect(out.cardBrand).toBeUndefined();
+    expect(out.last4).toBeUndefined();
+  });
+
   function captureFetch(captureStatus: number, captureBody: unknown, orderBody?: unknown) {
     return vi.fn(async (url: string, init?: RequestInit) => {
       const u = String(url);

@@ -16,6 +16,8 @@ import type { OrderFulfillmentDeps } from "./make-order-fulfillment";
 import type { OrderQueryPort, OrderView } from "../modules/order-fulfillment/application/ports";
 import { OrderDashboardQueryService } from "../modules/order-fulfillment/application/order-dashboard-query.service";
 import { PrismaOrderReadAdapter } from "../modules/order-fulfillment/infra/prisma/order-read.adapter";
+import { PrismaUnpaidCheckoutReadAdapter } from "../modules/order-fulfillment/infra/prisma/unpaid-checkout-read.adapter";
+import { getCurrentTenantId } from "../lib/tenant/context";
 import { PrismaOrderVisitReadAdapter } from "../modules/order-fulfillment/infra/prisma/order-visit-read.adapter";
 import { PrismaOrderEmailReadAdapter } from "../modules/order-fulfillment/infra/prisma/order-email-read.adapter";
 import { PrismaCustomerOrderTrackingReadAdapter } from "../modules/order-fulfillment/infra/prisma/customer-order-tracking-read.adapter";
@@ -128,6 +130,7 @@ export function makeOrderDashboardQuery(_locals?: Locals): OrderDashboardQuerySe
     new PrismaOrderVisitReadAdapter(db),
     new PrismaOrderEmailReadAdapter(db),
     makeOrderTags(),
+    new PrismaUnpaidCheckoutReadAdapter(getBasePrisma(), getCurrentTenantId),
   );
 }
 

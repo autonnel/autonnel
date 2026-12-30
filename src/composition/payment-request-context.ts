@@ -1,3 +1,4 @@
+import { metaCheckoutRequest } from './meta-storefront';
 import { getClientIp } from '@/lib/api/client-ip';
 import type { PaypalFlow } from '@/lib/analytics/payment-methods';
 import { resolveBrand } from '@/lib/branding/store-identity';
@@ -9,6 +10,7 @@ export interface CheckoutRequestInfo {
   origin: string;
   host: string;
   clientIp?: string;
+  metaRequest?: CheckoutSnapshot['metaRequest'];
   userAgent?: string;
   returnTo?: string;
   cancelTo?: string;
@@ -35,8 +37,9 @@ export function returnTargetsOf(request?: CheckoutRequestInfo): ReturnTargets | 
 export function snapshotWithReturnTargets(snapshot: CheckoutSnapshot | undefined, request?: CheckoutRequestInfo): CheckoutSnapshot | undefined {
   const returnTargets = returnTargetsOf(request);
   const paymentFlow = request?.paymentFlow;
-  if (!returnTargets && !paymentFlow) return snapshot;
-  return { ...snapshot, ...(returnTargets && { returnTargets }), ...(paymentFlow && { paymentFlow }) } as CheckoutSnapshot;
+  const metaRequest = request?.metaRequest;
+  if (!returnTargets && !paymentFlow && !metaRequest) return snapshot;
+  return { ...snapshot, ...(metaRequest && { metaRequest }), ...(returnTargets && { returnTargets }), ...(paymentFlow && { paymentFlow }) } as CheckoutSnapshot;
 }
 
 // Same-site path only: rejects absolute, protocol-relative, backslash and control-character targets
@@ -69,10 +72,12 @@ function publicOrigin(request: Request): string {
 }
 
 export function checkoutRequestInfo(request: Request, clientAddress: string | undefined, body: Record<string, unknown>): CheckoutRequestInfo {
+  const host = requestHost(request);
+  const clientIp = resolveClientIp(request, clientAddress);
   return {
     origin: publicOrigin(request),
-    host: requestHost(request),
-    clientIp: resolveClientIp(request, clientAddress),
+    host, clientIp,
+    metaRequest: metaCheckoutRequest(request, host, clientIp),
     userAgent: request.headers.get('user-agent') ?? undefined,
     returnTo: optionalLocalPath(body.returnTo),
     cancelTo: optionalLocalPath(body.cancelTo),

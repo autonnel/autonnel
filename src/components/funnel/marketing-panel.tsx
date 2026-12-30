@@ -169,8 +169,8 @@ export default function FunnelMarketing(props: FunnelMarketingProps) {
           <div className="text-[14px] font-semibold text-ds-ink">Ad platform bindings</div>
           <div className="text-[12.5px] text-ds-muted mt-0.5">
             Bind ad accounts to this funnel. When an order completes, its conversions go only to the
-            pixels and datasets of the bound accounts; a funnel with no binding reports to every mapped
-            destination. Bind each brand's funnels to that brand's accounts.
+            pixels and datasets of the bound accounts. With no binding, they go to the pixel of the clicked
+            Meta ad, or to every mapped destination when that pixel is unknown. Bind each brand's funnels to that brand's accounts.
           </div>
         </div>
         {canAdd && (

@@ -7,6 +7,7 @@ import type {
   OrderDetailView,
   OrderListItem,
   OrderListPage,
+  OrderListSource,
 } from "./order-dashboard-read-model";
 
 function detail(over: Partial<OrderDetailView> = {}): OrderDetailView {
@@ -66,7 +67,9 @@ function fakeOrders(d: OrderDetailView | null): OrderReadPort {
   return {
     list: async () => page,
     detail: async () => d,
-    forExport: async () => [item],
+    count: async () => 1,
+    heads: async () => [{ id: item.id, createdAt: new Date(item.createdAt) }],
+    byIds: async () => [item],
   };
 }
 
@@ -103,7 +106,9 @@ describe("OrderDashboardQueryService", () => {
         return { items: [], total: 0, page: input.page, limit: input.limit, totalPages: 0 };
       },
       detail: async () => null,
-      forExport: async () => [],
+      count: async () => 0,
+      heads: async () => [],
+      byIds: async () => [],
     };
     await new OrderDashboardQueryService(orders, visitsPort, emailsPort).list({}, 1, 9999);
     await new OrderDashboardQueryService(orders, visitsPort, emailsPort).list({}, 1, 0);
@@ -146,7 +151,7 @@ describe("OrderDashboardQueryService tag filter", () => {
         calls.push(input.filters);
         return { items: [], total: 0, page: 1, limit: 30, totalPages: 1 };
       },
-      forExport: async (filters: unknown) => {
+      heads: async (filters: unknown) => {
         calls.push(filters);
         return [];
       },
@@ -160,10 +165,62 @@ describe("OrderDashboardQueryService tag filter", () => {
     const { port, calls } = capturing();
     const svc = new OrderDashboardQueryService(port, {} as never, {} as never, tags);
     await svc.list({ tags: ["vip"], status: ["PAID"] }, 1, 30);
-    await svc.forExport({ tags: ["vip"] });
+    for await (const _ of svc.forExport({ tags: ["vip"] }));
     expect(calls).toEqual([
       { tags: ["vip"], status: ["PAID"], tagTerms: [{ key: "name", value: "vip" }] },
       { tags: ["vip"], tagTerms: [{ key: "name", value: "vip" }] },
     ]);
+  });
+});
+
+describe("OrderDashboardQueryService export", () => {
+  // Hydrates in reverse, as the database gives no order for an id list.
+  function source(prefix: string, minutes: number[]) {
+    const rows = minutes.map((m, i) => ({ id: `${prefix}${i}`, createdAt: new Date(Date.UTC(2026, 0, 1) + m * 60_000) })).reverse();
+    const batches: number[] = [];
+    const port: OrderListSource = {
+      count: async () => rows.length,
+      heads: async (_filters, take) => rows.slice(0, take),
+      byIds: async (ids) => {
+        batches.push(ids.length);
+        return rows.filter((r) => ids.includes(r.id)).reverse().map((r) => ({ id: r.id, createdAt: r.createdAt.toISOString() }) as OrderListItem);
+      },
+    };
+    return { port, batches };
+  }
+  const evens = (n: number) => Array.from({ length: n }, (_, i) => i * 2);
+  const odds = (n: number) => evens(n).map((m) => m + 1);
+  async function run(orders: OrderListSource, unpaid: OrderListSource, filters = { unpaid: true }) {
+    const svc = new OrderDashboardQueryService(orders as OrderReadPort, visitsPort, emailsPort, undefined, unpaid);
+    const batches: string[][] = [];
+    for await (const items of svc.forExport(filters)) batches.push(items.map((o) => o.id));
+    return batches;
+  }
+
+  it("merges orders and unpaid checkouts newest first across batches", async () => {
+    const orders = source("o", evens(600));
+    const unpaid = source("u", odds(600));
+    const batches = await run(orders.port, unpaid.port);
+    expect(batches.map((b) => b.length)).toEqual([500, 500, 200]);
+    expect(batches.flat()).toEqual(Array.from({ length: 600 }, (_, i) => [`u${599 - i}`, `o${599 - i}`]).flat());
+    expect(Math.max(...orders.batches, ...unpaid.batches)).toBeLessThanOrEqual(500);
+  });
+
+  it("puts the order first when both have the same time", async () => {
+    expect(await run(source("o", [5]).port, source("u", [5, 6]).port)).toEqual([["u1", "o0", "u0"]]);
+  });
+
+  it("leaves unpaid checkouts out unless asked", async () => {
+    expect(await run(source("o", [1, 2]).port, source("u", [3]).port, { unpaid: false })).toEqual([["o1", "o0"]]);
+  });
+
+  it("stops at 10,000 rows over both sources", async () => {
+    const batches = await run(source("o", evens(6000)).port, source("u", odds(6000)).port);
+    expect(batches.flat()).toHaveLength(10_000);
+    expect(batches.flat().at(-1)).toBe("o1000");
+  });
+
+  it("yields nothing when nothing matches", async () => {
+    expect(await run(source("o", []).port, source("u", []).port)).toEqual([]);
   });
 });

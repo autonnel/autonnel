@@ -139,6 +139,7 @@ function toVariantRow(v: CatalogVariantView, tenantId: string) {
     inventoryAvailable: v.inventory.available,
     inventoryPolicy: v.inventory.policy,
     inventoryAsOf: v.inventory.asOf,
+    imageUrl: v.imageUrl ?? null,
   };
 }
 
@@ -186,6 +187,7 @@ function toDomainProduct(row: any): CatalogProductView {
           })),
         ),
         inventory: InventorySnapshot.of(v.inventoryAvailable, v.inventoryPolicy as InventoryPolicy, v.inventoryAsOf ?? now),
+        imageUrl: v.imageUrl ?? undefined,
       }),
     ),
   });

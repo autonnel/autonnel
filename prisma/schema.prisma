@@ -421,6 +421,7 @@ model CatalogVariantView {
   inventoryAvailable Int?
   inventoryPolicy    String
   inventoryAsOf      DateTime
+  imageUrl           String?
   createdAt          DateTime           @default(now())
   updatedAt          DateTime           @updatedAt
 
@@ -936,6 +937,8 @@ model AdCreative {
   thumbnailKey           String?
   thumbnailForCreativeId String?
   creativeSyncedAt       DateTime?
+  // Pixel the ad's ad set optimizes for (Meta promoted_object).
+  conversionPixelId      String?
   createdAt          DateTime @default(now())
   updatedAt          DateTime @updatedAt
 

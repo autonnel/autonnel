@@ -19,6 +19,11 @@ export class OutboxEventPublisher implements EventPublisherPort {
 }
 
 export const MAX_OUTBOX_ATTEMPTS = 10;
+
+// Written once or twice per ad postback, so they outnumber everything else, and nothing consumes them.
+// Queued with the rest they held payments back for days. Remove a type here before giving it a consumer.
+export const RECORD_ONLY_EVENTS = ["ConversionReported", "ConversionSuppressed", "PostbackDeadLettered"];
+
 const RETRY_BASE_MS = 30_000;
 const RETRY_CAP_MS = 60 * 60_000;
 
@@ -68,6 +73,7 @@ export class OutboxDrainService {
       where: {
         publishedAt: null,
         deadLetteredAt: null,
+        type: { notIn: RECORD_ONLY_EVENTS },
         OR: [{ nextRetryAt: null }, { nextRetryAt: { lte: now } }],
         AND: [{ OR: [{ claimedAt: null }, { claimedAt: { lt: leaseCutoff } }] }],
       },
@@ -102,6 +108,12 @@ export class OutboxDrainService {
         await this.recordFailure(r, error, now);
       }
       if (stopWhen && (await stopWhen())) break;
+    }
+    if (!stopWhen) {
+      await this.db.jobOutbox.updateMany({
+        where: { publishedAt: null, type: { in: RECORD_ONLY_EVENTS } },
+        data: { publishedAt: now },
+      });
     }
     return delivered;
   }

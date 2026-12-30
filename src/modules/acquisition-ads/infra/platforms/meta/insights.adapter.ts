@@ -25,9 +25,15 @@ const LINK_ONLY_ADS_LIMIT = 500;
 // Thumbnail size goes on the creative field itself: top-level thumbnail_width/height are ignored
 // for the nested edge and Meta returns 64x64.
 const EXPANDED_ADS_FIELDS =
-  'id,creative.thumbnail_width(320).thumbnail_height(320){id,object_story_spec,effective_object_story_id,object_type,thumbnail_url,image_url,title,body,video_id,asset_feed_spec}';
+  'id,creative.thumbnail_width(320).thumbnail_height(320){id,object_story_spec,effective_object_story_id,object_type,thumbnail_url,image_url,title,body,video_id,asset_feed_spec},adset{promoted_object}';
 // Creative fields make responses large; 500 per page triggers Meta's "reduce the amount of data" errors.
 const EXPANDED_ADS_LIMIT = 200;
+
+interface AdDetail {
+  link: string | null;
+  creative?: CreativeContent;
+  conversionPixelId?: string | null;
+}
 
 class AdsRequestError extends Error {
   constructor(readonly status: number) {
@@ -114,6 +120,7 @@ export class MetaInsightsAdapter implements AdInsightsPort {
         const detail = byAdId.get(r.externalAdId);
         const row: AdInsightRow = { ...r, destinationUrl: detail?.link ?? null };
         if (detail?.creative) row.creative = detail.creative;
+        if (detail?.conversionPixelId) row.conversionPixelId = detail.conversionPixelId;
         return row;
       }),
       truncated: insightsTruncated || adsTruncated,
@@ -251,8 +258,8 @@ export class MetaInsightsAdapter implements AdInsightsPort {
   private async fetchAdDetails(
     input: AdInsightsFetchInput,
     adIds: string[],
-  ): Promise<{ byAdId: Map<string, { link: string | null; creative?: CreativeContent }>; truncated: boolean }> {
-    const byAdId = new Map<string, { link: string | null; creative?: CreativeContent }>();
+  ): Promise<{ byAdId: Map<string, AdDetail>; truncated: boolean }> {
+    const byAdId = new Map<string, AdDetail>();
     if (adIds.length === 0) return { byAdId, truncated: false };
 
     try {
@@ -275,7 +282,7 @@ export class MetaInsightsAdapter implements AdInsightsPort {
     fields: string,
     limit: number,
     withCreative: boolean,
-    out: Map<string, { link: string | null; creative?: CreativeContent }>,
+    out: Map<string, AdDetail>,
   ): Promise<boolean> {
     const q = new URLSearchParams({ fields, limit: String(limit), access_token: input.accessToken });
     let url: string | null = `${GRAPH}/${input.externalAccountId}/ads?${q.toString()}`;
@@ -287,8 +294,11 @@ export class MetaInsightsAdapter implements AdInsightsPort {
       const json = (await res.json()) as { data?: any[]; paging?: { next?: string } };
       for (const d of json.data ?? []) {
         const creative = d.creative ?? {};
-        const entry: { link: string | null; creative?: CreativeContent } = { link: metaCreativeLink(creative) };
-        if (withCreative) entry.creative = parseMetaCreative(creative);
+        const entry: AdDetail = { link: metaCreativeLink(creative) };
+        if (withCreative) {
+          entry.creative = parseMetaCreative(creative);
+          entry.conversionPixelId = d.adset?.promoted_object?.pixel_id ? String(d.adset.promoted_object.pixel_id) : null;
+        }
         out.set(String(d.id), entry);
       }
       pages += 1;

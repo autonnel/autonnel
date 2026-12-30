@@ -5,6 +5,8 @@
 // therefore RETURNS each row's tenantId so the caller can execute the job inside that tenant —
 // loading it under the wrong tenant silently resolves to null after the attempt was consumed.
 // insert/load go through the tenant-scoped client.
+// Page and checkout view postbacks scale with traffic, so they are claimed last: a busy hour must not
+// hold back sales postbacks, order pushes and emails.
 import { Job, type JobSnapshot } from "../../domain/job";
 import type { JobRow, JobRepositoryPort } from "../../application/ports";
 import type { JobStorePort } from "../../application/run-job.service";
@@ -64,7 +66,7 @@ export class PrismaJobRepository implements JobRepositoryPort, JobStorePort {
             status = 'PENDING'
             OR (status = 'RUNNING' AND "leaseExpiry" IS NOT NULL AND "leaseExpiry" < $1)
           )
-        ORDER BY "runAfter" ASC
+        ORDER BY COALESCE(kind = 'ads.postback.dispatch' AND "idempotencyKey" ~ '^(PageView|CheckoutView):', false), "runAfter" ASC
         LIMIT $2
         FOR UPDATE SKIP LOCKED
       )

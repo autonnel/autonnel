@@ -276,6 +276,7 @@ describe('MetaInsightsAdapter creative content', () => {
           thumbnail_url: 'thumb',
           title: 'Headline',
         },
+        adset: { promoted_object: { pixel_id: '360011', custom_event_type: 'PURCHASE' }, id: 's-1' },
       },
     ],
     paging: {},
@@ -306,6 +307,8 @@ describe('MetaInsightsAdapter creative content', () => {
     expect(q.get('thumbnail_width')).toBeNull();
     expect(rows[0].creative?.creativeExternalId).toBe('cr-1');
     expect(rows[0].creative?.headline).toBe('Headline');
+    expect(q.get('fields')).toContain('adset{promoted_object}');
+    expect(rows[0].conversionPixelId).toBe('360011');
     expect(rows[0].destinationUrl).toBe('https://shop.x.com/lp-glow');
   });
 
@@ -316,6 +319,7 @@ describe('MetaInsightsAdapter creative content', () => {
     expect(q.get('limit')).toBe('500');
     expect(q.get('fields')).toBe('id,creative{object_story_spec,effective_object_story_id}');
     expect(rows[0].creative).toBeUndefined();
+    expect(rows[0].conversionPixelId).toBeUndefined();
     expect(rows[0].destinationUrl).toBe('https://shop.x.com/lp-glow?utm_source=fb');
     expect(logger.warn).toHaveBeenCalledWith('Meta creative fields rejected, retrying without them', { status: 400 });
   });

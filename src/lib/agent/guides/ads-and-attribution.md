@@ -12,9 +12,10 @@ Admin: Marketing (`/marketing`, `marketing` permission) lists accounts, postback
 
 ## Conversion postbacks
 
-- The funnel's Marketing tab binds ad accounts: at most one per platform per funnel. A funnel with bindings reports only to them; a funnel with none reports to every account that maps the event. In a multi-brand store, unbound funnels leak sales into other brands' pixels.
+- The funnel's Marketing tab binds ad accounts: at most one per platform per funnel. A funnel with bindings reports only to them; a funnel with none reports a store sale to the Meta pixel of the clicked ad, and to every account that maps Purchase when that pixel is unknown or not connected, so in a multi-brand store unbound funnels can still leak sales into other brands' pixels. Page view, checkout view and payment start events of an unbound funnel go only to the platform the visitor clicked from, and for Meta only to the pixel of the clicked ad; visitors without a Meta click send nothing to Meta. Affiliate conversions are the exception: on an unbound funnel they go only to the Meta pixel that the clicked ad's ad set optimizes for, if that pixel is connected.
 - Events: Purchase (on capture, on by default), and opt-in PageView, CheckoutView, InitiatePayment. Each account's Conversion Event Mappings card decides what is sent and under which name; once saved, only saved rows are sent.
 - Postbacks run server-side from queued jobs. HTTP 5xx and 429 are retried with backoff up to six attempts; other errors, or the sixth failure, end as dead. Statuses: PENDING, DISPATCHING, ACKNOWLEDGED, FAILED, DEAD, SUPPRESSED (not sent by consent or rules).
+- Meta checks the received event count before acknowledging a postback. Receipt does not establish ad attribution. Storefront payments and purchases can include item details and purchases use the sale reference as order ID. Advanced matching adds browser data and hashed customer details when permitted. A refusal suppresses the Meta event. Never share raw buyer data or cookie values when troubleshooting.
 - Check delivery with `get_postback_health` (per platform, failure rate, top errors). The order list also shows each order's postback state.
 
 ## Ad spend and funnel attribution

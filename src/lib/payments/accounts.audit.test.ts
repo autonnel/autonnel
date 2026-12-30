@@ -18,7 +18,16 @@ vi.mock('@/modules/platform/infra/prisma-tenant-extension', () => ({
         h.accounts.set(row.id, row);
         return row;
       },
-      findFirst: async ({ where }: any) => h.accounts.get(where.id) ?? null,
+      findFirst: async ({ where }: any) => {
+        const row = h.accounts.get(where.id);
+        return row && Object.keys(where).every((k) => row[k] === where[k]) ? row : null;
+      },
+      updateMany: async ({ where, data }: any) => {
+        const row = h.accounts.get(where.id);
+        if (!row || Object.keys(where).some((k) => row[k] !== where[k])) return { count: 0 };
+        Object.assign(row, data);
+        return { count: 1 };
+      },
       update: async ({ where, data }: any) => {
         const row = { ...h.accounts.get(where.id), ...data };
         h.accounts.set(where.id, row);
@@ -51,7 +60,7 @@ vi.mock('@/modules/platform/infra/prisma-tenant-extension', () => ({
   }),
 }));
 
-import { createPaymentAccount, updatePaymentAccount, deletePaymentAccount, setDomainBinding } from './accounts';
+import { createPaymentAccount, getPaymentAccountCredentials, replacePaymentAccountField, updatePaymentAccount, deletePaymentAccount, setDomainBinding } from './accounts';
 
 beforeEach(() => {
   h.entries.length = 0;
@@ -78,6 +87,22 @@ describe('payment_account entries', () => {
       { field: 'credentials.secretKey', before: '[redacted]', after: '[redacted]' },
     ]);
     expect(JSON.stringify(h.entries)).not.toMatch(/sk_live|pk_1/);
+  });
+
+  it('compares one field, preserves secrets and only audits successful changes', async () => {
+    await createPaymentAccount({ provider: 'ACME', name: 'Main', credentials: { token: 'kept' } });
+    h.entries.length = 0;
+    const set = (expected: string, value: string) => replacePaymentAccountField('ACME', 'acc1', 'rules', expected, value);
+    expect(await replacePaymentAccountField('OTHER', 'acc1', 'rules', '', 'x')).toBe('not_found');
+    expect(await set('', 'first')).toBe('updated');
+    expect(await set('', 'first')).toBe('unchanged');
+    expect(await set('', 'second')).toBe('conflict');
+    expect(await getPaymentAccountCredentials('acc1')).toEqual({ token: 'kept', rules: 'first' });
+    h.accounts.get('acc1').isActive = false;
+    expect(await set('first', 'second')).toBe('not_found');
+    expect(h.entries).toHaveLength(1);
+    expect(h.entries[0].changes).toEqual([{ field: 'credentials.rules', before: '[redacted]', after: '[redacted]' }]);
+    expect(JSON.stringify(h.entries)).not.toMatch(/kept|first|second/);
   });
 
   it('nothing for a failed update', async () => {

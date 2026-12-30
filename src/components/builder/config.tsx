@@ -3,7 +3,7 @@ import type { Config } from '@puckeditor/core';
 import { builderExtensions } from 'virtual:autonnel/builder-ext';
 import { mergePuckComponents, mergeCategories } from './merge-extensions';
 import { LanguageProvider, CurrencyProvider } from './LanguageContext';
-import { createPageCurrencyField } from './fields/PageCurrencyField';
+import { currencyOptions } from './fields/page-currency-options';
 import { LANGUAGE_OPTIONS } from './translations';
 import {
   HeroPanel, HeroPanelConfig,
@@ -434,7 +434,8 @@ const rawPuckConfig = {
         label: 'Page Language',
         options: LANGUAGE_OPTIONS.map((o) => ({ label: o.label, value: o.value })),
       },
-      currency: createPageCurrencyField(),
+      // The editor replaces this with a field that lists the store's currencies (withPageCurrencyField).
+      currency: { type: 'select', label: 'Page Currency', options: currencyOptions(null) },
     },
     defaultProps: {
       maxWidth: 'none',

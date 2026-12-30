@@ -9,13 +9,14 @@ import { Money } from "../../../shared-kernel/money";
 
 vi.mock("../../../../lib/tenant/context", () => ({ getCurrentTenantId: () => "t1" }));
 
-function variant(ref: string, sku: string): CatalogVariantView {
+function variant(ref: string, sku: string, imageUrl?: string): CatalogVariantView {
   return CatalogVariantView.create({
     externalVariantRef: ExternalRef.of(ref),
     title: ref,
     sku,
     presentmentPrices: PresentmentPriceMap.from([{ market: Market.of("US", "USD"), price: Money.of(1999, "USD") }]),
     inventory: InventorySnapshot.of(5, "deny", new Date()),
+    imageUrl,
   });
 }
 
@@ -65,5 +66,37 @@ describe("PrismaCatalogProjectionStore.upsertProducts", () => {
     await store.upsertProducts([product([variant("v2", "B")])]);
 
     expect([...db.variants.keys()]).toEqual(["v1", "v2"]);
+  });
+
+  it("stores the variant image and clears it once the backend drops it", async () => {
+    const db = fakeDb();
+    const store = new PrismaCatalogProjectionStore(db);
+
+    await store.upsertProducts([product([variant("v1", "A", "https://img/v1.jpg")])]);
+    expect(db.variants.get("v1")).toMatchObject({ imageUrl: "https://img/v1.jpg" });
+
+    await store.upsertProducts([product([variant("v1", "A")])]);
+    expect(db.variants.get("v1")).toMatchObject({ imageUrl: null });
+  });
+});
+
+describe("PrismaCatalogProjectionStore.findByProductRef", () => {
+  it("restores the variant image", async () => {
+    const row = {
+      backendKind: "shopify",
+      externalProductRef: "p1",
+      title: "P",
+      status: "active",
+      mediaRefs: ["https://img/1.jpg"],
+      deletedAtSource: null,
+      variants: [
+        { externalVariantRef: "v1", title: "V1", sku: null, imageUrl: "https://img/v1.jpg", presentmentPrices: [], inventoryAvailable: 1, inventoryPolicy: "deny", inventoryAsOf: new Date() },
+      ],
+    };
+    const store = new PrismaCatalogProjectionStore({ catalogProductView: { findFirst: async () => row } });
+
+    const found = await store.findByProductRef(ExternalRef.of("p1"));
+
+    expect(found?.variants[0].imageUrl).toBe("https://img/v1.jpg");
   });
 });

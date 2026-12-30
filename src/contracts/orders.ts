@@ -164,7 +164,7 @@ export interface OrdersContracts {
       currencyCode?: string;
       percentage?: number;
       reason?: string;
-      idempotencyKey?: string;
+      idempotencyKey: string;
       chargeRef?: string;
     };
     output: { refundTransactionId: string; refundedAmountMinor: number };

@@ -27,6 +27,11 @@ function paymentSource(input: ProviderCreateIntentInput): Record<string, unknown
   return { paypal: { experience_context: { payment_method_preference: 'IMMEDIATE_PAYMENT_REQUIRED', ...(ctx?.brandName ? { brand_name: ctx.brandName.slice(0, 127) } : {}) } } };
 }
 
+function capturedCard(order: any): { cardBrand?: string; last4?: string } {
+  const card = order?.payment_source?.card;
+  return { ...(card?.brand ? { cardBrand: card.brand } : {}), ...(card?.last_digits ? { last4: card.last_digits } : {}) };
+}
+
 export class PayPalProviderAdapter implements PaymentProviderPort {
   readonly slug = 'PAYPAL' as const;
   private readonly fetchFn: FetchFn;
@@ -152,7 +157,7 @@ export class PayPalProviderAdapter implements PaymentProviderPort {
         countryCode: addr.country_code, postalCode: addr.postal_code,
       },
     } : undefined;
-    return { providerChargeId: cap.id, capturedAmountMinor: Math.round(parseFloat(amount.value) * 100), currencyCode: amount.currency_code, capturedAt: cap.create_time ?? new Date().toISOString(), payer };
+    return { providerChargeId: cap.id, capturedAmountMinor: Math.round(parseFloat(amount.value) * 100), currencyCode: amount.currency_code, capturedAt: cap.create_time ?? new Date().toISOString(), payer, ...capturedCard(json) };
   }
 
   async cancel() { return { status: 'CANCELED' }; }
@@ -163,7 +168,7 @@ export class PayPalProviderAdapter implements PaymentProviderPort {
     if (json.status === 'COMPLETED') {
       const cap = json.purchase_units?.[0]?.payments?.captures?.[0] ?? {};
       const amount = cap.amount ?? { value: '0', currency_code: 'USD' };
-      return { status: 'CAPTURED', capture: { providerChargeId: cap.id, capturedAmountMinor: Math.round(parseFloat(amount.value) * 100), currencyCode: amount.currency_code, capturedAt: cap.create_time ?? new Date().toISOString() } };
+      return { status: 'CAPTURED', capture: { providerChargeId: cap.id, capturedAmountMinor: Math.round(parseFloat(amount.value) * 100), currencyCode: amount.currency_code, capturedAt: cap.create_time ?? new Date().toISOString(), ...capturedCard(json) } };
     }
     return { status: json.status };
   }

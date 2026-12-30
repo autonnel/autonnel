@@ -20,15 +20,32 @@ describe('MetaConversionApiAdapter', () => {
     });
     expect(res.acknowledged).toBe(true);
     expect(res.providerRef).toBe('TRACE9');
+    expect(res.eventsReceived).toBe(1);
     expect(captured.url).toContain('/123456/events');
     expect(captured.body.data[0].event_name).toBe('Purchase');
     expect(captured.body.data[0].event_id).toBe('evt1');
     expect(captured.body.data[0].user_data.em).toContain('a'.repeat(64));
   });
 
+  it('keeps the trace and retries a 200 reporting zero events received', async () => {
+    const adapter = new MetaConversionApiAdapter(async () => Response.json({ events_received: 0, fbtrace_id: 'T0' }));
+    const result = await adapter.sendConversion({ accessToken: 't', destination: dest, event, payload: { clickIds: [] } });
+    expect(result).toEqual({
+      acknowledged: false, retryable: true, error: 'META CAPI 200: events_received=0 [fbtrace T0]',
+    });
+  });
+
+  it.each(['{}', 'invalid json', '{"events_received":"1"}', '{"events_received":2}'])(
+    'requires a valid receipt for the one event sent (%s)', async (body) => {
+      const adapter = new MetaConversionApiAdapter(async () => new Response(body));
+      const result = await adapter.sendConversion({ accessToken: 't', destination: dest, event, payload: { clickIds: [] } });
+      expect(result).toMatchObject({ acknowledged: false, retryable: true });
+    },
+  );
+
   it('sends the storefront URL as event_source_url so Meta can tell brands apart', async () => {
     let body: any;
-    const adapter = new MetaConversionApiAdapter((async (_u: string, init: any) => { body = JSON.parse(init.body); return new Response('{}', { status: 200 }); }) as any);
+    const adapter = new MetaConversionApiAdapter((async (_u: string, init: any) => { body = JSON.parse(init.body); return Response.json({ events_received: 1 }); }) as any);
     const withSource = ConversionEvent.create({ eventName: 'Purchase', eventId: 'e2', eventTimeMs: 1, sourceUrl: 'https://shop-b.test/' });
     await adapter.sendConversion({ accessToken: 't', destination: dest, event: withSource, payload: { clickIds: [] } });
     expect(body.data[0].event_source_url).toBe('https://shop-b.test/');

@@ -203,6 +203,31 @@ export async function updatePaymentAccount(
   return updated;
 }
 
+export async function replacePaymentAccountField(provider: string, id: string, field: string, expected: string, value: string) {
+  const accounts = getTenantPrisma().paymentAccount;
+  const where = { id, provider, isActive: true };
+  const row = await accounts.findFirst({ where });
+  if (!row) return 'not_found' as const;
+  const credentials = readCredentials(row.credentials);
+  // A failed decryption also yields an empty object. Never overwrite it.
+  if (!Object.keys(credentials).length) throw new Error('Cannot read payment account credentials');
+  const current = credentials[field] ?? '';
+  if (current === value) return 'unchanged' as const;
+  if (current !== expected) return 'conflict' as const;
+  const result = await accounts.updateMany({
+    where: { ...where, credentials: row.credentials },
+    data: { credentials: encryptCredentials({ ...credentials, [field]: value }) },
+  });
+  if (!result.count) return 'conflict' as const;
+  recordAudit({
+    ...accountEntity(toPublic(row)),
+    action: 'payment_account.updated',
+    summary: `Changed payment account ${row.name}`,
+    changes: [{ field: `credentials.${field}`, before: REDACTED, after: REDACTED }],
+  });
+  return 'updated' as const;
+}
+
 export async function deletePaymentAccount(id: string): Promise<void> {
   const prisma = getTenantPrisma();
   if ((await prisma.domainPaymentAccount.count({ where: { accountId: id } })) > 0) throw new PaymentAccountInUseError('bound');

@@ -34,6 +34,16 @@ export function bucketBaseUrl(endpoint: string, bucket: string): string {
   return `${origin}/${bucket}`;
 }
 
+// Keys can hold parts of an uploaded file name. URL parsing resolves dot segments, also encoded
+// ones, so a crafted name could otherwise reach objects outside the prefix.
+export function objectUrl(bucketUrl: string, prefix: string, key: string): string {
+  const url = `${bucketUrl}/${prefix}${key}`;
+  if (!new URL(url).pathname.startsWith(new URL(`${bucketUrl}/${prefix}`).pathname)) {
+    throw new Error('Invalid object key');
+  }
+  return url;
+}
+
 export class EdgeS3Client {
   private readonly client: AwsClient;
   private readonly bucketUrl: string;
@@ -64,7 +74,7 @@ export class EdgeS3Client {
   }
 
   private objectEndpoint(key: string): string {
-    return `${this.bucketUrl}/${this.toStorageKey(key)}`;
+    return objectUrl(this.bucketUrl, this.prefix, key);
   }
 
   async putObject(

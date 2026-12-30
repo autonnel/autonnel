@@ -32,7 +32,7 @@ export interface PlatformConversionApiPort {
     event: ConversionEvent;
     payload: NeutralPayload;
     testEventCode?: string;
-  }): Promise<{ acknowledged: boolean; providerRef?: string; error?: string; retryable?: boolean }>;
+  }): Promise<{ acknowledged: boolean; providerRef?: string; eventsReceived?: number; error?: string; retryable?: boolean }>;
 }
 
 export interface DestinationDiscoveryPort {
@@ -130,6 +130,8 @@ export interface CreativeUpsert {
   lastSeenAt: Date;
   // undefined leaves the stored content columns untouched.
   creative?: CreativeContent | null;
+  // Empty keeps the stored pixel.
+  conversionPixelId?: string | null;
 }
 
 export interface CreativeRow extends Omit<CreativeUpsert, 'creative'>, CreativeContent {
@@ -149,7 +151,11 @@ export interface ThumbnailCandidate {
   thumbnailSourceUrl: string;
 }
 
-export interface AdCreativeRepositoryPort {
+export interface AdPixelLookupPort {
+  pixelForAd(externalAdId: string): Promise<string | null>;
+}
+
+export interface AdCreativeRepositoryPort extends AdPixelLookupPort {
   // Returns externalAdId -> creative id so the caller can write metrics in the same pass.
   upsertMany(connectionId: string, platform: string, rows: CreativeUpsert[]): Promise<Map<string, string>>;
   listByConnection(connectionId: string): Promise<CreativeRow[]>;
@@ -232,6 +238,7 @@ export interface AdInsightRow {
   adsetName: string | null;
   destinationUrl: string | null;
   creative?: CreativeContent | null;
+  conversionPixelId?: string | null;
   // YYYY-MM-DD in the ad account's own reporting timezone. Never converted.
   date: string;
   currency: string;

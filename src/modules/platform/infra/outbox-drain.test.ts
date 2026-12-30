@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
-import { OutboxDrainService, outboxBackoffMs } from "./outbox-event-publisher";
+import { OutboxDrainService, RECORD_ONLY_EVENTS, outboxBackoffMs } from "./outbox-event-publisher";
+import { catalogEventIdsForEnvelope } from "@/lib/notifications/event-source-map";
 import type { DomainEventEnvelope } from "../../shared-kernel";
 
 interface Row {
@@ -32,10 +33,11 @@ function makeRow(eventId: string, createdAt: Date): Row {
 function makeFakeDb(rows: Row[], clock: () => Date) {
   return {
     jobOutbox: {
-      findMany: vi.fn(async ({ take }: { take: number }) => {
+      findMany: vi.fn(async ({ where, take }: { where: { type: { notIn: string[] } }; take: number }) => {
         const now = clock();
         const leaseCutoff = new Date(now.getTime() - 120_000);
         return rows
+          .filter((r) => !where.type.notIn.includes(r.type))
           .filter((r) => r.publishedAt === null && r.deadLetteredAt === null && (r.nextRetryAt === null || r.nextRetryAt <= now))
           .filter((r) => r.claimedAt === null || r.claimedAt < leaseCutoff)
           .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
@@ -43,8 +45,14 @@ function makeFakeDb(rows: Row[], clock: () => Date) {
           .map((r) => ({ ...r }));
       }),
       // Mirrors the conditional claim: only the first caller for a row wins.
-      updateMany: vi.fn(async ({ where, data }: { where: { eventId: string }; data: Partial<Row> }) => {
+      updateMany: vi.fn(async ({ where, data }: { where: { eventId?: string; type?: { in: string[] } }; data: Partial<Row> }) => {
         const now = clock();
+        const { type } = where;
+        if (type) {
+          const open = rows.filter((x) => x.publishedAt === null && type.in.includes(x.type));
+          open.forEach((x) => Object.assign(x, data));
+          return { count: open.length };
+        }
         const leaseCutoff = new Date(now.getTime() - 120_000);
         const r = rows.find((x) => x.eventId === where.eventId);
         if (!r) return { count: 0 };
@@ -249,5 +257,36 @@ describe("OutboxDrainService — checkout pass", () => {
 
     await svc.drain();
     expect(seen).toEqual(["mine", "old-1", "old-2", "old-3"]);
+  });
+});
+
+describe("OutboxDrainService - record-only events", () => {
+  const now = new Date("2026-12-26T01:55:00Z");
+  const backlog = () =>
+    Array.from({ length: 250 }, (_, n) => ({
+      ...makeRow(`rec-${n}`, new Date(now.getTime() - 86_400_000 + n)),
+      type: RECORD_ONLY_EVENTS[n % RECORD_ONLY_EVENTS.length],
+    }));
+
+  it("delivers a payment in the first pass however many record-only events are ahead of it", async () => {
+    const rows = [...backlog(), makeRow("paid", now)];
+    const seen: string[] = [];
+    const svc = new OutboxDrainService(makeFakeDb(rows, () => now), async (e) => { seen.push(e.eventId); }, 100, () => now);
+
+    expect(await svc.drain()).toBe(1);
+    expect(seen).toEqual(["paid"]);
+    expect(rows.every((r) => r.publishedAt !== null)).toBe(true);
+  });
+
+  it("leaves them to the scheduled drain when a buyer is waiting", async () => {
+    const rows = [...backlog(), makeRow("paid", now)];
+    const svc = new OutboxDrainService(makeFakeDb(rows, () => now), async () => {}, 100, () => now);
+
+    await svc.drain({ stopWhen: async () => true });
+    expect(rows.filter((r) => r.publishedAt !== null).map((r) => r.eventId)).toEqual(["paid"]);
+  });
+
+  it("lists only events no notification can subscribe to", () => {
+    expect(RECORD_ONLY_EVENTS.flatMap((type) => catalogEventIdsForEnvelope(type))).toEqual([]);
   });
 });

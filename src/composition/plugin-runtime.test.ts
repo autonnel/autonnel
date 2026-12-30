@@ -35,6 +35,7 @@ vi.mock('../lib/tenant/context', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/tenant/context')>()),
   getCurrentTenantId: () => tenant,
 }));
+const replaceField = vi.fn(async (..._args: string[]) => 'updated');
 const listAccounts = vi.fn(async (provider?: string) => [
   { id: 'a1', provider, isActive: true, settings: { mode: 'sandbox' } },
   { id: 'a2', provider, isActive: false, settings: { mode: 'live' } },
@@ -42,6 +43,7 @@ const listAccounts = vi.fn(async (provider?: string) => [
 ]);
 const credentials = vi.fn(async (id: string) => ({ appSecret: `sec-${id}` }));
 vi.mock('../lib/payments/accounts', () => ({
+  replacePaymentAccountField: (...args: string[]) => replaceField(...args),
   listPaymentAccounts: (provider?: string) => listAccounts(provider),
   getPaymentAccountCredentials: (id: string) => credentials(id),
 }));
@@ -228,6 +230,25 @@ describe('plugin runtime cache and payment config', () => {
       { id: 'a3', config: { mode: 'live', flag: true, appSecret: 'sec-a3' } },
     ]);
     expect(listAccounts).toHaveBeenCalledWith('ACME');
+  });
+
+  it('limits writes to opted-in, non-secret fields of the owning provider', async () => {
+    setPluginPaymentProviders(new Map([['ACME', { pluginName: 'p-acme', provider: {
+      writableAccountFields: ['rules', 'token', 'hidden', 'unknown'],
+      registration: { formFields: [
+        { key: 'rules', type: 'textarea' }, { key: 'url', type: 'text' },
+        { key: 'token', type: 'password' }, { key: 'hidden', type: 'text', secret: true },
+      ] },
+    } as never }]]));
+    const runtime = makePluginRuntime('p-acme');
+    for (const field of ['url', 'token', 'hidden', 'unknown']) {
+      await expect(runtime.replacePaymentAccountField('ACME', 'a1', field, 'a', 'b')).rejects.toThrow(/not writable/);
+    }
+    await expect(makePluginRuntime('other').replacePaymentAccountField('ACME', 'a1', 'rules', 'a', 'b')).rejects.toThrow(/not writable/);
+    await expect(runtime.replacePaymentAccountField('PAYPAL', 'a1', 'rules', 'a', 'b')).rejects.toThrow(/not writable/);
+    expect(replaceField).not.toHaveBeenCalled();
+    expect(await runtime.replacePaymentAccountField('ACME', 'a1', 'rules', 'a', 'b')).toBe('updated');
+    expect(replaceField).toHaveBeenCalledWith('ACME', 'a1', 'rules', 'a', 'b');
   });
 
   it('refuses payment accounts of another plugin or a built-in provider', async () => {

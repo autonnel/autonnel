@@ -104,7 +104,7 @@ describe("PrismaOrderReadAdapter", () => {
     const adapter = new PrismaOrderReadAdapter(db as never);
     await adapter.list({ filters: { status: ["PAID", "SHIPPED"], search: "ann" }, page: 1, limit: 10 });
     expect(capturedWhere).toMatchObject({ status: { in: ["PAID", "SHIPPED"] } });
-    expect((capturedWhere as unknown as { OR: unknown[] }).OR).toHaveLength(2);
+    expect((capturedWhere as unknown as { OR: unknown[] }).OR).toHaveLength(3);
   });
 
   it("returns attributes by key order and the default key as tags", async () => {
@@ -166,7 +166,7 @@ describe("PrismaOrderReadAdapter", () => {
         attribution: { path: ["storefrontHost"], equals: "brand-a.com" },
       });
     }
-    await adapter.forExport({ domain: "brand-a.com" });
+    await adapter.heads({ domain: "brand-a.com" }, 10);
     expect(seen[2]).toEqual({ attribution: { path: ["storefrontHost"], equals: "brand-a.com" } });
   });
 });
@@ -180,7 +180,7 @@ describe("buildOrderListWhere", () => {
   it("combines domain with search and date range", () => {
     const where = buildOrderListWhere({ domain: "a.com", search: "ann", dateFrom: "2026-01-01" });
     expect(where.attribution).toEqual({ path: ["storefrontHost"], equals: "a.com" });
-    expect(where.OR).toHaveLength(2);
+    expect(where.OR).toHaveLength(3);
     expect(where.createdAt).toEqual({ gte: new Date("2026-01-01") });
   });
 });

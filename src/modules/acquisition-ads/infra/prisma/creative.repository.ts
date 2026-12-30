@@ -2,6 +2,8 @@ import { getCurrentTenantId } from '../../../../lib/tenant/context';
 import type { AdCreativeRepositoryPort, CreativeFormat, CreativeRow, CreativeUpsert, ThumbnailCandidate } from '../../application/ports/outbound';
 import { UPSERT_CHUNK_ROWS, type RawQuery } from './daily-metric.repository';
 
+const META_PLATFORMS = ['META', 'FACEBOOK'];
+
 interface CreativeDelegate {
   upsert(args: unknown): Promise<any>;
   findMany(args: unknown): Promise<any[]>;
@@ -43,17 +45,17 @@ const UPSERT_SQL = `INSERT INTO "ad_creatives" AS t
     ("id", "tenantId", "connectionId", "platform", "externalAdId", "name", "status", "campaignExternalId",
      "campaignName", "adsetExternalId", "adsetName", "destinationUrl", "normalizedPath", "autoFunnelId",
      "matchState", "lastSeenAt", "creativeExternalId", "format", "headline", "body", "thumbnailSourceUrl",
-     "creativeSyncedAt", "createdAt", "updatedAt")
+     "conversionPixelId", "creativeSyncedAt", "createdAt", "updatedAt")
   SELECT r."id", $1, $2, $3, r."externalAdId", r."name", r."status", r."campaignExternalId",
      r."campaignName", r."adsetExternalId", r."adsetName", r."destinationUrl", r."normalizedPath", r."autoFunnelId",
      r."matchState", r."lastSeenAt"::timestamptz AT TIME ZONE 'UTC', r."creativeExternalId", r."format", r."headline",
-     r."body", r."thumbnailSourceUrl", CASE WHEN r."hasContent" THEN now() AT TIME ZONE 'UTC' END,
+     r."body", r."thumbnailSourceUrl", r."conversionPixelId", CASE WHEN r."hasContent" THEN now() AT TIME ZONE 'UTC' END,
      now() AT TIME ZONE 'UTC', now() AT TIME ZONE 'UTC'
   FROM jsonb_to_recordset($4::jsonb) AS r(
     "id" text, "externalAdId" text, "name" text, "status" text, "campaignExternalId" text, "campaignName" text,
     "adsetExternalId" text, "adsetName" text, "destinationUrl" text, "normalizedPath" text, "autoFunnelId" text,
     "matchState" text, "lastSeenAt" text, "creativeExternalId" text, "format" text, "headline" text, "body" text,
-    "thumbnailSourceUrl" text, "hasContent" boolean)
+    "thumbnailSourceUrl" text, "conversionPixelId" text, "hasContent" boolean)
   ON CONFLICT ("tenantId", "connectionId", "externalAdId") DO UPDATE SET
     "name" = EXCLUDED."name",
     "status" = EXCLUDED."status",
@@ -71,6 +73,7 @@ const UPSERT_SQL = `INSERT INTO "ad_creatives" AS t
     "headline" = CASE WHEN EXCLUDED."creativeSyncedAt" IS NULL THEN t."headline" ELSE EXCLUDED."headline" END,
     "body" = CASE WHEN EXCLUDED."creativeSyncedAt" IS NULL THEN t."body" ELSE EXCLUDED."body" END,
     "thumbnailSourceUrl" = CASE WHEN EXCLUDED."creativeSyncedAt" IS NULL THEN t."thumbnailSourceUrl" ELSE EXCLUDED."thumbnailSourceUrl" END,
+    "conversionPixelId" = COALESCE(EXCLUDED."conversionPixelId", t."conversionPixelId"),
     "creativeSyncedAt" = COALESCE(EXCLUDED."creativeSyncedAt", t."creativeSyncedAt"),
     "updatedAt" = EXCLUDED."updatedAt"
   RETURNING "id", "externalAdId"`;
@@ -121,6 +124,7 @@ export class PrismaAdCreativeRepository implements AdCreativeRepositoryPort {
           autoFunnelId: row.autoFunnelId,
           matchState: row.matchState,
           lastSeenAt: row.lastSeenAt,
+          ...(row.conversionPixelId ? { conversionPixelId: row.conversionPixelId } : {}),
           ...content,
         },
       });
@@ -146,6 +150,14 @@ export class PrismaAdCreativeRepository implements AdCreativeRepositoryPort {
       for (const r of saved) out.set(r.externalAdId, r.id);
     }
     return out;
+  }
+
+  async pixelForAd(externalAdId: string): Promise<string | null> {
+    const row = await this.delegate.findFirst({
+      where: { platform: { in: META_PLATFORMS }, externalAdId, conversionPixelId: { not: null } },
+      orderBy: { lastSeenAt: 'desc' },
+    });
+    return row?.conversionPixelId ?? null;
   }
 
   async listByConnection(connectionId: string): Promise<CreativeRow[]> {

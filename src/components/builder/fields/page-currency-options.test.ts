@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { currencyOptions } from './PageCurrencyField';
+import { currencyOptions } from './page-currency-options';
 
 describe('currencyOptions', () => {
   it('offers the store default plus every region currency', () => {

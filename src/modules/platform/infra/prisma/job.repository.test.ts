@@ -47,4 +47,11 @@ describe("PrismaJobRepository", () => {
     expect(sql).toMatch(/status = 'RUNNING' AND "leaseExpiry" IS NOT NULL AND "leaseExpiry" < \$1/i);
     expect(sql).toMatch(/"attemptCount" < "maxAttempts"/i);
   });
+
+  it("claimBatch takes page and checkout view postbacks after every other job", async () => {
+    const c = fakeClient();
+    await new PrismaJobRepository(c as any).claimBatch(new Date(0), 5, 30000);
+    const sql = c.$queryRawUnsafe.mock.calls[0]![0] as unknown as string;
+    expect(sql).toMatch(/ORDER BY COALESCE\(kind = 'ads\.postback\.dispatch' AND "idempotencyKey" ~ '\^\(PageView\|CheckoutView\):', false\), "runAfter" ASC/);
+  });
 });

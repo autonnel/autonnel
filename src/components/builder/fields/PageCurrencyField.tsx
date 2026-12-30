@@ -1,19 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import type { CustomField } from '@puckeditor/core';
+import { AutoField, FieldLabel, type Config, type CustomField } from '@puckeditor/core';
+import { ChevronDown } from 'lucide-react';
+import { currencyOptions } from './page-currency-options';
 
-const STORE_DEFAULT_LABEL = 'Store default';
-
-// Regions already list exactly the currencies the commerce backend sells in.
-// null while the regions are still loading.
-export function currencyOptions(regionCurrencies: string[] | null, current = ''): { label: string; value: string }[] {
-  const codes = [...new Set((regionCurrencies ?? []).map((c) => c.toUpperCase()))];
-  const options = [{ label: STORE_DEFAULT_LABEL, value: '' }, ...codes.map((c) => ({ label: c, value: c }))];
-  if (current && !codes.includes(current.toUpperCase())) {
-    const label = regionCurrencies ? `${current} (not enabled in the commerce backend)` : current;
-    options.push({ label, value: current });
-  }
-  return options;
-}
+const FIELD_LABEL = 'Page Currency';
 
 function PageCurrencySelect({ value, onChange }: { value: string; onChange: (value: string) => void }) {
   const [regionCurrencies, setRegionCurrencies] = useState<string[] | null>(null);
@@ -32,25 +22,27 @@ function PageCurrencySelect({ value, onChange }: { value: string; onChange: (val
     };
   }, []);
 
-  const options = currencyOptions(regionCurrencies, value);
-
   return (
-    <select
-      value={value}
-      onChange={(e) => onChange(e.target.value)}
-      style={{ width: '100%', padding: '8px 10px', borderRadius: 6, border: '1px solid #D1D5DB', background: 'white' }}
-    >
-      {options.map((o) => (
-        <option key={o.value} value={o.value}>{o.label}</option>
-      ))}
-    </select>
+    <FieldLabel label={FIELD_LABEL} icon={<ChevronDown size={16} />}>
+      <AutoField
+        field={{ type: 'select', options: currencyOptions(regionCurrencies, value) }}
+        value={value}
+        onChange={onChange}
+      />
+    </FieldLabel>
   );
 }
 
-export function createPageCurrencyField(): CustomField<string | undefined> {
+const pageCurrencyField: CustomField<string | undefined> = {
+  type: 'custom',
+  label: FIELD_LABEL,
+  render: ({ value, onChange }) => <PageCurrencySelect value={value || ''} onChange={onChange} />,
+};
+
+// Imports the Puck runtime, so only the editor shell may use this module, never config.tsx.
+export function withPageCurrencyField(config: Config): Config {
   return {
-    type: 'custom',
-    label: 'Page Currency',
-    render: ({ value, onChange }) => <PageCurrencySelect value={value || ''} onChange={onChange} />,
-  };
+    ...config,
+    root: { ...config.root, fields: { ...config.root?.fields, currency: pageCurrencyField } },
+  } as Config;
 }
