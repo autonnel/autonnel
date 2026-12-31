@@ -215,6 +215,34 @@ describe("get_stats", () => {
     expect(state.loadStatsData).not.toHaveBeenCalled();
   });
 
+  it("takes exact timestamps as given, whatever the timezone", async () => {
+    state.loadStatsData.mockResolvedValue([]);
+    const out: any = await byName("get_stats").handler(
+      { startDate: "2026-12-31T03:00:00Z", endDate: "2026-12-31T07:00:00+00:00", timezone: "Asia/Shanghai" },
+      ctx,
+    );
+    const call = state.loadStatsData.mock.calls[0][0];
+    expect(call.fromBucketKey).toBe("2026-12-31T03:00:00.000Z");
+    expect(call.toBucketKey).toBe("2026-12-31T07:00:00.000Z");
+    expect(out.query.timezone).toBe("Asia/Shanghai");
+  });
+
+  it("reads plain days as whole days in the timezone", async () => {
+    state.loadStatsData.mockResolvedValue([]);
+    await byName("get_stats").handler({ startDate: "2026-12-31", endDate: "2026-12-31", timezone: "Asia/Shanghai" }, ctx);
+    const call = state.loadStatsData.mock.calls[0][0];
+    expect(call.fromBucketKey).toBe("2026-12-30T16:00:00.000Z");
+    expect(call.toBucketKey).toMatch(/^2026-12-31T15:59:59/);
+  });
+
+  it.each(["2026-12-31T03:00:00", "Dec 31 2026", "2026-02-30", "2026-13-45", "2026-12-31T25:00:00Z"])(
+    "rejects %s with a 400-style error instead of a server fault",
+    async (value) => {
+      await expect(byName("get_stats").handler({ startDate: value, endDate: "2027-01-01" }, ctx)).rejects.toThrow(/YYYY-MM-DD/);
+      expect(state.loadStatsData).not.toHaveBeenCalled();
+    },
+  );
+
   it("rejects an inverted range instead of silently returning no data", async () => {
     await expect(
       byName("get_stats").handler({ startDate: "2026-02-10", endDate: "2026-02-01" }, ctx),

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.50.5
+
+- **Funnel stats accept exact timestamps.** `get_stats` (REST `GET /api/v1.1/analytics`) crashed with a server error when `startDate` or `endDate` was a full timestamp such as `2026-12-31T03:00:00Z`. It now takes either `YYYY-MM-DD`, read as whole days in `timezone`, or a timestamp with `Z` or an offset, used as an exact time. Any other value, including impossible days like `2026-02-30`, returns `400` with the accepted formats. No schema change.
+
 ## 1.50.4
 
 - **Pages and admin screens no longer get stuck returning errors on Cloudflare Workers.** When several requests looked up the same uncached page, user permissions or setting at once, they shared one database load, and that load ran on the first request's connection. If the first request ended before the load finished, for example because the visitor closed the tab, every other request waiting on it failed with "This promise was created by a request that has since ended". New requests for the same page or user kept failing until the Worker instance restarted. Concurrent loads are now shared only within a single request. Results that have already loaded are still cached as before. No schema change.

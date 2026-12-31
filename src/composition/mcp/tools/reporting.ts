@@ -37,10 +37,29 @@ function isoDate(d: Date) {
   return d.toISOString().split("T")[0];
 }
 
-function parseDateOrThrow(value: string, field: string): number {
-  const ts = Date.parse(value);
-  if (Number.isNaN(ts)) throw new McpRequestError(`Invalid date for ${field}: "${value}"`);
-  return ts;
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const INSTANT_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/;
+
+// A plain day covers that whole day in `timezone`; a timestamp carrying Z or an offset is an exact instant.
+function isCalendarDay(value: string): boolean {
+  const day = new Date(`${value}T00:00:00Z`);
+  return DAY_RE.test(value) && !Number.isNaN(day.getTime()) && isoDate(day) === value;
+}
+
+function statsBoundary(value: string, field: string, edge: "start" | "end", timezone: string): Date {
+  let at: Date | undefined;
+  if (isCalendarDay(value)) {
+    const range = convertDateRangeToUtc(value, value, timezone);
+    at = edge === "start" ? range.startDate : range.endDate;
+  } else if (INSTANT_RE.test(value)) {
+    at = new Date(value);
+  }
+  if (!at || Number.isNaN(at.getTime())) {
+    throw new McpRequestError(
+      `Invalid date for ${field}: "${value}". Use YYYY-MM-DD, or a timestamp with Z or an offset such as 2026-12-31T03:00:00Z.`,
+    );
+  }
+  return at;
 }
 
 function assertValidTimezone(timezone: string): void {
@@ -180,7 +199,7 @@ export function reportingTools(): AnyMcpToolDefinition[] {
       name: "get_stats",
       title: "Get funnel stats",
       description:
-        "Per-step funnel conversion counted by UNIQUE USERS, not page views - five visits by one visitor is 1. Do not compare against raw pageview counts from another system. Defaults to the last 30 days.",
+        "Per-step funnel conversion counted by UNIQUE USERS, not page views - five visits by one visitor is 1. Do not compare against raw pageview counts from another system. Defaults to the last 30 days. startDate and endDate take YYYY-MM-DD (whole days in timezone, default UTC) or an exact timestamp with Z or an offset (e.g. 2026-12-31T03:00:00Z), which ignores timezone.",
       requiredFeature: "ANALYTICS",
       writeAccess: false,
       inputSchema: z
@@ -197,17 +216,16 @@ export function reportingTools(): AnyMcpToolDefinition[] {
         const startStr =
           input.startDate ?? isoDate(new Date(now.getTime() - DEFAULT_LOOKBACK_DAYS * DAY_MS));
 
-        const startTs = parseDateOrThrow(startStr, "startDate");
-        const endTs = parseDateOrThrow(endStr, "endDate");
-        if (startTs > endTs) {
+        const timezone = input.timezone ?? "UTC";
+        assertValidTimezone(timezone);
+        const startDate = statsBoundary(startStr, "startDate", "start", timezone);
+        const endDate = statsBoundary(endStr, "endDate", "end", timezone);
+        if (startDate.getTime() > endDate.getTime()) {
           throw new McpRequestError(
             `Invalid date range: endDate "${endStr}" is before startDate "${startStr}".`,
           );
         }
-        const timezone = input.timezone ?? "UTC";
-        assertValidTimezone(timezone);
 
-        const { startDate, endDate } = convertDateRangeToUtc(startStr, endStr, timezone);
         const stats = await loadStatsData({
           funnelId: input.funnelId,
           fromBucketKey: startDate.toISOString(),
