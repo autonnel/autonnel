@@ -1,4 +1,5 @@
 import { triggerActionsForPattern } from '@/lib/audit/actions';
+import { sharedFlight } from '@/lib/db';
 import type { AuditHistoryQuery } from '@/lib/audit/repository';
 import type { AuditEntryView } from '@/lib/audit/types';
 import type { AgentTool } from '../loop';
@@ -330,7 +331,7 @@ export async function backtest(
   };
 }
 
-const resultCache = new Map<string, { at: number; result: Promise<BacktestResult> }>();
+const resultCache = new Map<string, { at: number; result: BacktestResult }>();
 
 export function clearBacktestCache(): void {
   resultCache.clear();
@@ -356,16 +357,12 @@ export async function cachedBacktest(
   const key = `${scope}|${localDate(now, watchTimezone(spec))}|${canonical(spec)}`;
   const hit = resultCache.get(key);
   if (hit && now.getTime() - hit.at < BACKTEST_CACHE_TTL_MS) return hit.result;
-  const result = backtest(spec, tools, now, watchTimezone(spec), opts);
-  resultCache.delete(key);
-  while (resultCache.size >= BACKTEST_CACHE_MAX) resultCache.delete(resultCache.keys().next().value!);
-  resultCache.set(key, { at: now.getTime(), result });
-  const evict = () => {
-    if (resultCache.get(key)?.result === result) resultCache.delete(key);
-  };
+  const result = await sharedFlight(`backtest:${key}`, () => backtest(spec, tools, now, watchTimezone(spec), opts));
   // Only clean, complete results are reused; a partial or errored one is retried next time.
-  result.then((r) => {
-    if (r.partial || r.errors > 0) evict();
-  }, evict);
+  if (!result.partial && result.errors === 0) {
+    resultCache.delete(key);
+    while (resultCache.size >= BACKTEST_CACHE_MAX) resultCache.delete(resultCache.keys().next().value!);
+    resultCache.set(key, { at: now.getTime(), result });
+  }
   return result;
 }

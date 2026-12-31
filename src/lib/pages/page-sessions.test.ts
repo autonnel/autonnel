@@ -1,7 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({ rows: [] as Array<Record<string, unknown>>, query: vi.fn() }));
-vi.mock('@/lib/db', () => ({ getBasePrisma: () => ({ $queryRawUnsafe: h.query }) }));
+vi.mock('@/lib/db', async (importOriginal) => ({
+  sharedFlight: (await importOriginal<typeof import('@/lib/db')>()).sharedFlight,
+  getBasePrisma: () => ({ $queryRawUnsafe: h.query }),
+}));
 
 import { clearPageSessionsCache, countPageSessions, PAGE_SESSIONS_CACHE_TTL_MS, tenantPageSessions } from './page-sessions';
 

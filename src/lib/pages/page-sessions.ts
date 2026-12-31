@@ -1,4 +1,4 @@
-import { getBasePrisma } from '@/lib/db';
+import { getBasePrisma, sharedFlight } from '@/lib/db';
 import { clickIdVisitorClause } from '@/lib/dashboard/funnel-stats-queries';
 
 export const PAGE_SESSIONS_CACHE_TTL_MS = 5 * 60_000;
@@ -52,23 +52,21 @@ export async function countPageSessions(tenantId: string, pageIds: string[], sin
 }
 
 // Sessions of every page of the tenant over the last `days`, shared by collection watches and agent
-// calls for a few minutes (per isolate; the adOnly filter reads the same counts).
-const cache = new Map<string, { at: number; value: Promise<Map<string, PageSessions>> }>();
+// calls for a few minutes (per isolate; the adOnly filter reads the same counts). Only settled results
+// are kept across requests: see `sharedFlight`.
+const cache = new Map<string, { at: number; value: Map<string, PageSessions> }>();
 
 export function clearPageSessionsCache(): void {
   cache.clear();
 }
 
-export function tenantPageSessions(tenantId: string, days: number, now = Date.now()): Promise<Map<string, PageSessions>> {
+export async function tenantPageSessions(tenantId: string, days: number, now = Date.now()): Promise<Map<string, PageSessions>> {
   const key = `${tenantId}:${days}`;
   const hit = cache.get(key);
   if (hit && now - hit.at < PAGE_SESSIONS_CACHE_TTL_MS) return hit.value;
+  const value = await sharedFlight(`page-sessions:${key}`, () => querySessions(tenantId, new Date(now - days * DAY_MS)));
   cache.delete(key);
   while (cache.size >= CACHE_MAX) cache.delete(cache.keys().next().value!);
-  const value = querySessions(tenantId, new Date(now - days * DAY_MS));
   cache.set(key, { at: now, value });
-  value.catch(() => {
-    if (cache.get(key)?.value === value) cache.delete(key);
-  });
   return value;
 }

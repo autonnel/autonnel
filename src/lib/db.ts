@@ -16,6 +16,7 @@ export interface RequestDb {
   base?: PrismaClient;
   tenant?: unknown;
   memo?: Map<string, Promise<unknown>>;
+  flights?: Map<string, Promise<unknown>>;
 }
 
 // Pin both singletons to globalThis so Vite's dev HMR reusing this module does not mint a fresh
@@ -125,6 +126,25 @@ export function requestMemo<T>(key: string, load: () => Promise<T>): Promise<T> 
   memo.set(key, pending);
   pending.catch(() => memo.delete(key));
   return pending;
+}
+
+// Workers settles a promise only in the request that created it, and the load runs on that request's
+// client, which is disposed when it ends. A load shared across requests would strand every other
+// waiter once its creator finished, so concurrent loads are collapsed only within one request. Node
+// has no request scope and shares them process-wide.
+const processFlights = new Map<string, Promise<unknown>>();
+
+export function sharedFlight<T>(key: string, load: () => Promise<T>): Promise<T> {
+  const store = requestDbStore.getStore();
+  const flights = store ? (store.flights ??= new Map()) : processFlights;
+  const existing = flights.get(key) as Promise<T> | undefined;
+  if (existing) return existing;
+  const promise = load();
+  flights.set(key, promise);
+  void promise.catch(() => {}).then(() => {
+    if (flights.get(key) === promise) flights.delete(key);
+  });
+  return promise;
 }
 
 export function runWithRequestDb<T>(fn: () => T): T {

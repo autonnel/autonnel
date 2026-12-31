@@ -1,5 +1,6 @@
 import { getTenantPrisma } from '@/modules/platform/infra/prisma-tenant-extension';
 import { getCurrentTenantId } from '@/lib/tenant/context';
+import { sharedFlight } from '@/lib/db';
 import {
   getCache,
   getPageFromCacheById,
@@ -96,8 +97,6 @@ async function queryPublishedPageOnHost(host: string, pageSlug: string): Promise
   }));
 }
 
-const _pageInFlight = new Map<string, Promise<any | null>>();
-
 export async function findPublishedPageByHost(rawHost: string, pageSlug: string): Promise<any | null> {
   const host = rawHost.toLowerCase();
   const slug = pageSlug || '/';
@@ -111,11 +110,7 @@ export async function findPublishedPageByHost(rawHost: string, pageSlug: string)
   const missKey = buildPageMissCacheKeyByHost(tenantId, host, slug);
   if (negativeCacheable && (await cache.get<true>(missKey)) === true) return null;
 
-  const flightKey = `${tenantId}:${host}:${slug}`;
-  const inFlight = _pageInFlight.get(flightKey);
-  if (inFlight) return inFlight;
-
-  const work = (async () => {
+  return sharedFlight(`page-by-host:${tenantId}:${host}:${slug}`, async () => {
     const page = await queryPublishedPageOnHost(host, pageSlug);
     if (isServable(page)) {
       const data = toCacheData(page);
@@ -128,14 +123,7 @@ export async function findPublishedPageByHost(rawHost: string, pageSlug: string)
       await cache.set(missKey, true, withJitter(CACHE_TTL.NOT_FOUND));
     }
     return page;
-  })();
-
-  _pageInFlight.set(flightKey, work);
-  try {
-    return await work;
-  } finally {
-    _pageInFlight.delete(flightKey);
-  }
+  });
 }
 
 // Not domain-gated: used for admin-configured targets such as storefront guard swaps.

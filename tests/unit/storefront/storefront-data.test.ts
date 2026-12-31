@@ -19,6 +19,7 @@ vi.mock('@/lib/db', () => ({
   getBasePrisma: () => prismaMock,
   getRequestDb: () => ({ tenant: prismaMock }),
   requestMemo: (_key: string, load: () => Promise<unknown>) => load(),
+  sharedFlight: (_key: string, load: () => Promise<unknown>) => load(),
 }));
 vi.mock('@/lib/runtime/env', () => ({
   getEnv: () => undefined,

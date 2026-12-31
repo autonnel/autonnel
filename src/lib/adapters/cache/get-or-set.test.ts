@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { cacheGetOrSet, setCache } from './index';
 import type { CacheAdapter } from './types';
+import { runWithRequestDb } from '@/lib/db';
 
 // Counts writes, because that is what this helper exists to reduce.
 function fakeCache() {
@@ -117,5 +118,21 @@ describe('cacheGetOrSet', () => {
     await cache.adapter.delete(key);
     expect(await cacheGetOrSet(key, 900, async () => ['new'])).toEqual(['new']);
     expect(cache.writes).toEqual([key, key]);
+  });
+
+  it('never hands one request a load started by another', async () => {
+    const key = uniqueKey();
+    let release!: (v: string[]) => void;
+    const first = vi.fn(() => new Promise<string[]>((r) => { release = r; }));
+    const second = vi.fn(async () => ['second']);
+
+    const a = runWithRequestDb(() => Promise.all([cacheGetOrSet(key, 900, first), cacheGetOrSet(key, 900, first)]));
+    const b = runWithRequestDb(() => cacheGetOrSet(key, 900, second));
+
+    expect(await b).toEqual(['second']);
+    release(['first']);
+    expect(await a).toEqual([['first'], ['first']]);
+    expect(first).toHaveBeenCalledTimes(1);
+    expect(second).toHaveBeenCalledTimes(1);
   });
 });

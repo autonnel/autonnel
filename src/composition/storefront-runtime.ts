@@ -2,7 +2,7 @@ import type { PrismaClient } from '@prisma/client';
 import { getTenantPrisma } from '@/modules/platform/infra/prisma-tenant-extension';
 import { getCurrentTenantId } from '@/lib/tenant/context';
 import { getMemoryCache } from '@/lib/adapters/cache/memory';
-import { getBasePrisma } from '@/lib/db';
+import { getBasePrisma, sharedFlight } from '@/lib/db';
 import { OutboxEventPublisher } from '@/modules/platform/infra/outbox-event-publisher';
 import { TenantEventPublisher } from '@/modules/platform/infra/tenant-event-publisher';
 import { getBinding, getRuntimeEnv } from '@/lib/runtime/env';
@@ -79,20 +79,19 @@ function resolveKv(): KvLike {
 // isolate. The deps function itself stays synchronous for the request/render hot path.
 // Memoized per country: presentment pricing is country-contextual, so the live read side must be
 // built for the buyer's country. The underlying live catalog cache bounds the actual API calls.
-const catalogReadSideByCountry = new Map<string, Promise<GatewayCatalogReadPort>>();
-function gatewayCatalog(country = 'US'): Promise<GatewayCatalogReadPort> {
+const catalogReadSideByCountry = new Map<string, GatewayCatalogReadPort>();
+async function gatewayCatalog(country = 'US'): Promise<GatewayCatalogReadPort> {
   const key = country.toUpperCase();
-  let port = catalogReadSideByCountry.get(key);
-  if (!port) {
-    port = makeCommerceGatewayReadSide(key);
-    catalogReadSideByCountry.set(key, port);
-  }
+  const ready = catalogReadSideByCountry.get(key);
+  if (ready) return ready;
+  const port = await sharedFlight(`gateway-catalog:${key}`, () => makeCommerceGatewayReadSide(key));
+  catalogReadSideByCountry.set(key, port);
   return port;
 }
 
-let submitHandoff: Promise<SubmitHandoffService> | null = null;
-function gatewayHandoff(): Promise<SubmitHandoffService> {
-  return (submitHandoff ??= makeSubmitHandoffService());
+let submitHandoff: SubmitHandoffService | null = null;
+async function gatewayHandoff(): Promise<SubmitHandoffService> {
+  return (submitHandoff ??= await sharedFlight('gateway-handoff', makeSubmitHandoffService));
 }
 
 export function makePaymentsPort(request?: CheckoutRequestInfo): StorefrontCheckoutDeps['paymentsPort'] {
