@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.50.3
+
+- **PayPal Express through a hosted-page plugin.** On a domain with no direct PayPal account, the PayPal Express block no longer disappears when a bound payment plugin offers express checkout (`express: true` in its public config). It shows a PayPal button that sends the buyer to the plugin's hosted page without filling in the form, and PayPal collects the contact details and address. When a domain has both, the direct PayPal account keeps the button. Express orders no longer pass the placeholder buyer (`deferred@express.invalid`, address "Pending") to payment plugins: `context.buyer` is empty until the payer is reported at capture. No schema change.
+
 ## 1.50.2
 
 - **Declined PayPal payments no longer become paid orders.** PayPal can return a capture ID and an amount for a card it declined, and checkout recorded that as paid. An order is now created only when PayPal reports the capture as completed. A declined buyer sees an error and can try another card. A payment PayPal is still reviewing creates its order once PayPal completes it. Check earlier PayPal card orders against your PayPal account before shipping. No schema change.

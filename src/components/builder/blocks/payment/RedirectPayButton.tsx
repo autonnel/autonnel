@@ -2,23 +2,13 @@ import React, { useEffect, useState } from 'react';
 import { collectCheckoutBuyer } from './checkout-buyer-form';
 import { useLanguage, useTranslation } from '../../LanguageContext';
 import { scaledFontSize } from '../../TextField';
-import { translateCheckoutMessage } from '../../checkout-messages';
+import { startRedirectPayment, useReloadOnBfcacheRestore } from './start-redirect-payment';
 
 interface Props {
   provider: string;
   buttonColor: string;
   buttonText: string;
   onProcessingChange: (processing: boolean) => void;
-}
-
-function isAbsoluteHttpUrl(value: unknown): value is string {
-  if (typeof value !== 'string') return false;
-  try {
-    const { protocol } = new URL(value);
-    return protocol === 'https:' || protocol === 'http:';
-  } catch {
-    return false;
-  }
 }
 
 export function RedirectPayButton({ provider, buttonColor, buttonText, onProcessingChange }: Props) {
@@ -36,13 +26,7 @@ export function RedirectPayButton({ provider, buttonColor, buttonText, onProcess
     }
   }, []);
 
-  useEffect(() => {
-    const onPageShow = (event: PageTransitionEvent) => {
-      if (event.persisted) window.location.reload();
-    };
-    window.addEventListener('pageshow', onPageShow);
-    return () => window.removeEventListener('pageshow', onPageShow);
-  }, []);
+  useReloadOnBfcacheRestore();
 
   useEffect(() => {
     onProcessingChange(processing);
@@ -59,28 +43,13 @@ export function RedirectPayButton({ provider, buttonColor, buttonText, onProcess
     }
     setError(null);
     setProcessing(true);
-    window.dispatchEvent(new CustomEvent('autonnel:paymentButtonClick', { detail: { provider: provider.toLowerCase() } }));
-    // The orchestrator reports why the order could not start (e.g. unsupported currency) as an event.
-    let dispatched: string | null = null;
-    const onPaymentError = (event: Event) => {
-      const message = (event as CustomEvent).detail?.message;
-      if (typeof message === 'string' && message.trim()) dispatched = message;
-    };
-    window.addEventListener('autonnel:showPaymentError', onPaymentError);
-    let ensured;
-    try {
-      ensured = await window.Autonnel?.checkout?.ensureOrder?.(collected.buyer, provider);
-    } catch {
-      ensured = null;
-    } finally {
-      window.removeEventListener('autonnel:showPaymentError', onPaymentError);
-    }
-    if (!isAbsoluteHttpUrl(ensured?.clientHandle)) {
+    const started = await startRedirectPayment(provider, lang, collected.buyer);
+    if (!started.ok) {
       setProcessing(false);
-      setError(translateCheckoutMessage(lang, dispatched, 'payment.couldNotStart'));
+      setError(started.error);
       return;
     }
-    window.location.href = ensured.clientHandle;
+    window.location.href = started.url;
   };
 
   return (

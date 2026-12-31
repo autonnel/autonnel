@@ -1,3 +1,4 @@
+import { isDeferredContactNormalized } from '@/modules/storefront-checkout/domain/value-objects/deferred-contact';
 import { metaCheckoutRequest } from './meta-storefront';
 import { getClientIp } from '@/lib/api/client-ip';
 import type { PaypalFlow } from '@/lib/analytics/payment-methods';
@@ -91,8 +92,10 @@ export function checkoutRequestInfo(request: Request, clientAddress: string | un
 export function buildPaymentRequestContext(input: { slug: string; saleRef: string; snapshot?: CheckoutSnapshot; request?: CheckoutRequestInfo }): PaymentRequestContext {
   const { snapshot, request } = input;
   const buyer = snapshot?.buyer;
+  // An express buyer is a placeholder until the provider reports the payer; providers must not see it.
+  const deferred = !!buyer && isDeferredContactNormalized(buyer.normalized);
   const context: PaymentRequestContext = {
-    buyer: {
+    buyer: deferred ? {} : {
       email: buyer?.channel === 'email' ? buyer.normalized : undefined,
       phone: buyer?.channel === 'phone' ? buyer.normalized : undefined,
       fullName: buyer?.fullName || undefined,

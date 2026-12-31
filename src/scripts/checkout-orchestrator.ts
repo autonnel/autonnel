@@ -54,7 +54,7 @@ declare global {
 }
 
 interface CheckoutApi {
-  ensureOrder(buyer?: BuyerBody, provider?: string): Promise<EnsuredOrder | null>;
+  ensureOrder(buyer?: BuyerBody, provider?: string, paymentFlow?: PaypalFlow): Promise<EnsuredOrder | null>;
   getState(): CheckoutState;
 }
 
@@ -125,7 +125,7 @@ class CheckoutOrchestrator {
   start(): void {
     window.Autonnel = window.Autonnel || {};
     window.Autonnel.checkout = {
-      ensureOrder: (buyer, provider) => this.ensureOrder(buyer, provider),
+      ensureOrder: (buyer, provider, paymentFlow) => this.ensureOrder(buyer, provider, undefined, paymentFlow),
       getState: () => this.state,
     };
 

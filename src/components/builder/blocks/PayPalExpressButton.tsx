@@ -3,6 +3,8 @@ import { createTextField, type TextFieldValue, getTextContent, getTextStyle, sca
 import { useTranslation } from '../LanguageContext';
 import { PreviewCheckoutDisabled, isCheckoutPreview } from './payment/PreviewCheckoutDisabled';
 import { isPayPalPopupClosed } from './payment/paypal-popup';
+import { redirectProviders } from './payment/checkout-buyer-form';
+import { PayPalRedirectButton } from './payment/PayPalRedirectButton';
 
 declare global {
   interface Window {
@@ -23,6 +25,12 @@ export interface PayPalExpressButtonProps {
   backgroundColor?: string;
   borderRadius?: number;
   padding?: number;
+}
+
+// Used only when no PayPal client id is configured: a direct PayPal account always wins.
+function expressRedirectProvider(): string | null {
+  if (typeof window === 'undefined') return null;
+  return redirectProviders(window.__PAYMENT_CONFIG__).find((option) => option.express)?.provider ?? null;
 }
 
 const SPIN_KEYFRAMES = '@keyframes spin { to { transform: rotate(360deg); } }';
@@ -254,7 +262,8 @@ export function PayPalExpressButton(props: PayPalExpressButtonProps) {
   }, [sdkReady, buttonStyle, buttonSize, theme]);
 
   const isNotConfigured = notConfigured || (typeof window !== 'undefined' && !window.__PAYPAL_CLIENT_ID__);
-  if (isNotConfigured) return null;
+  const redirectProvider = isNotConfigured ? expressRedirectProvider() : null;
+  if (isNotConfigured && !redirectProvider) return null;
   if (isCheckoutPreview()) {
     return (
       <div className="autonnel-paypal-express" style={{ background: backgroundColor, borderRadius, padding }}>
@@ -264,7 +273,7 @@ export function PayPalExpressButton(props: PayPalExpressButtonProps) {
   }
 
   const loadingLabel = retrying ? t('expressCheckout.retryingPayPal') : t('expressCheckout.loadingPayPal');
-  const showLoading = !sdkReady && !error;
+  const showLoading = !redirectProvider && !sdkReady && !error;
 
   if (theme === 'cards') {
     const titleText = getTextContent(title);
@@ -275,6 +284,11 @@ export function PayPalExpressButton(props: PayPalExpressButtonProps) {
             {titleText}
           </h3>
         )}
+        {redirectProvider ? (
+          <div style={{ maxWidth: 400, margin: '0 auto' }}>
+            <PayPalRedirectButton provider={redirectProvider} color={buttonStyle} height={50} pill={false} />
+          </div>
+        ) : (
         <div ref={paypalButtonRef} style={{ maxWidth: 400, margin: '0 auto', minHeight: 50 }}>
           {showLoading && (
             <div
@@ -293,6 +307,7 @@ export function PayPalExpressButton(props: PayPalExpressButtonProps) {
             </div>
           )}
         </div>
+        )}
         {error && <p style={{ color: '#dc2626', fontSize: scaledFontSize(13), marginTop: 8 }}>{error}</p>}
         {showDivider && (
           <div style={{ display: 'flex', alignItems: 'center', gap: 16, maxWidth: 400, margin: '24px auto 0' }}>
@@ -336,6 +351,9 @@ export function PayPalExpressButton(props: PayPalExpressButtonProps) {
           {subtitleText}
         </p>
       )}
+      {redirectProvider ? (
+        <PayPalRedirectButton provider={redirectProvider} color={buttonStyle} height={buttonHeight} pill />
+      ) : (
       <div ref={paypalButtonRef} style={{ minHeight: buttonHeight }}>
         {showLoading && (
           <div
@@ -355,6 +373,7 @@ export function PayPalExpressButton(props: PayPalExpressButtonProps) {
           </div>
         )}
       </div>
+      )}
       {error && (
         <div
           style={{

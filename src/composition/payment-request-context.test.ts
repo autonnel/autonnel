@@ -53,6 +53,12 @@ describe('payment request context', () => {
     expect(ctx.returnUrl).toBeUndefined();
   });
 
+  it('hides the express placeholder buyer from providers', () => {
+    const deferred = { fullName: '', address: { line1: 'Pending', city: '', countryCode: 'US', postalCode: '' }, channel: 'email' as const, normalized: 'deferred@express.invalid', hashedIdentity: 'h0' };
+    const ctx = buildPaymentRequestContext({ slug: 'ACME', saleRef: 's', snapshot: { ...snapshot, buyer: deferred } });
+    expect(ctx.buyer).toEqual({});
+  });
+
   it('accepts only same-site paths', () => {
     expect(safeLocalPath('/a?b=1', '/')).toBe('/a?b=1');
     expect(safeLocalPath('https://evil.example/x', '/')).toBe('/');

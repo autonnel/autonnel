@@ -113,6 +113,10 @@ describe('redirectProviders', () => {
     const cfg = { providers: { cod: { redirect: true, provider: 'cod', label: 'COD', labelKey: 'nope.key', buttonText: 'Kup teraz', buttonTextKey: 'cod.placeOrder' } } } as any;
     expect(redirectProviders(cfg, 'pl')[0]).toMatchObject({ label: 'COD', buttonText: 'Kup teraz' });
   });
+  it('marks providers that offer an express button', () => {
+    const cfg = { providers: { wp: { redirect: true, provider: 'WP', label: 'PayPal', express: true }, x: { redirect: true, provider: 'X', express: 'yes' } } } as any;
+    expect(redirectProviders(cfg).map((o) => o.express)).toEqual([true, undefined]);
+  });
   it('drops non-string icon', () => {
     expect(redirectProviders({ providers: { x: { redirect: true, provider: 'X', icon: 1 } } } as any)[0].icon).toBeUndefined();
   });

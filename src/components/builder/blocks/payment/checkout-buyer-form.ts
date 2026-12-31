@@ -20,6 +20,7 @@ export interface RedirectProviderOption {
   label: string;
   icon?: string;
   buttonText?: string;
+  express?: boolean;
 }
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -52,6 +53,7 @@ export function redirectProviders(cfg: PaymentConfig | undefined, lang: string =
         : typeof value.label === 'string' ? value.label : value.provider,
     };
     if (typeof value.icon === 'string') option.icon = value.icon;
+    if (value.express === true) option.express = true;
     if (typeof value.buttonText === 'string') option.buttonText = value.buttonText;
     else if (isTranslationKey(value.buttonTextKey)) option.buttonText = t(lang, value.buttonTextKey);
     return [option];
